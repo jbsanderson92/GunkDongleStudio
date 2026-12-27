@@ -1,0 +1,11 @@
+build/
+*.o
+*.obj
+*.res
+*.ttf
+*.otf
+!dist/**/*.exe
+!dist/**/*.dll
+!dist/**/*.zip
+.DS_Store
+Thumbs.db
