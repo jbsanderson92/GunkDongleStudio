@@ -127,7 +127,7 @@ powershell -ExecutionPolicy Bypass -File .\build_windows.ps1
 .\build\GunkDongleStudio.exe --selftest COM23
 
 # Flash ESP32-C6 firmware (.app.bin @ 0x10000 or .merged.bin @ 0x0) from CLI
-.\build\GunkDongleStudio.exe --flash-bin COM23 C:\path\to\GunkDongle_v2.0.0.app.bin
+.\build\GunkDongleStudio.exe --flash-bin COM23 C:\path\to\GunkDongle_v2.0.1_Update.bin
 ```
 
 ---
@@ -137,3 +137,11 @@ powershell -ExecutionPolicy Bypass -File .\build_windows.ps1
 - **License (`PolyForm-Noncommercial-1.0.0`):** Source code and prebuilt binaries in this repository are licensed under the **[`PolyForm Noncommercial License 1.0.0`](LICENSE.md)** for personal, educational, and non-commercial DIY use only. Commercial distribution or resale is reserved exclusively by **Sanderson Tech LLC**.
 - **"AS IS" No-Warranty & Automotive Liability Disclaimer:** THIS SOFTWARE AND J2534 DRIVER ARE PROVIDED **"AS IS"**, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED. IN NO EVENT SHALL **JOHN BENJAMIN SANDERSON** OR **SANDERSON TECH LLC** BE LIABLE FOR ANY CLAIM, MODULE BRICKING, INTERRUPTED ECU FLASH, VEHICLE DAMAGE, OR INCIDENTAL/CONSEQUENTIAL DAMAGES ARISING FROM USE OR MISUSE OF THIS SOFTWARE—INCLUDING ANY ATTEMPT TO FLASH MODULES OVER BLUETOOTH OR USE EXPERIMENTAL `[IN DEBUGGING]` VEHICLE FEATURES.
 - **Trademarks & Non-Affiliation:** `GunkDong™`, `Gunk Dongle™`, `Gunk Dongle Studio™`, `GunkDiag™`, and `Gunk Diagnostics™` are trademarks of **John Benjamin Sanderson / Sanderson Tech LLC**. Not affiliated with, endorsed by, or sponsored by Saab Automobile AB, Orio AB / Hedin Parts, General Motors (GM), Cadillac, Drew Technologies, or the authors of `Tech2Win`, `GlobalTIS`, `TIS2000`, `TrionicCANFlasher`, `T8Suite`, `T7Suite`, `SavvyCAN`, `FORScan`, `Car Scanner`, `Torque`, `Just4Trionic`, or `OBDLink`.
+
+---
+
+<p align="center">
+  <img src="docs/images/bench-and-bun-collage.jpg" alt="Late-night PCB hardware mods, Saab board experiments, and shop supervisor rabbit" width="560" />
+  <br />
+  <sub><em>Late-night bench prototypes, PCB/thermal mods &amp; the shop supervisor.</em></sub>
+</p>
