@@ -10,6 +10,8 @@
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <setupapi.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 #include "j2534_v0404.h"
@@ -145,59 +147,145 @@ static BOOL read_reg_com_override(char *out_port, size_t max_len) {
   return read_reg_com_override_key("SOFTWARE\\PassThruSupport.04.04\\GunkDong", out_port, max_len);
 }
 
-static int collect_vid_303a_ports(char ports[][16], int max_ports) {
-  HKEY hUsb = NULL;
-  int count = 0;
-  DWORD idxVid = 0;
-  char vidName[256];
+static int contains_vid_303a_ci(const char *s) {
+  size_t i;
+  if (!s) return 0;
+  for (i = 0; s[i] != '\0'; ++i) {
+    if (_strnicmp(&s[i], "VID_303A", 8) == 0) return 1;
+  }
+  return 0;
+}
 
-  if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Enum\\USB",
-                    0, KEY_READ, &hUsb) != ERROR_SUCCESS) {
+static void add_unique_com_port(char ports[][16], int *inout_count, int max_ports, const char *pName) {
+  int k;
+  if (!pName || _strnicmp(pName, "COM", 3) != 0 || *inout_count >= max_ports) return;
+  for (k = 0; k < *inout_count; ++k) {
+    if (_stricmp(ports[k], pName) == 0) return;
+  }
+  strncpy(ports[*inout_count], pName, 15);
+  ports[*inout_count][15] = '\0';
+  (*inout_count)++;
+}
+
+static int is_port_active_in_serialcomm(const char *want_port) {
+  HKEY hMap = NULL;
+  DWORD idx = 0;
+  char valName[256];
+  char valData[64];
+  int found = 0;
+  if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "HARDWARE\\DEVICEMAP\\SERIALCOMM",
+                    0, KEY_READ, &hMap) != ERROR_SUCCESS) {
     return 0;
   }
-  while (count < max_ports) {
-    DWORD vidLen = sizeof(vidName);
-    if (RegEnumKeyExA(hUsb, idxVid++, vidName, &vidLen, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) {
+  while (!found) {
+    DWORD cchName = sizeof(valName);
+    DWORD cbData  = sizeof(valData) - 1;
+    DWORD type    = 0;
+    memset(valData, 0, sizeof(valData));
+    if (RegEnumValueA(hMap, idx++, valName, &cchName, NULL, &type, (LPBYTE)valData, &cbData) != ERROR_SUCCESS) {
       break;
     }
-    if (strstr(vidName, "VID_303A") == NULL && strstr(vidName, "vid_303a") == NULL) {
-      continue;
-    }
-    HKEY hVid = NULL;
-    if (RegOpenKeyExA(hUsb, vidName, 0, KEY_READ, &hVid) == ERROR_SUCCESS) {
-      DWORD idxInst = 0;
-      char instName[256];
-      while (count < max_ports) {
-        DWORD instLen = sizeof(instName);
-        if (RegEnumKeyExA(hVid, idxInst++, instName, &instLen, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) {
-          break;
-        }
-        char dpSub[320];
-        HKEY hDp = NULL;
-        snprintf(dpSub, sizeof(dpSub), "%s\\Device Parameters", instName);
-        if (RegOpenKeyExA(hVid, dpSub, 0, KEY_READ, &hDp) == ERROR_SUCCESS) {
-          char pName[32] = {0};
-          DWORD pType = 0, pCb = sizeof(pName) - 1;
-          if (RegQueryValueExA(hDp, "PortName", NULL, &pType, (LPBYTE)pName, &pCb) == ERROR_SUCCESS &&
-              pType == REG_SZ && _strnicmp(pName, "COM", 3) == 0) {
-            int dup = 0, k;
-            for (k = 0; k < count; ++k) {
-              if (_stricmp(ports[k], pName) == 0) { dup = 1; break; }
-            }
-            if (!dup) {
-              strncpy(ports[count], pName, 15);
-              ports[count][15] = '\0';
-              count++;
-            }
-          }
-          RegCloseKey(hDp);
-        }
-      }
-      RegCloseKey(hVid);
+    if (type == REG_SZ && _stricmp(valData, want_port) == 0) {
+      found = 1;
     }
   }
-  RegCloseKey(hUsb);
+  RegCloseKey(hMap);
+  return found;
+}
+
+static int collect_vid_303a_ports(char ports[][16], int max_ports) {
+  int count = 0;
+
+  /* 1. Primary enumeration via Windows SetupAPI (DIGCF_PRESENT + SPDRP_HARDWAREID VID_303A) */
+  HDEVINFO hInfo = SetupDiGetClassDevsA(NULL, "USB", NULL, DIGCF_ALLCLASSES | DIGCF_PRESENT);
+  if (hInfo != INVALID_HANDLE_VALUE) {
+    DWORD devIdx = 0;
+    SP_DEVINFO_DATA devData;
+    memset(&devData, 0, sizeof(devData));
+    devData.cbSize = sizeof(devData);
+    while (count < max_ports && SetupDiEnumDeviceInfo(hInfo, devIdx++, &devData)) {
+      char hwIds[512];
+      DWORD regType = 0, reqSz = 0;
+      int is303a = 0;
+      memset(hwIds, 0, sizeof(hwIds));
+      if (SetupDiGetDeviceRegistryPropertyA(hInfo, &devData, SPDRP_HARDWAREID,
+                                            &regType, (PBYTE)hwIds, sizeof(hwIds) - 2, &reqSz)) {
+        const char *p = hwIds;
+        while (*p != '\0') {
+          if (contains_vid_303a_ci(p)) { is303a = 1; break; }
+          if (regType != REG_MULTI_SZ) break;
+          p += strlen(p) + 1;
+        }
+      }
+      if (!is303a) continue;
+
+      HKEY hDevKey = SetupDiOpenDevRegKey(hInfo, &devData, DICS_FLAG_GLOBAL, 0, DIREG_DEV, KEY_READ);
+      if (hDevKey != INVALID_HANDLE_VALUE && hDevKey != NULL) {
+        char pName[32] = {0};
+        DWORD pType = 0, pCb = sizeof(pName) - 1;
+        if (RegQueryValueExA(hDevKey, "PortName", NULL, &pType, (LPBYTE)pName, &pCb) == ERROR_SUCCESS &&
+            pType == REG_SZ && _strnicmp(pName, "COM", 3) == 0) {
+          add_unique_com_port(ports, &count, max_ports, pName);
+        }
+        RegCloseKey(hDevKey);
+      }
+    }
+    SetupDiDestroyDeviceInfoList(hInfo);
+  }
+
+  /* 2. Registry Enum\USB\VID_303A* intersected with active HARDWARE\DEVICEMAP\SERIALCOMM */
+  if (count < max_ports) {
+    HKEY hUsb = NULL;
+    DWORD idxVid = 0;
+    char vidName[256];
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Enum\\USB",
+                      0, KEY_READ, &hUsb) == ERROR_SUCCESS) {
+      while (count < max_ports) {
+        DWORD vidLen = sizeof(vidName);
+        if (RegEnumKeyExA(hUsb, idxVid++, vidName, &vidLen, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) {
+          break;
+        }
+        if (!contains_vid_303a_ci(vidName)) continue;
+
+        HKEY hVid = NULL;
+        if (RegOpenKeyExA(hUsb, vidName, 0, KEY_READ, &hVid) == ERROR_SUCCESS) {
+          DWORD idxInst = 0;
+          char instName[256];
+          while (count < max_ports) {
+            DWORD instLen = sizeof(instName);
+            if (RegEnumKeyExA(hVid, idxInst++, instName, &instLen, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) {
+              break;
+            }
+            char dpSub[320];
+            HKEY hDp = NULL;
+            snprintf(dpSub, sizeof(dpSub), "%s\\Device Parameters", instName);
+            if (RegOpenKeyExA(hVid, dpSub, 0, KEY_READ, &hDp) == ERROR_SUCCESS) {
+              char pName[32] = {0};
+              DWORD pType = 0, pCb = sizeof(pName) - 1;
+              if (RegQueryValueExA(hDp, "PortName", NULL, &pType, (LPBYTE)pName, &pCb) == ERROR_SUCCESS &&
+                  pType == REG_SZ && _strnicmp(pName, "COM", 3) == 0 &&
+                  is_port_active_in_serialcomm(pName)) {
+                add_unique_com_port(ports, &count, max_ports, pName);
+              }
+              RegCloseKey(hDp);
+            }
+          }
+          RegCloseKey(hVid);
+        }
+      }
+      RegCloseKey(hUsb);
+    }
+  }
   return count;
+}
+
+static int is_port_in_vid_303a_list(const char *port, char vid_ports[][16], int vid_cnt) {
+  int i;
+  if (!port || port[0] == '\0') return 0;
+  for (i = 0; i < vid_cnt; ++i) {
+    if (_stricmp(port, vid_ports[i]) == 0) return 1;
+  }
+  return 0;
 }
 
 static HANDLE try_open_port(const char *com_name) {
@@ -262,10 +350,15 @@ static long rpc_exchange(uint8_t op, const void *payload, uint16_t payload_len,
     return ERR_DEVICE_NOT_CONNECTED;
   }
 
+  /* Flush any stale RX bytes before issuing synchronous RPC */
+  PurgeComm(g_hSerial, PURGE_RXCLEAR);
+
+  const uint8_t expected_seq = ++g_seq;
+  const uint8_t expected_op  = (uint8_t)(op | 0x80U);
   hdr.magic0 = GD_MAGIC0;
   hdr.magic1 = GD_MAGIC1;
   hdr.op = op;
-  hdr.seq = ++g_seq;
+  hdr.seq = expected_seq;
   hdr.payload_len = payload_len;
 
   memcpy(tx_buf, &hdr, sizeof(hdr));
@@ -323,10 +416,13 @@ static long rpc_exchange(uint8_t op, const void *payload, uint16_t payload_len,
       memcpy(&rhdr, rx_buf, sizeof(rhdr));
       rx_crc = (uint16_t)rx_buf[need - 2U] | ((uint16_t)rx_buf[need - 1U] << 8);
       if (rx_crc != crc16_ccitt(rx_buf, (uint32_t)(need - 2U))) {
-        set_err("J2534 RPC CRC mismatch");
-        return ERR_FAILED;
+        /* Discard corrupt / stale bytes and keep scanning until deadline */
+        have = 0;
+        need = sizeof(RpcHdr);
+        continue;
       }
-      if (rhdr.op != (uint8_t)(op | 0x80U)) {
+      /* Strictly verify BOTH reply opcode AND matching sequence number; silently discard late packets */
+      if (rhdr.op != expected_op || rhdr.seq != expected_seq) {
         have = 0;
         need = sizeof(RpcHdr);
         continue;
@@ -369,7 +465,7 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved) {
 long __stdcall PassThruOpen(void *pName, unsigned long *pDeviceID) {
   char port[32] = {0};
   char vid_ports[16][16];
-  int vid_cnt, i, n;
+  int vid_cnt, i;
   RpcRspHdr rh;
 
   if (!pDeviceID) {
@@ -387,10 +483,26 @@ long __stdcall PassThruOpen(void *pName, unsigned long *pDeviceID) {
     return ERR_DEVICE_IN_USE;
   }
 
+  /* Strictly enumerate ONLY present VID_303A ESP32-C6 COM ports (NEVER blind-probe COM1..COM64!) */
+  vid_cnt = collect_vid_303a_ports(vid_ports, 16);
+  if (vid_cnt <= 0) {
+    LeaveCriticalSection(&g_lock);
+    set_err("No Gunk Dongle (USB VID_303A) connected");
+    return ERR_DEVICE_NOT_CONNECTED;
+  }
+
   if (pName && _strnicmp((const char *)pName, "COM", 3) == 0) {
     strncpy(port, (const char *)pName, sizeof(port) - 1);
+    if (!is_port_in_vid_303a_list(port, vid_ports, vid_cnt)) {
+      LeaveCriticalSection(&g_lock);
+      set_err("Requested COM port is not an attached Gunk Dongle (VID_303A)");
+      return ERR_DEVICE_NOT_CONNECTED;
+    }
   } else {
     read_reg_com_override(port, sizeof(port));
+    if (port[0] != '\0' && !is_port_in_vid_303a_list(port, vid_ports, vid_cnt)) {
+      port[0] = '\0';
+    }
   }
 
   if (port[0] != '\0') {
@@ -407,9 +519,8 @@ long __stdcall PassThruOpen(void *pName, unsigned long *pDeviceID) {
     }
   }
 
-  /* Prefer enumerated VID_303A ESP32-C6 USB ports first */
-  vid_cnt = collect_vid_303a_ports(vid_ports, 16);
   for (i = 0; i < vid_cnt; ++i) {
+    if (port[0] != '\0' && _stricmp(vid_ports[i], port) == 0) continue;
     g_hSerial = try_open_port(vid_ports[i]);
     if (g_hSerial == INVALID_HANDLE_VALUE) continue;
     if (rpc_exchange(OP_OPEN, NULL, 0, &rh, NULL, NULL, 250) == STATUS_NOERROR) {
@@ -422,22 +533,8 @@ long __stdcall PassThruOpen(void *pName, unsigned long *pDeviceID) {
     g_hSerial = INVALID_HANDLE_VALUE;
   }
 
-  for (n = 1; n <= 64; ++n) {
-    snprintf(port, sizeof(port), "COM%d", n);
-    g_hSerial = try_open_port(port);
-    if (g_hSerial == INVALID_HANDLE_VALUE) continue;
-    if (rpc_exchange(OP_OPEN, NULL, 0, &rh, NULL, NULL, 180) == STATUS_NOERROR) {
-      g_device_id = 1UL;
-      *pDeviceID = g_device_id;
-      LeaveCriticalSection(&g_lock);
-      return STATUS_NOERROR;
-    }
-    CloseHandle(g_hSerial);
-    g_hSerial = INVALID_HANDLE_VALUE;
-  }
-
   LeaveCriticalSection(&g_lock);
-  set_err("No Gunk Dongle ESP32-C6 found on USB COM ports");
+  set_err("No Gunk Dongle ESP32-C6 responded on attached VID_303A USB COM port");
   return ERR_DEVICE_NOT_CONNECTED;
 }
 
@@ -461,14 +558,29 @@ long __stdcall PassThruConnect(unsigned long DeviceID, unsigned long ProtocolID,
   RpcConnectReq req;
   RpcRspHdr rh;
   long rc;
-  if (!pChannelID) return ERR_NULL_PARAMETER;
-  if (DeviceID != g_device_id || g_hSerial == INVALID_HANDLE_VALUE) return ERR_INVALID_DEVICE_ID;
+  if (!pChannelID) {
+    set_err("pChannelID is NULL");
+    return ERR_NULL_PARAMETER;
+  }
+  if (DeviceID != g_device_id || g_hSerial == INVALID_HANDLE_VALUE) {
+    set_err("Invalid DeviceID in PassThruConnect");
+    return ERR_INVALID_DEVICE_ID;
+  }
+  if (ProtocolID == ISO9141 || ProtocolID == ISO14230 ||
+      ProtocolID == ISO9141_PS || ProtocolID == ISO14230_PS) {
+    set_err("K-Line (ISO9141/ISO14230) is disabled in v2.0.1 firmware");
+    return ERR_INVALID_PROTOCOL_ID;
+  }
   req.protocol_id = ProtocolID;
   req.flags = Flags;
   req.baudrate = Baudrate;
   EnterCriticalSection(&g_lock);
   rc = rpc_exchange(OP_CONNECT, &req, sizeof(req), &rh, NULL, NULL, 400);
-  if (rc == STATUS_NOERROR) *pChannelID = rh.detail;
+  if (rc == STATUS_NOERROR) {
+    *pChannelID = rh.detail;
+  } else {
+    set_err("PassThruConnect rejected protocol or baudrate");
+  }
   LeaveCriticalSection(&g_lock);
   return rc;
 }
@@ -527,16 +639,33 @@ long __stdcall PassThruWriteMsgs(unsigned long ChannelID, PASSTHRU_MSG *pMsg,
                                  unsigned long *pNumMsgs, unsigned long Timeout) {
   static uint8_t buf[4200];
   RpcRspHdr rh;
-  unsigned long sent = 0, idx;
+  unsigned long req_cnt, sent = 0, idx;
   long rc = STATUS_NOERROR;
 
-  if (!pMsg || !pNumMsgs) return ERR_NULL_PARAMETER;
+  if (!pMsg || !pNumMsgs) {
+    set_err("NULL parameter passed to PassThruWriteMsgs");
+    return ERR_NULL_PARAMETER;
+  }
+  req_cnt = *pNumMsgs;
+  *pNumMsgs = 0;
+
   EnterCriticalSection(&g_lock);
-  for (idx = 0; idx < *pNumMsgs; ++idx) {
+  if (g_hSerial == INVALID_HANDLE_VALUE) {
+    LeaveCriticalSection(&g_lock);
+    set_err("J2534 device not connected");
+    return ERR_DEVICE_NOT_CONNECTED;
+  }
+
+  for (idx = 0; idx < req_cnt; ++idx) {
     RpcWireMsg wm;
     uint32_t hdr32[2];
     uint16_t plen;
-    if (pMsg[idx].DataSize > 4128UL) {
+    uint32_t acked_this = 0;
+    uint16_t reason = 0;
+    DWORD rpc_wait;
+
+    if (pMsg[idx].DataSize < 4UL || pMsg[idx].DataSize > 4128UL) {
+      set_err("Invalid PASSTHRU_MSG DataSize");
       rc = ERR_INVALID_MSG;
       break;
     }
@@ -552,9 +681,39 @@ long __stdcall PassThruWriteMsgs(unsigned long ChannelID, PASSTHRU_MSG *pMsg,
     memcpy(&buf[8], &wm, sizeof(wm));
     memcpy(&buf[8 + sizeof(wm)], pMsg[idx].Data, wm.data_size);
     plen = (uint16_t)(8U + sizeof(wm) + wm.data_size);
-    rc = rpc_exchange(OP_WRITE_MSGS, buf, plen, &rh, NULL, NULL, Timeout + 500UL);
-    if (rc != STATUS_NOERROR) break;
-    sent++;
+
+    memset(&rh, 0, sizeof(rh));
+    rpc_wait = ((Timeout > 1200UL) ? Timeout : 1200UL) + 500UL;
+    rc = rpc_exchange(OP_WRITE_MSGS, buf, plen, &rh, NULL, NULL, rpc_wait);
+    acked_this = (uint32_t)(rh.detail & 0xFFFFUL);
+    reason     = (uint16_t)((rh.detail >> 16) & 0xFFFFUL);
+
+    if (rc != STATUS_NOERROR || acked_this == 0UL) {
+      if (rc == STATUS_NOERROR) rc = ERR_FAILED;
+      if (reason == 0xAC00U) {
+        set_err("CAN TX failed: no ACK from any peer on CAN bus (ERR_TIMEOUT)");
+      } else if (reason == 0xFC30U) {
+        set_err("ISO15765 TX aborted: timed out waiting for ECU 0x30 Flow Control (N_Bs 1000 ms)");
+      } else if (reason == 0xFC31U) {
+        set_err("ISO15765 TX aborted: exceeded maximum ECU 0x31 Flow Control WAIT frames");
+      } else if (reason == 0xFC32U) {
+        set_err("ISO15765 TX aborted: ECU returned 0x32 Flow Control OVERFLOW");
+      } else if (reason == 0xCF00U) {
+        set_err("ISO15765 Consecutive Frame TX failed: lost CAN bus ACK");
+      } else if (reason == 0xB0FFU) {
+        set_err("CAN controller in Bus-Off state; TX aborted and controller recovered");
+      } else if (rc == ERR_BUFFER_FULL) {
+        set_err("CAN/ISO15765 TX buffer full");
+      } else if (rc == ERR_TIMEOUT) {
+        set_err("PassThruWriteMsgs timed out waiting for CAN ACK or ISO-TP 0x30 Flow Control");
+      } else if (rc == ERR_INVALID_CHANNEL_ID) {
+        set_err("Invalid ChannelID in PassThruWriteMsgs");
+      } else {
+        set_err("PassThruWriteMsgs hardware transmission failed");
+      }
+      break;
+    }
+    sent += acked_this;
   }
   *pNumMsgs = sent;
   LeaveCriticalSection(&g_lock);

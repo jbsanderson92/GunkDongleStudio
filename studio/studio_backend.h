@@ -24,6 +24,7 @@
 #define NOMINMAX
 
 #include <windows.h>
+#include <setupapi.h>
 #include <shellapi.h>
 #include <shlwapi.h>
 
@@ -81,8 +82,9 @@ struct J2534Status {
 };
 
 struct J2534ProbeResult {
-  bool                      ran    = false;
-  bool                      passed = false;
+  bool                      ran          = false;
+  bool                      passed       = false;
+  bool                      vehicle_live = false;
   std::vector<std::wstring> lines;
   std::wstring              verdict;
 };
@@ -114,92 +116,140 @@ inline int extractComNumber(const std::wstring &p) {
   return 9999;
 }
 
-// Discover active COM ports and flag all ESP32-C6 VID_303A devices
+// Strictly enumerate ONLY attached ESP32-C6 VID_303A COM ports via SetupAPI + Registry (never touch other COM ports!)
 inline std::vector<ComPortEntry> enumerateComPorts() {
-  std::set<std::wstring> activePorts;
   std::set<std::wstring> vid303aPorts;
 
-  HKEY hMap = nullptr;
-  if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"HARDWARE\\DEVICEMAP\\SERIALCOMM",
-                    0, KEY_READ, &hMap) == ERROR_SUCCESS) {
-    DWORD idx = 0;
-    wchar_t valName[256];
-    BYTE valData[256];
-    while (true) {
-      DWORD cchName = 256;
-      DWORD cbData  = sizeof(valData) - sizeof(wchar_t);
-      DWORD type    = 0;
-      memset(valData, 0, sizeof(valData));
-      LONG rc = RegEnumValueW(hMap, idx++, valName, &cchName, nullptr, &type, valData, &cbData);
-      if (rc != ERROR_SUCCESS) break;
-      if (type == REG_SZ) {
-        std::wstring p((const wchar_t *)valData);
-        for (auto &ch : p) ch = (wchar_t)towupper(ch);
-        if (p.rfind(L"COM", 0) == 0) {
-          activePorts.insert(p);
+  // 1. Primary Windows SetupAPI enumeration of present USB VID_303A devices
+  HDEVINFO hInfo = SetupDiGetClassDevsW(nullptr, L"USB", nullptr, DIGCF_ALLCLASSES | DIGCF_PRESENT);
+  if (hInfo != INVALID_HANDLE_VALUE) {
+    DWORD devIdx = 0;
+    SP_DEVINFO_DATA devData = {};
+    devData.cbSize = sizeof(devData);
+    while (SetupDiEnumDeviceInfo(hInfo, devIdx++, &devData)) {
+      wchar_t hwIds[512] = {};
+      DWORD regType = 0, reqSz = 0;
+      bool is303a = false;
+      if (SetupDiGetDeviceRegistryPropertyW(hInfo, &devData, SPDRP_HARDWAREID,
+                                            &regType, reinterpret_cast<PBYTE>(hwIds),
+                                            sizeof(hwIds) - sizeof(wchar_t) * 2U, &reqSz)) {
+        const wchar_t *p = hwIds;
+        while (*p != L'\0') {
+          if (StrStrIW(p, L"VID_303A") != nullptr) { is303a = true; break; }
+          if (regType != REG_MULTI_SZ) break;
+          p += wcslen(p) + 1U;
         }
       }
+      if (!is303a) continue;
+
+      HKEY hDevKey = SetupDiOpenDevRegKey(hInfo, &devData, DICS_FLAG_GLOBAL, 0, DIREG_DEV, KEY_READ);
+      if (hDevKey != INVALID_HANDLE_VALUE && hDevKey != nullptr) {
+        wchar_t portBuf[64] = {};
+        DWORD pType = 0, pCb = sizeof(portBuf) - sizeof(wchar_t);
+        if (RegQueryValueExW(hDevKey, L"PortName", nullptr, &pType,
+                             reinterpret_cast<LPBYTE>(portBuf), &pCb) == ERROR_SUCCESS &&
+            pType == REG_SZ) {
+          std::wstring p(portBuf);
+          for (auto &ch : p) ch = (wchar_t)towupper(ch);
+          if (p.rfind(L"COM", 0) == 0) {
+            vid303aPorts.insert(p);
+          }
+        }
+        RegCloseKey(hDevKey);
+      }
     }
-    RegCloseKey(hMap);
+    SetupDiDestroyDeviceInfoList(hInfo);
   }
 
-  HKEY hUsb = nullptr;
-  if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Enum\\USB",
-                    0, KEY_READ, &hUsb) == ERROR_SUCCESS) {
-    DWORD idxVid = 0;
-    wchar_t vidKey[256];
-    while (true) {
-      DWORD cchVid = 256;
-      if (RegEnumKeyExW(hUsb, idxVid++, vidKey, &cchVid, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) {
-        break;
-      }
-      if (!StrStrIW(vidKey, L"VID_303A")) continue;
-
-      HKEY hVid = nullptr;
-      if (RegOpenKeyExW(hUsb, vidKey, 0, KEY_READ, &hVid) == ERROR_SUCCESS) {
-        DWORD idxInst = 0;
-        wchar_t instKey[256];
-        while (true) {
-          DWORD cchInst = 256;
-          if (RegEnumKeyExW(hVid, idxInst++, instKey, &cchInst, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) {
-            break;
-          }
-          std::wstring dpPath = std::wstring(instKey) + L"\\Device Parameters";
-          HKEY hDp = nullptr;
-          if (RegOpenKeyExW(hVid, dpPath.c_str(), 0, KEY_READ, &hDp) == ERROR_SUCCESS) {
-            wchar_t portBuf[64] = {};
-            DWORD type = 0, cb = sizeof(portBuf) - sizeof(wchar_t);
-            if (RegQueryValueExW(hDp, L"PortName", nullptr, &type, (LPBYTE)portBuf, &cb) == ERROR_SUCCESS &&
-                type == REG_SZ) {
-              std::wstring p(portBuf);
-              for (auto &ch : p) ch = (wchar_t)towupper(ch);
-              if (p.rfind(L"COM", 0) == 0) {
-                vid303aPorts.insert(p);
-              }
-            }
-            RegCloseKey(hDp);
-          }
+  // 2. Fallback intersection: active HARDWARE\DEVICEMAP\SERIALCOMM ports matching Enum\USB\VID_303A*
+  if (vid303aPorts.empty()) {
+    std::set<std::wstring> activePorts;
+    HKEY hMap = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"HARDWARE\\DEVICEMAP\\SERIALCOMM",
+                      0, KEY_READ, &hMap) == ERROR_SUCCESS) {
+      DWORD idx = 0;
+      wchar_t valName[256];
+      BYTE valData[256];
+      while (true) {
+        DWORD cchName = 256;
+        DWORD cbData  = sizeof(valData) - sizeof(wchar_t);
+        DWORD type    = 0;
+        memset(valData, 0, sizeof(valData));
+        if (RegEnumValueW(hMap, idx++, valName, &cchName, nullptr, &type, valData, &cbData) != ERROR_SUCCESS) break;
+        if (type == REG_SZ) {
+          std::wstring p(reinterpret_cast<const wchar_t *>(valData));
+          for (auto &ch : p) ch = (wchar_t)towupper(ch);
+          if (p.rfind(L"COM", 0) == 0) activePorts.insert(p);
         }
-        RegCloseKey(hVid);
       }
+      RegCloseKey(hMap);
     }
-    RegCloseKey(hUsb);
+
+    HKEY hUsb = nullptr;
+    if (!activePorts.empty() &&
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Enum\\USB",
+                      0, KEY_READ, &hUsb) == ERROR_SUCCESS) {
+      DWORD idxVid = 0;
+      wchar_t vidKey[256];
+      while (true) {
+        DWORD cchVid = 256;
+        if (RegEnumKeyExW(hUsb, idxVid++, vidKey, &cchVid, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+        if (!StrStrIW(vidKey, L"VID_303A")) continue;
+
+        HKEY hVid = nullptr;
+        if (RegOpenKeyExW(hUsb, vidKey, 0, KEY_READ, &hVid) == ERROR_SUCCESS) {
+          DWORD idxInst = 0;
+          wchar_t instKey[256];
+          while (true) {
+            DWORD cchInst = 256;
+            if (RegEnumKeyExW(hVid, idxInst++, instKey, &cchInst, nullptr, nullptr, nullptr, nullptr) != ERROR_SUCCESS) break;
+            std::wstring dpPath = std::wstring(instKey) + L"\\Device Parameters";
+            HKEY hDp = nullptr;
+            if (RegOpenKeyExW(hVid, dpPath.c_str(), 0, KEY_READ, &hDp) == ERROR_SUCCESS) {
+              wchar_t portBuf[64] = {};
+              DWORD type = 0, cb = sizeof(portBuf) - sizeof(wchar_t);
+              if (RegQueryValueExW(hDp, L"PortName", nullptr, &type, (LPBYTE)portBuf, &cb) == ERROR_SUCCESS &&
+                  type == REG_SZ) {
+                std::wstring p(portBuf);
+                for (auto &ch : p) ch = (wchar_t)towupper(ch);
+                if (p.rfind(L"COM", 0) == 0 && activePorts.count(p) > 0) {
+                  vid303aPorts.insert(p);
+                }
+              }
+              RegCloseKey(hDp);
+            }
+          }
+          RegCloseKey(hVid);
+        }
+      }
+      RegCloseKey(hUsb);
+    }
   }
 
   std::vector<ComPortEntry> list;
-  for (const auto &p : activePorts) {
+  for (const auto &p : vid303aPorts) {
     ComPortEntry e;
     e.port        = p;
-    e.is_vid_303a = (vid303aPorts.count(p) > 0);
-    e.display     = e.is_vid_303a ? (p + L"  •  Gunk Dongle (VID_303A)") : p;
+    e.is_vid_303a = true;
+    e.display     = p + L"  •  Gunk Dongle (VID_303A)";
     list.push_back(e);
   }
 
   std::sort(list.begin(), list.end(), [](const ComPortEntry &a, const ComPortEntry &b) {
-    if (a.is_vid_303a != b.is_vid_303a) return a.is_vid_303a > b.is_vid_303a;
     return extractComNumber(a.port) < extractComNumber(b.port);
   });
   return list;
+}
+
+inline bool isVid303aComPort(const std::wstring &comPort) {
+  if (comPort.empty()) return false;
+  const auto ports = enumerateComPorts();
+  for (const auto &e : ports) {
+    if (_wcsicmp(e.port.c_str(), comPort.c_str()) == 0 && e.is_vid_303a) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Clean-room Cheshire & Baker COBS encode/decode
@@ -407,6 +457,13 @@ public:
     std::lock_guard<std::mutex> lk(m_mtx);
     closeLocked(false);
     if (outPortBusy) *outPortBusy = false;
+
+    if (!isVid303aComPort(comPort)) {
+      if (outErr) {
+        *outErr = comPort + L" is not an attached Gunk Dongle (USB VID_303A).";
+      }
+      return false;
+    }
 
     DWORD winErr = 0;
     m_hSerial = openSerialNoReset(comPort, 115200, &winErr);
@@ -731,7 +788,7 @@ public:
     if (res.frames_passed == 200U && res.crc_errors == 0U && res.seq_drops == 0U) {
       if (res.retries == 0U && res.avg_rtt_ms <= 20.0 && res.max_rtt_ms <= 60.0) {
         res.passed  = true;
-        res.verdict = L"PASS — HIGH-INTEGRITY DATA CABLE (SAFE FOR ECU / SPS FLASHING)";
+        res.verdict = L"PASS — HIGH-INTEGRITY USB-C DATA CABLE (200/200 FRAMES, 0 CRC ERRORS)";
         res.detail  = L"All 200 ascending COBS frames (32 B to 1024 B) verified with 0 CRC-16/CRC-32 errors.";
       } else {
         res.warn    = true;
@@ -744,6 +801,52 @@ public:
       res.detail  = L"Frame loss or CRC mismatch detected during burst. Replace USB-C cable before flashing.";
     }
     return res;
+  }
+
+  // Live test helper: pipelines PING (stale seq) + HELLO_INFO (expected seq) in one USB write
+  // so both replies arrive back-to-back and verifies strict rx_seq == expected_seq filtering.
+  bool verifyStaleSeqFiltering() {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    if (!m_connected || m_hSerial == INVALID_HANDLE_VALUE) return false;
+
+    PurgeComm(m_hSerial, PURGE_RXCLEAR);
+
+    const uint8_t staleSeq    = ++m_seq;
+    const uint8_t expectedSeq = ++m_seq;
+
+    auto buildFrame = [](uint8_t cmd, uint8_t seq, const uint8_t *pl, uint16_t plen, std::vector<uint8_t> &appendTo) {
+      const size_t rawLen = sizeof(GunkCobsHdr) + plen + sizeof(uint16_t);
+      std::vector<uint8_t> raw(rawLen);
+      std::vector<uint8_t> enc(rawLen + 16U);
+      GunkCobsHdr h = {GD_COBS_MAGIC0, GD_COBS_MAGIC1, GD_COBS_MAGIC2, GD_COBS_VERSION, cmd, seq, plen};
+      memcpy(raw.data(), &h, sizeof(h));
+      if (pl && plen > 0U) memcpy(raw.data() + sizeof(h), pl, plen);
+      const uint16_t crc = gunkdong_crc16_ccitt(raw.data(), (uint32_t)(sizeof(h) + plen));
+      raw[sizeof(h) + plen]     = (uint8_t)(crc & 0xFFU);
+      raw[sizeof(h) + plen + 1] = (uint8_t)((crc >> 8) & 0xFFU);
+      const size_t encLen = cobsEncode(raw.data(), rawLen, enc.data());
+      enc[encLen] = 0x00U;
+      appendTo.insert(appendTo.end(), enc.begin(), enc.begin() + encLen + 1U);
+    };
+
+    std::vector<uint8_t> burst;
+    const uint8_t pingPl[4] = {0x11, 0x22, 0x33, 0x44};
+    buildFrame(GD_CMD_PING, staleSeq, pingPl, sizeof(pingPl), burst);
+    buildFrame(GD_CMD_HELLO_INFO, expectedSeq, nullptr, 0U, burst);
+
+    DWORD written = 0;
+    if (!WriteFile(m_hSerial, burst.data(), (DWORD)burst.size(), &written, nullptr) ||
+        written != (DWORD)burst.size()) {
+      return false;
+    }
+
+    uint8_t gotCmd = 0;
+    GunkHelloInfoRsp hello = {};
+    uint16_t gotLen = 0;
+    return waitCobsReplyLocked(expectedSeq, GD_RSP_HELLO_INFO, gotCmd, &hello, sizeof(hello), gotLen, 450) &&
+           gotCmd == GD_RSP_HELLO_INFO &&
+           gotLen >= sizeof(GunkHelloInfoRsp) &&
+           hello.fw_major == 2;
   }
 
 private:
@@ -782,9 +885,7 @@ private:
       return false;
     }
     m_telem = t;
-    if (t.vbat_mv > 0U) {
-      m_hello.vbat_mv = t.vbat_mv;
-    }
+    m_hello.vbat_mv = t.vbat_mv;
     return true;
   }
 
@@ -809,44 +910,11 @@ private:
            (got >= sizeof(GdAutonomousConfig));
   }
 
-  bool exchangeAnyLocked(uint8_t cmd, const void *payload, uint16_t payloadLen,
-                         uint8_t &outRspCmd, void *outRsp, uint16_t rspCap,
-                         uint16_t &outGot, uint32_t timeoutMs) {
+  bool waitCobsReplyLocked(uint8_t expectedSeq, uint8_t expectedRsp,
+                           uint8_t &outRspCmd, void *outRsp, uint16_t rspCap,
+                           uint16_t &outGot, uint32_t timeoutMs) {
     outGot    = 0;
     outRspCmd = 0;
-    if (m_hSerial == INVALID_HANDLE_VALUE) return false;
-
-    const size_t rawLen = sizeof(GunkCobsHdr) + payloadLen + sizeof(uint16_t);
-    std::vector<uint8_t> txRaw(rawLen);
-    std::vector<uint8_t> txEnc(rawLen + (rawLen / 254U) + 8U);
-
-    const uint8_t seq = ++m_seq;
-    GunkCobsHdr hdr = {};
-    hdr.magic0      = GD_COBS_MAGIC0;
-    hdr.magic1      = GD_COBS_MAGIC1;
-    hdr.magic2      = GD_COBS_MAGIC2;
-    hdr.version     = GD_COBS_VERSION;
-    hdr.cmd         = cmd;
-    hdr.seq         = seq;
-    hdr.payload_len = payloadLen;
-
-    memcpy(txRaw.data(), &hdr, sizeof(hdr));
-    if (payload && payloadLen > 0U) {
-      memcpy(txRaw.data() + sizeof(hdr), payload, payloadLen);
-    }
-    const uint16_t crc = gunkdong_crc16_ccitt(txRaw.data(), (uint32_t)(sizeof(hdr) + payloadLen));
-    txRaw[sizeof(hdr) + payloadLen]     = (uint8_t)(crc & 0xFFU);
-    txRaw[sizeof(hdr) + payloadLen + 1] = (uint8_t)((crc >> 8) & 0xFFU);
-
-    const size_t encLen = cobsEncode(txRaw.data(), rawLen, txEnc.data());
-    txEnc[encLen] = 0x00U;
-
-    DWORD written = 0;
-    if (!WriteFile(m_hSerial, txEnc.data(), (DWORD)(encLen + 1U), &written, nullptr) ||
-        written != (DWORD)(encLen + 1U)) {
-      return false;
-    }
-
     std::vector<uint8_t> rxEnc;
     rxEnc.reserve(2048);
     std::vector<uint8_t> rxDec(4608);
@@ -875,7 +943,10 @@ private:
                                        ((uint16_t)rxDec[decLen - 1U] << 8);
                 const uint16_t calcCrc = gunkdong_crc16_ccitt(rxDec.data(), (uint32_t)(decLen - 2U));
                 if (rxCrc == calcCrc) {
-                  if (rh.cmd < 0xE0U && rh.seq == seq) {
+                  // Strictly verify rx_seq == expectedSeq AND expected reply opcode;
+                  // silently discard any async event or stale/late packet from an older seq.
+                  if (rh.cmd < 0xE0U && rh.seq == expectedSeq &&
+                      (expectedRsp == 0U || rh.cmd == expectedRsp)) {
                     outRspCmd = rh.cmd;
                     const uint16_t copyN = std::min<uint16_t>(rh.payload_len, rspCap);
                     if (outRsp && copyN > 0U) {
@@ -901,14 +972,56 @@ private:
     return false;
   }
 
+  bool exchangeAnyLocked(uint8_t cmd, const void *payload, uint16_t payloadLen,
+                         uint8_t &outRspCmd, void *outRsp, uint16_t rspCap,
+                         uint16_t &outGot, uint32_t timeoutMs, uint8_t expectedRsp = 0U) {
+    outGot    = 0;
+    outRspCmd = 0;
+    if (m_hSerial == INVALID_HANDLE_VALUE) return false;
+
+    // Flush stale RX bytes before sending every synchronous COBS request
+    PurgeComm(m_hSerial, PURGE_RXCLEAR);
+
+    const size_t rawLen = sizeof(GunkCobsHdr) + payloadLen + sizeof(uint16_t);
+    std::vector<uint8_t> txRaw(rawLen);
+    std::vector<uint8_t> txEnc(rawLen + (rawLen / 254U) + 8U);
+
+    const uint8_t expectedSeq = ++m_seq;
+    GunkCobsHdr hdr = {};
+    hdr.magic0      = GD_COBS_MAGIC0;
+    hdr.magic1      = GD_COBS_MAGIC1;
+    hdr.magic2      = GD_COBS_MAGIC2;
+    hdr.version     = GD_COBS_VERSION;
+    hdr.cmd         = cmd;
+    hdr.seq         = expectedSeq;
+    hdr.payload_len = payloadLen;
+
+    memcpy(txRaw.data(), &hdr, sizeof(hdr));
+    if (payload && payloadLen > 0U) {
+      memcpy(txRaw.data() + sizeof(hdr), payload, payloadLen);
+    }
+    const uint16_t crc = gunkdong_crc16_ccitt(txRaw.data(), (uint32_t)(sizeof(hdr) + payloadLen));
+    txRaw[sizeof(hdr) + payloadLen]     = (uint8_t)(crc & 0xFFU);
+    txRaw[sizeof(hdr) + payloadLen + 1] = (uint8_t)((crc >> 8) & 0xFFU);
+
+    const size_t encLen = cobsEncode(txRaw.data(), rawLen, txEnc.data());
+    txEnc[encLen] = 0x00U;
+
+    DWORD written = 0;
+    if (!WriteFile(m_hSerial, txEnc.data(), (DWORD)(encLen + 1U), &written, nullptr) ||
+        written != (DWORD)(encLen + 1U)) {
+      return false;
+    }
+
+    return waitCobsReplyLocked(expectedSeq, expectedRsp, outRspCmd, outRsp, rspCap, outGot, timeoutMs);
+  }
+
   bool sendCmdWaitRspLocked(uint8_t cmd, const void *payload, uint16_t payloadLen,
                             uint8_t expectedRsp, void *outRsp, uint16_t rspCap,
                             uint16_t &outGot, uint32_t timeoutMs) {
     uint8_t gotCmd = 0;
-    if (!exchangeAnyLocked(cmd, payload, payloadLen, gotCmd, outRsp, rspCap, outGot, timeoutMs)) {
-      return false;
-    }
-    return gotCmd == expectedRsp;
+    return exchangeAnyLocked(cmd, payload, payloadLen, gotCmd, outRsp, rspCap, outGot, timeoutMs, expectedRsp) &&
+           (gotCmd == expectedRsp);
   }
 };
 
@@ -936,9 +1049,9 @@ inline bool isProcessElevated() {
 inline std::wstring readPeFileVersion(const std::wstring &filePath) {
   DWORD dummy = 0;
   DWORD sz = GetFileVersionInfoSizeW(filePath.c_str(), &dummy);
-  if (sz == 0) return L"2.0.0.0";
+  if (sz == 0) return L"2.0.1.0";
   std::vector<BYTE> data(sz);
-  if (!GetFileVersionInfoW(filePath.c_str(), 0, sz, data.data())) return L"2.0.0.0";
+  if (!GetFileVersionInfoW(filePath.c_str(), 0, sz, data.data())) return L"2.0.1.0";
   VS_FIXEDFILEINFO *ffi = nullptr;
   UINT ffiLen = 0;
   if (VerQueryValueW(data.data(), L"\\", reinterpret_cast<LPVOID *>(&ffi), &ffiLen) &&
@@ -951,7 +1064,7 @@ inline std::wstring readPeFileVersion(const std::wstring &filePath) {
              (unsigned)LOWORD(ffi->dwFileVersionLS));
     return vbuf;
   }
-  return L"2.0.0.0";
+  return L"2.0.1.0";
 }
 
 inline J2534Status queryStatus() {
@@ -1062,8 +1175,9 @@ inline bool installElevatedNow(const std::wstring &comPortOverride, std::wstring
   setDw(L"ISO15765",          1);
   setDw(L"SW_CAN_PS",         1);
   setDw(L"SW_ISO15765_PS",    1);
-  setDw(L"ISO9141",           1);
-  setDw(L"ISO14230",          1);
+  setDw(L"ISO9141",           0);
+  setDw(L"ISO14230",          0);
+  setDw(L"PS_J1850VPW",       0);
   setDw(L"J1850VPW",          0);
   setDw(L"J1850PWM",          0);
   RegCloseKey(hk);
@@ -1071,13 +1185,13 @@ inline bool installElevatedNow(const std::wstring &comPortOverride, std::wstring
   HKEY hUn = nullptr;
   if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, kUninstallSubkey, 0, nullptr, 0,
                       KEY_WRITE | KEY_WOW64_32KEY, nullptr, &hUn, nullptr) == ERROR_SUCCESS) {
-    std::wstring disp = L"Gunk Dongle SAE J2534-1/2 Pass-Thru Driver v2.0.0";
+    std::wstring disp = L"Gunk Dongle SAE J2534-1/2 Pass-Thru Driver v2.0.1";
     std::wstring unCmd = L"\"" + studioDstPath + L"\" --j2534-uninstall";
     RegSetValueExW(hUn, L"DisplayName", 0, REG_SZ, (const BYTE *)disp.c_str(),
                    (DWORD)((disp.size() + 1U) * sizeof(wchar_t)));
     RegSetValueExW(hUn, L"Publisher", 0, REG_SZ, (const BYTE *)L"Sanderson Tech LLC",
                    (DWORD)(19U * sizeof(wchar_t)));
-    RegSetValueExW(hUn, L"DisplayVersion", 0, REG_SZ, (const BYTE *)L"2.0.0",
+    RegSetValueExW(hUn, L"DisplayVersion", 0, REG_SZ, (const BYTE *)L"2.0.1",
                    (DWORD)(6U * sizeof(wchar_t)));
     RegSetValueExW(hUn, L"UninstallString", 0, REG_SZ, (const BYTE *)unCmd.c_str(),
                    (DWORD)((unCmd.size() + 1U) * sizeof(wchar_t)));
@@ -1210,7 +1324,8 @@ inline J2534ProbeResult runLiveProbe32(const std::wstring &comPort, bool preferE
     GetExitCodeProcess(pi.hProcess, &exitCode);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    res.passed = (exitCode == 0);
+    res.passed       = (exitCode == 0 || exitCode == 10);
+    res.vehicle_live = (exitCode == 0);
   } else {
     res.lines.push_back(L"[FAIL] Could not launch 32-bit GunkDongleJ2534Probe32.exe.");
   }
@@ -1221,17 +1336,24 @@ inline J2534ProbeResult runLiveProbe32(const std::wstring &comPort, bool preferE
   DeleteFileW(fallbackDll.c_str());
   RemoveDirectoryW(probeDir.c_str());
 
+  std::wstring customVerdict;
   std::istringstream iss(rawOut);
   std::string line;
   while (std::getline(iss, line)) {
     while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
     if (!line.empty()) {
-      res.lines.push_back(utf8ToWide(line.c_str()));
+      if (line.rfind("[VERDICT] ", 0) == 0) {
+        customVerdict = utf8ToWide(line.c_str() + 10);
+      } else {
+        res.lines.push_back(utf8ToWide(line.c_str()));
+      }
     }
   }
 
-  if (res.passed) {
-    res.verdict = L"PASS — 32-BIT J2534 DRIVER VERIFIED & READY FOR TECH2WIN / TRIONICCANFLASHER";
+  if (!customVerdict.empty()) {
+    res.verdict = customVerdict;
+  } else if (res.passed) {
+    res.verdict = L"DRIVER & USB RPC: PASS";
   } else {
     res.verdict = L"FAIL — 32-BIT J2534 SELF-TEST FAILED (CHECK USB-C CONNECTION & DRIVER INSTALL)";
   }
@@ -1449,6 +1571,10 @@ inline bool validateAndDetectOffset(const std::vector<uint8_t> &img, uint32_t &o
 inline bool flashEsp32C6Bin(const std::wstring &comPort, const std::wstring &binPath,
                             std::function<void(int, const std::wstring &)> onProgress,
                             std::wstring &outMsg) {
+  if (!isVid303aComPort(comPort)) {
+    outMsg = comPort + L" is not an attached Gunk Dongle (USB VID_303A).";
+    return false;
+  }
   HANDLE hf = CreateFileW(binPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (hf == INVALID_HANDLE_VALUE) {
@@ -1633,7 +1759,7 @@ inline int runCliSelfTest(const std::wstring &portArg) {
   }
 
   logLine("======================================================================\n");
-  logLine(" GunkDongleStudio v2.0.0 - Automated Live Hardware Smoke Test (%s)\n", wideToUtf8(comPort).c_str());
+  logLine(" GunkDongleStudio v2.0.1 - Automated Live Hardware Smoke Test (%s)\n", wideToUtf8(comPort).c_str());
   logLine("======================================================================\n");
 
   int failures = 0;
@@ -1645,6 +1771,19 @@ inline int runCliSelfTest(const std::wstring &portArg) {
       failures++;
     }
   };
+
+  // 0. Verify VID_303A-only SetupAPI enumeration touches zero non-Espressif COM ports
+  {
+    auto allEnum = enumerateComPorts();
+    bool all303a = !allEnum.empty();
+    for (const auto &pe : allEnum) {
+      if (!pe.is_vid_303a) all303a = false;
+    }
+    DongleSession non303aSess;
+    std::wstring rejErr;
+    bool rejectedNon303a = !non303aSess.connect(L"COM99", &rejErr);
+    check(all303a && rejectedNon303a, "VID_303A-Only SetupAPI Enumeration (0 non-Espressif COM ports touched)");
+  }
 
   // 1. Verify ZERO stray [C6-BLE] debug lines on idle USB Serial over 3.2 seconds
   {
@@ -1696,10 +1835,14 @@ inline int runCliSelfTest(const std::wstring &portArg) {
   snprintf(fwStr, sizeof(fwStr), "%u.%u.%u", hello.fw_major, hello.fw_minor, hello.fw_patch);
   char helloSummary[192];
   snprintf(helloSummary, sizeof(helloSummary),
-           "(fw=%s, ble_name=\"%s\", active_mode=%u, ble_conn=%u)",
-           fwStr, bleCfg.ble_name, (unsigned)telem.active_mode, (unsigned)bleCfg.ble_connected);
+           "(fw=%s, vbat=%u mV, ble_name=\"%s\", active_mode=%u, ble_conn=%u)",
+           fwStr, (unsigned)telem.vbat_mv, bleCfg.ble_name, (unsigned)telem.active_mode, (unsigned)bleCfg.ble_connected);
 
-  check(strcmp(fwStr, "2.0.0") == 0, "HELLO_INFO Firmware Version == 2.0.0", helloSummary);
+  check(strcmp(fwStr, "2.0.1") == 0, "HELLO_INFO Firmware Version == 2.0.1", helloSummary);
+  check(hello.vbat_mv != 12600U && telem.vbat_mv != 12600U,
+        "Truthful Bench VBAT Telemetry (no hardcoded 12600 mV)", helloSummary);
+  check(sess.verifyStaleSeqFiltering(),
+        "Strict COBS Sequence Number Verification (stale seq discarded cleanly)");
   check(strncmp(bleCfg.ble_name, "Gunk Dongle-", 12) == 0, "BLE Name Format == \"Gunk Dongle-XX\"", bleCfg.ble_name);
   char prioDetail[96] = {};
   if (sawLiveBlePreempt) {
@@ -1851,10 +1994,13 @@ inline int runCliSelfTest(const std::wstring &portArg) {
     if (hYieldEvt) CloseHandle(hYieldEvt);
 
     char jDetail[128];
-    snprintf(jDetail, sizeof(jDetail), "(preempted_cobs=%d, yield_close=%.2f ms, steps=%zu)",
-             yieldedByEvent.load() ? 1 : 0, yieldLatencyMs, probeRes.lines.size());
+    snprintf(jDetail, sizeof(jDetail), "(preempted_cobs=%d, yield_close=%.2f ms, verdict=\"%s\")",
+             yieldedByEvent.load() ? 1 : 0, yieldLatencyMs, wideToUtf8(probeRes.verdict).c_str());
     check(cobsHeld && yieldedByEvent.load() && probeRes.passed,
-          "Cooperative J2534 Preemption (Local\\GunkDongleYieldComPort)", jDetail);
+          "Cooperative J2534 Preemption & Live 32-Bit Bench Probe", jDetail);
+    for (const auto &ln : probeRes.lines) {
+      logLine("       %s\n", wideToUtf8(ln).c_str());
+    }
 
     // Also verify the registered WOW6432Node PassThruSupport.04.04 entry directly
     J2534ProbeResult regRes = j2534::runLiveProbe32(comPort, false);

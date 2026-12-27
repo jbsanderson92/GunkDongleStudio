@@ -1,13 +1,18 @@
-# Gunk Dongle Studio™ (`GunkDongleStudio.exe`) & 32-Bit SAE J2534 Driver — v2.0
+# Gunk Dongle Studio™ (`GunkDongleStudio.exe`) & 32-Bit SAE J2534 Driver — v2.0.1
 
-[![Release: v2.0.0](https://img.shields.io/badge/Release-v2.0.0-14B866?style=for-the-badge)](https://github.com/jbsanderson92/GunkDongleStudio/releases/tag/v2.0.0)
-[![Hardware & Firmware: GunkDong v2.0.0](https://img.shields.io/badge/ESP32--C6%20Firmware%20%26%20Hardware-GunkDong%20v2.0-0EA5A0?style=for-the-badge)](https://github.com/jbsanderson92/GunkDong)
+[![Release: v2.0.1](https://img.shields.io/badge/Release-v2.0.1-14B866?style=for-the-badge)](https://github.com/jbsanderson92/GunkDongleStudio/releases/tag/v2.0.1)
+[![Hardware & Firmware: GunkDong v2.0.1](https://img.shields.io/badge/ESP32--C6%20Firmware%20%26%20Hardware-GunkDong%20v2.0.1-0EA5A0?style=for-the-badge)](https://github.com/jbsanderson92/GunkDong)
 [![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-8B0000?style=for-the-badge)](LICENSE.md)
 [![Platform: Windows 10 / 11 x64 + WOW64 J2534](https://img.shields.io/badge/Windows%2010%20%2F%2011-Zero%20External%20Dependencies-0078D4?style=for-the-badge&logo=windows&logoColor=white)](#4-building-from-source-llvm-mingw--mingw-w64)
 
 **Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC. All Commercial Rights Reserved.**
 
-**Gunk Dongle Studio™ v2.0** is the standalone, zero-dependency Windows 10/11 desktop companion application (`GunkDongleStudio.exe`) and 32-bit SAE J2534-1 / GM J2534-2 (`04.04`) Pass-Thru driver (`GunkDongleJ2534.dll`) for **[Gunk Dongle™ (`GunkDong™`) v2.0](https://github.com/jbsanderson92/GunkDong)**.
+**Gunk Dongle Studio™ v2.0.1** (*"Roffe Bandaid"*) is the standalone, zero-dependency Windows 10/11 desktop companion application (`GunkDongleStudio.exe`) and 32-bit SAE J2534-1 / GM J2534-2 (`04.04`) Pass-Thru driver (`GunkDongleJ2534.dll`) for **[Gunk Dongle™ (`GunkDong™`) v2.0.1](https://github.com/jbsanderson92/GunkDong)**.
+
+> [!CAUTION]
+> **Do Not Flash ECUs Yet — Diagnostics / Bench Release (`v2.0.1 SAFETY NOTE`)**
+> **`v2.0.1 SAFETY NOTE: Do NOT use for ECU flashing until live in-car J2534 stress testing is completed.`**  
+> `v2.0.1` adds strict COBS/J2534 sequence verification, `VID_303A`-only SetupAPI port enumeration (zero `COM1..COM64` probing), honest CAN ACK / ISO-TP `0x30` Flow Control error propagation, truthful `0.00 V` bench `READ_VBATT`, and disabled K-Line (`ISO9141`/`ISO14230`) registry entries. Use strictly for **diagnostics, telemetry, and bench/in-car validation** while J2534 error-path testing is being road-tested. See [`RELEASE_NOTES_v2.0.1.md`](RELEASE_NOTES_v2.0.1.md).
 
 > [!IMPORTANT]
 > **Repository Ecosystem & Unreleased Handheld Notice**
@@ -83,9 +88,15 @@
 
 1. **32-Bit SAE J2534-1/-2 (`04.04`) Driver Manager & Live Self-Test:**
    - Live Windows Registry inspection (`HKLM\Software\WOW6432Node\PassThruSupport.04.04\Gunk Dongle`), 1-click UAC-elevated **`INSTALL / REGISTER J2534 DRIVER`** & **`UNREGISTER J2534`**, and **`TEST J2534 DRIVER (LIVE SELF-TEST)`**.
-   - **How to Verify Your J2534 Installation:**
-     - **In `GunkDongleStudio.exe` (Page 3):** Click **`TEST J2534 DRIVER (LIVE SELF-TEST)`**. Studio auto-yields `COMxx` and spawns 32-bit WOW64 `GunkDongleJ2534Probe32.exe`, loading the registered 32-bit `GunkDongleJ2534.dll` from `WOW6432Node` and verifying `PassThruOpen`, `PassThruReadVersion`, `PassThruIoctl(READ_VBATT)`, `PassThruConnect(CAN, 500000)`, `PassThruConnect(ISO15765, 500000)`, `PassThruStartMsgFilter(FLOW_CONTROL)`, `PassThruDisconnect`, and `PassThruClose` live against the attached dongle.
-     - **In `TrionicCANFlasher` (Read-Only):** Open `TrionicCANFlasher` → set **Adapter Type** to **`J2534`** → choose **`Gunk Dongle`** → click **`Get ECU Info`** for a safe read-only verification.
+   - **How to Verify Your J2534 Installation (Honest Bench vs. Live Vehicle Self-Test):**
+     - **In `GunkDongleStudio.exe` (Page 3):** Click **`TEST J2534 DRIVER (LIVE SELF-TEST)`**. Studio auto-yields `COMxx` and spawns 32-bit WOW64 `GunkDongleJ2534Probe32.exe`, loading `GunkDongleJ2534.dll`, verifying `ISO9141` rejection (`ERR_INVALID_PROTOCOL_ID`), reading real `READ_VBATT`, and transmitting a live `0x7DF` (`02 01 00`) 500 kbps CAN probe:
+       - **On Desk (`0.00 V`, no CAN peer):** Reports `DRIVER & USB RPC: PASS  |  VEHICLE BUS: NOT CONNECTED (0.00 V, CAN TX correctly reported NO-ACK / ERR_TIMEOUT)`.
+       - **On Powered 500 kbps Vehicle Bus (`VBAT >= 11.0 V` & `0x7DF` ACKed):** Reports `FULL PASS — DRIVER, VBAT (XX.XX V) & LIVE 500 KBPS CAN ACK VERIFIED`.
+     - **In `TrionicCANFlasher` (Read-Only):** Open `TrionicCANFlasher` → set **Adapter Type** to **`J2534`** → choose **`Gunk Dongle`** → click **`Get ECU Info`** for a safe read-only verification *(do NOT flash ECUs with v2.0.1 yet)*.
+   - **Companion Hardware Build Rules (`GunkDong` ESP32-C6):**
+     1. **Mandatory Schottky Diode OR-ing (`1N5819` / `SS14`)** on the `5V` buck output (cathode toward SuperMini `5V` pad, in addition to or replacing any buck switch) to prevent Car `12 V` ↔ Laptop USB-C backfeed.
+     2. **Mandatory Removal of `R2` (`120 Ω` SMD resistor labeled `121`)** at the bottom of blue `SN65HVD230` (`VP230`) breakouts (`R1` `103` `10 kΩ` slope control stays populated).
+     3. **Populate `100k / 22k` `VBAT` Divider (`OBD Pin 16 -> GPIO0`)** if using J2534 tools with `READ_VBATT` voltage interlocks (`0.00 V` is reported honestly if unpopulated).
 2. **Zero-Dependency ESP32-C6 `.bin` Firmware Updater:**
    - Flashes `.app.bin` (`0x10000`) or `.merged.bin` (`0x00000`) over USB-C directly from C++ via ESP32-C6 ROM SLIP framing with live progress and automatic post-flash `v2.0.0` verification.
 3. **Hardware Recovery & K-Line Development Status:**

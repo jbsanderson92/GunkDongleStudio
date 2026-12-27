@@ -25,7 +25,7 @@ if ($LASTEXITCODE -ne 0) { throw "i686 windres failed" }
     "$J2534Dir\GunkDongleJ2534.c" `
     "$J2534Dir\GunkDongleJ2534.def" `
     "$BuildDir\j2534_res.o" `
-    -ladvapi32 -lkernel32 `
+    -ladvapi32 -lsetupapi -lkernel32 `
     -o "$BuildDir\GunkDongleJ2534.dll"
 if ($LASTEXITCODE -ne 0) { throw "GunkDongleJ2534.dll build failed" }
 
@@ -51,7 +51,7 @@ Write-Host "[4/4] Compiling standalone zero-dependency GunkDongleStudio.exe..."
     -I"$StudioDir" -I"$IncDir" `
     "$StudioDir\GunkDongleStudio.cpp" `
     "$BuildDir\studio_res.o" `
-    -lgdiplus -lgdi32 -luser32 -lkernel32 -ladvapi32 -lshell32 -lcomdlg32 -lcomctl32 -lole32 -lshlwapi -ldwmapi -luxtheme -lversion `
+    -lgdiplus -lgdi32 -luser32 -lkernel32 -ladvapi32 -lsetupapi -lshell32 -lcomdlg32 -lcomctl32 -lole32 -lshlwapi -ldwmapi -luxtheme -lversion `
     -o "$BuildDir\GunkDongleStudio.exe"
 if ($LASTEXITCODE -ne 0) { throw "GunkDongleStudio.exe build failed" }
 

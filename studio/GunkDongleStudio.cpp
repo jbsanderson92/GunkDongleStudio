@@ -1552,6 +1552,19 @@ float renderPage3Content(Gdiplus::Graphics &g, float contentX, float startY, flo
   const float cw  = contentW - pad * 2.0f;
 
   // --------------------------------------------------------------------------
+  // v2.0.1 MANDATORY SAFETY NOTE BANNER
+  // --------------------------------------------------------------------------
+  {
+    Gdiplus::RectF rcSafe(contentX, y, contentW, S(46.0f));
+    fillRoundRect(g, rcSafe, S(9.0f), COL_DANGER_BG, COL_DANGER, S(1.5f));
+    drawText(g,
+             L"v2.0.1 SAFETY NOTE: Do NOT use for ECU flashing until live in-car J2534 stress testing is completed.",
+             fBodyBold, Gdiplus::RectF(rcSafe.X + S(14), rcSafe.Y, rcSafe.Width - S(28), rcSafe.Height),
+             COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
+    y += S(58.0f);
+  }
+
+  // --------------------------------------------------------------------------
   // CARD A: 32-BIT SAE J2534-1/-2 (04.04) DRIVER MANAGER & LIVE SELF-TEST
   // --------------------------------------------------------------------------
   const float cardAH = S(428.0f);
@@ -1640,9 +1653,10 @@ float renderPage3Content(Gdiplus::Graphics &g, float contentX, float startY, flo
     std::wstring vStr  = L"Click TEST J2534 DRIVER (LIVE SELF-TEST) to run a real 32-bit WOW64 Pass-Thru session.";
     if (g_app.j2534Res.ran) {
       vStr = g_app.j2534Res.verdict;
-      if (g_app.j2534Testing)        { vBg = 0xFF122834;   vBdr = COL_CYAN; }
-      else if (g_app.j2534Res.passed){ vBg = COL_EMERALD_BG; vBdr = COL_EMERALD; }
-      else                           { vBg = COL_DANGER_BG;  vBdr = COL_DANGER; }
+      if (g_app.j2534Testing)              { vBg = 0xFF122834;     vBdr = COL_CYAN; }
+      else if (g_app.j2534Res.vehicle_live){ vBg = COL_EMERALD_BG; vBdr = COL_EMERALD; }
+      else if (g_app.j2534Res.passed)      { vBg = COL_AMBER_BG;   vBdr = COL_AMBER; }
+      else                                 { vBg = COL_DANGER_BG;  vBdr = COL_DANGER; }
     }
     fillRoundRect(g, rcJv, S(8.0f), vBg, vBdr, S(1.3f));
     drawText(g, vStr, fBodyBold, rcJv, COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
@@ -1658,7 +1672,7 @@ float renderPage3Content(Gdiplus::Graphics &g, float contentX, float startY, flo
   cy = y + S(18.0f);
   renderCardHeader(g, fHdr, fSub, cx, cy, cw,
                    L"ESP32-C6 FIRMWARE UPDATER  •  ZERO-DEPENDENCY USB-C ROM SLIP FLASHER",
-                   L"Auto-detects 0x10000 (.app.bin) vs 0x00000 (.merged.bin), flashes over USB-C, and verifies v2.0.0 reboot.",
+                   L"Auto-detects 0x10000 (.app.bin) vs 0x00000 (.merged.bin), flashes over USB-C, and verifies v2.0.1 reboot.",
                    COL_AMBER);
   {
     const float btnW = S(334.0f);
@@ -1800,7 +1814,7 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
                g_app.hello.fw_major, g_app.hello.fw_minor, g_app.hello.fw_patch);
       banner += ver;
     } else {
-      banner += L" • v2.0";
+      banner += L" • v2.0.1";
     }
 
     Gdiplus::ARGB dotCol = g_app.isConnected ? COL_EMERALD
@@ -1874,9 +1888,8 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
 
     wchar_t vbatTxt[48] = L"VBAT: — V";
     if (g_app.isConnected) {
-      uint16_t mv = (g_app.telem.vbat_mv > 0U) ? g_app.telem.vbat_mv : g_app.hello.vbat_mv;
-      if (mv > 0U) swprintf(vbatTxt, 48, L"VBAT: %.2f V", (double)mv / 1000.0);
-      else         swprintf(vbatTxt, 48, L"VBAT: USB 5V");
+      uint16_t mv = g_app.telem.vbat_mv;
+      swprintf(vbatTxt, 48, L"VBAT: %.2f V", (double)mv / 1000.0);
     }
     drawBadge(vbatTxt, S(128), COL_BG_CTRL, COL_BORDER_CARD, g_app.isConnected ? COL_TEXT_PRIMARY : COL_TEXT_MUTED);
 
@@ -2555,7 +2568,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
 
   HWND hwnd = CreateWindowExW(
       0, wc.lpszClassName,
-      L"Gunk Dongle Studio v2.0  —  Sanderson Tech LLC",
+      L"Gunk Dongle Studio v2.0.1  —  Sanderson Tech LLC",
       WS_OVERLAPPEDWINDOW,
       CW_USEDEFAULT, CW_USEDEFAULT, initW, initH,
       nullptr, nullptr, hInst, nullptr);

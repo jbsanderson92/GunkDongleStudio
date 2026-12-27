@@ -18,6 +18,7 @@ typedef long (__stdcall *PFN_PassThruOpen)(void *, unsigned long *);
 typedef long (__stdcall *PFN_PassThruClose)(unsigned long);
 typedef long (__stdcall *PFN_PassThruConnect)(unsigned long, unsigned long, unsigned long, unsigned long, unsigned long *);
 typedef long (__stdcall *PFN_PassThruDisconnect)(unsigned long);
+typedef long (__stdcall *PFN_PassThruWriteMsgs)(unsigned long, PASSTHRU_MSG *, unsigned long *, unsigned long);
 typedef long (__stdcall *PFN_PassThruStartMsgFilter)(unsigned long, unsigned long, PASSTHRU_MSG *, PASSTHRU_MSG *, PASSTHRU_MSG *, unsigned long *);
 typedef long (__stdcall *PFN_PassThruStopMsgFilter)(unsigned long, unsigned long);
 typedef long (__stdcall *PFN_PassThruReadVersion)(unsigned long, char *, char *, char *);
@@ -64,7 +65,7 @@ int main(int argc, char **argv) {
 
   if (force_dll && force_dll[0] != '\0') {
     strncpy(dll_path, force_dll, sizeof(dll_path) - 1);
-    printf("[OK] Testing Embedded 32-Bit v2.0.0 J2534 DLL: %s\n", dll_path);
+    printf("[OK] Testing Embedded 32-Bit v2.0.1 J2534 DLL: %s\n", dll_path);
   } else if (query_registered_dll(dll_path, sizeof(dll_path) - 1)) {
     from_registry = TRUE;
     printf("[OK] WOW6432Node Registry: %s\n", dll_path);
@@ -87,13 +88,14 @@ int main(int argc, char **argv) {
   PFN_PassThruClose      pClose = (PFN_PassThruClose)GetProcAddress(hDll, "PassThruClose");
   PFN_PassThruConnect    pConn  = (PFN_PassThruConnect)GetProcAddress(hDll, "PassThruConnect");
   PFN_PassThruDisconnect pDisc  = (PFN_PassThruDisconnect)GetProcAddress(hDll, "PassThruDisconnect");
+  PFN_PassThruWriteMsgs  pWrite = (PFN_PassThruWriteMsgs)GetProcAddress(hDll, "PassThruWriteMsgs");
   PFN_PassThruStartMsgFilter pFilt = (PFN_PassThruStartMsgFilter)GetProcAddress(hDll, "PassThruStartMsgFilter");
   PFN_PassThruStopMsgFilter  pStopF = (PFN_PassThruStopMsgFilter)GetProcAddress(hDll, "PassThruStopMsgFilter");
   PFN_PassThruReadVersion pVer  = (PFN_PassThruReadVersion)GetProcAddress(hDll, "PassThruReadVersion");
   PFN_PassThruGetLastError pErr = (PFN_PassThruGetLastError)GetProcAddress(hDll, "PassThruGetLastError");
   PFN_PassThruIoctl      pIoctl = (PFN_PassThruIoctl)GetProcAddress(hDll, "PassThruIoctl");
 
-  if (!pOpen || !pClose || !pConn || !pDisc || !pFilt || !pStopF || !pVer || !pErr || !pIoctl) {
+  if (!pOpen || !pClose || !pConn || !pDisc || !pWrite || !pFilt || !pStopF || !pVer || !pErr || !pIoctl) {
     printf("[FAIL] Missing required undecorated __stdcall SAE J2534-1 (04.04) export(s).\n");
     FreeLibrary(hDll);
     return 4;
@@ -130,6 +132,19 @@ int main(int argc, char **argv) {
   }
   printf("[OK] PassThruIoctl(READ_VBATT) -> %.2f V (%lu mV)\n", (double)vbattMv / 1000.0, vbattMv);
 
+  /* Verify disabled K-Line protocols (ISO9141 / ISO14230) return ERR_INVALID_PROTOCOL_ID (0x03) */
+  {
+    unsigned long chKline = 0;
+    long kRc = pConn(devId, ISO9141, 0, 10400UL, &chKline);
+    if (kRc != ERR_INVALID_PROTOCOL_ID) {
+      printf("[FAIL] PassThruConnect(ISO9141) expected ERR_INVALID_PROTOCOL_ID (0x03), got 0x%02lX\n", kRc);
+      pClose(devId);
+      FreeLibrary(hDll);
+      return 8;
+    }
+    printf("[OK] PassThruConnect(ISO9141) -> correctly rejected (0x03 ERR_INVALID_PROTOCOL_ID)\n");
+  }
+
   unsigned long chCan = 0;
   rc = pConn(devId, CAN, 0, 500000UL, &chCan);
   if (rc != STATUS_NOERROR) {
@@ -138,7 +153,36 @@ int main(int argc, char **argv) {
     FreeLibrary(hDll);
     return 8;
   }
-  printf("[OK] PassThruConnect(CAN, 500 kbps P-Bus) -> ChannelID=%lu\n", chCan);
+
+  /* Live 0x7DF OBD-II CAN probe (02 01 00 ...) to verify real CAN bus ACK vs dry bench NO-ACK */
+  BOOL canTxAcked = FALSE;
+  {
+    PASSTHRU_MSG probeMsg;
+    unsigned long numMsgs = 1UL;
+    long txRc;
+    memset(&probeMsg, 0, sizeof(probeMsg));
+    probeMsg.ProtocolID = CAN;
+    probeMsg.DataSize   = 12UL;
+    probeMsg.Data[0] = 0x00; probeMsg.Data[1] = 0x00;
+    probeMsg.Data[2] = 0x07; probeMsg.Data[3] = 0xDF;
+    probeMsg.Data[4] = 0x02; probeMsg.Data[5] = 0x01; probeMsg.Data[6] = 0x00;
+
+    txRc = pWrite(chCan, &probeMsg, &numMsgs, 100UL);
+    if (txRc == STATUS_NOERROR && numMsgs == 1UL) {
+      canTxAcked = TRUE;
+      printf("[OK] PassThruWriteMsgs(0x7DF OBD-II 500k probe) -> LIVE CAN ACK VERIFIED (NumMsgs=1)\n");
+    } else if ((txRc == ERR_TIMEOUT || txRc == ERR_FAILED) && numMsgs == 0UL) {
+      char errTxt[96] = {0};
+      pErr(errTxt);
+      printf("[WARN] Vehicle CAN Bus Not Connected: 0x7DF TX -> rc=0x%02lX, NumMsgs=0 (%s)\n", txRc, errTxt);
+    } else {
+      printf("[FAIL] PassThruWriteMsgs(0x7DF) inconsistent return rc=0x%02lX, NumMsgs=%lu\n", txRc, numMsgs);
+      pDisc(chCan);
+      pClose(devId);
+      FreeLibrary(hDll);
+      return 12;
+    }
+  }
   pDisc(chCan);
 
   unsigned long chIso = 0;
@@ -149,7 +193,6 @@ int main(int argc, char **argv) {
     FreeLibrary(hDll);
     return 9;
   }
-  printf("[OK] PassThruConnect(ISO15765, 500 kbps) -> ChannelID=%lu\n", chIso);
 
   PASSTHRU_MSG maskMsg, patMsg, fcMsg;
   memset(&maskMsg, 0, sizeof(maskMsg));
@@ -171,14 +214,33 @@ int main(int argc, char **argv) {
     FreeLibrary(hDll);
     return 10;
   }
-  printf("[OK] PassThruStartMsgFilter(FLOW_CONTROL 0x7E0<->0x7E8) -> FilterID=%lu\n", filterId);
+  printf("[OK] PassThruConnect(ISO15765) & FLOW_CONTROL_FILTER (0x7E0<->0x7E8) -> FilterID=%lu\n", filterId);
 
   pStopF(chIso, filterId);
   pDisc(chIso);
   rc = pClose(devId);
-  printf("[OK] PassThruDisconnect & PassThruClose -> rc=0x%02lX (%s)\n",
-         rc, from_registry ? "Registered WOW6432Node Driver Verified" : "Direct 32-Bit DLL Verified");
+  if (rc != STATUS_NOERROR) {
+    printf("[FAIL] PassThruClose -> rc=0x%02lX\n", rc);
+    FreeLibrary(hDll);
+    return 11;
+  }
+  printf("[OK] PassThruDisconnect & PassThruClose -> rc=0x00 (%s)\n",
+         from_registry ? "Registered WOW6432Node Driver Verified" : "Direct 32-Bit DLL Verified");
 
+  if (canTxAcked && vbattMv >= 11000UL) {
+    printf("[VERDICT] FULL PASS — DRIVER, VBAT (%.2f V) & LIVE 500 KBPS CAN ACK VERIFIED\n",
+           (double)vbattMv / 1000.0);
+    FreeLibrary(hDll);
+    return 0;
+  }
+  if (!canTxAcked) {
+    printf("[VERDICT] DRIVER & USB RPC: PASS  |  VEHICLE BUS: NOT CONNECTED (%.2f V, CAN TX correctly reported NO-ACK / ERR_TIMEOUT)\n",
+           (double)vbattMv / 1000.0);
+    FreeLibrary(hDll);
+    return 10;
+  }
+  printf("[VERDICT] DRIVER & 500 KBPS CAN ACK: PASS  |  VBAT: %.2f V (< 11.0 V BENCH / UNPOPULATED DIVIDER)\n",
+         (double)vbattMv / 1000.0);
   FreeLibrary(hDll);
-  return (rc == STATUS_NOERROR) ? 0 : 11;
+  return 0;
 }
