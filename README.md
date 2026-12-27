@@ -4,6 +4,7 @@
 [![Hardware & Firmware: GunkDong v2.0.1](https://img.shields.io/badge/ESP32--C6%20Firmware%20%26%20Hardware-GunkDong%20v2.0.1-0EA5A0?style=for-the-badge)](https://github.com/jbsanderson92/GunkDong)
 [![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-8B0000?style=for-the-badge)](LICENSE.md)
 [![Platform: Windows 10 / 11 x64 + WOW64 J2534](https://img.shields.io/badge/Windows%2010%20%2F%2011-Zero%20External%20Dependencies-0078D4?style=for-the-badge&logo=windows&logoColor=white)](#4-building-from-source-llvm-mingw--mingw-w64)
+[![Report an Issue](https://img.shields.io/badge/Report%20Issues-GitHub-D97706?style=for-the-badge&logo=github&logoColor=white)](https://github.com/jbsanderson92/GunkDong/issues/new)
 
 **Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC. All Commercial Rights Reserved.**
 
@@ -15,9 +16,10 @@
 > `v2.0.1` adds strict COBS/J2534 sequence verification, `VID_303A`-only SetupAPI port enumeration (zero `COM1..COM64` probing), honest CAN ACK / ISO-TP `0x30` Flow Control error propagation, truthful `0.00 V` bench `READ_VBATT`, and disabled K-Line (`ISO9141`/`ISO14230`) registry entries. Use strictly for **diagnostics, telemetry, and bench/in-car validation** while J2534 error-path testing is being road-tested. See [`RELEASE_NOTES_v2.0.1.md`](RELEASE_NOTES_v2.0.1.md).
 
 > [!IMPORTANT]
-> **Repository Ecosystem & Unreleased Handheld Notice**
+> **Repository Ecosystem, Bug Reports & Unreleased Handheld Notice**
 > - **Windows Companion App & 32-Bit SAE J2534 Driver (This Repository):** **[`github.com/jbsanderson92/GunkDongleStudio`](https://github.com/jbsanderson92/GunkDongleStudio)**
 > - **ESP32-C6 Hardware Pinouts & Firmware Repository:** **[`github.com/jbsanderson92/GunkDong`](https://github.com/jbsanderson92/GunkDong)**
+> - **Report Bugs & Testing Issues:** Please report any Studio, J2534, or dongle firmware issues at **[`https://github.com/jbsanderson92/GunkDong/issues/new`](https://github.com/jbsanderson92/GunkDong/issues/new)**
 > - **Upcoming `GunkDiag™` Handheld:** `Gunk Dongle v2.0` already supports the native wire protocol of the upcoming **`GunkDiag™` Handheld**, an *upcoming, currently unreleased standalone touchscreen diagnostic handheld* in private development. Only **Gunk Dongle v2.0** and **Gunk Dongle Studio v2.0** are released publicly.
 
 ---
