@@ -1,0 +1,23 @@
+EXPORTS
+    SimPassThruOpen
+    SimPassThruClose
+    SimPassThruConnect
+    SimPassThruDisconnect
+    SimPassThruReadMsgs
+    SimPassThruWriteMsgs
+    SimPassThruStartMsgFilter
+    SimPassThruStopMsgFilter
+    SimPassThruReadVersion
+    SimPassThruGetLastError
+    SimPassThruIoctl
+    PassThruOpen=SimPassThruOpen
+    PassThruClose=SimPassThruClose
+    PassThruConnect=SimPassThruConnect
+    PassThruDisconnect=SimPassThruDisconnect
+    PassThruReadMsgs=SimPassThruReadMsgs
+    PassThruWriteMsgs=SimPassThruWriteMsgs
+    PassThruStartMsgFilter=SimPassThruStartMsgFilter
+    PassThruStopMsgFilter=SimPassThruStopMsgFilter
+    PassThruReadVersion=SimPassThruReadVersion
+    PassThruGetLastError=SimPassThruGetLastError
+    PassThruIoctl=SimPassThruIoctl

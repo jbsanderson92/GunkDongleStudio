@@ -1,5 +1,5 @@
 /*
- * GunkDong(TM) SAE J2534-1 (04.04) & GM J2534-2 PassThru API Header
+ * GunkDong(TM) SAE J2534-1 (04.04) & GM J2534-2 PassThru API Header (v2.1.0)
  * Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC.
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
@@ -13,19 +13,21 @@ extern "C" {
 #endif
 
 #define J2534_API_VERSION "04.04"
-#define J2534_DLL_VERSION "2.0.1"
+#define J2534_DLL_VERSION "2.1.0"
 
-/* Protocol IDs (SAE J2534-1 + GM J2534-2) */
+/* Exact Protocol IDs (SAE J2534-1 + GM J2534-2 / Tech2Win) */
 #define J1850VPW                        0x01UL
 #define J1850PWM                        0x02UL
 #define ISO9141                         0x03UL
 #define ISO14230                        0x04UL
 #define CAN                             0x05UL
 #define ISO15765                        0x06UL
-#define SW_CAN_PS                       0x8004UL
-#define SW_ISO15765_PS                  0x8005UL
-#define ISO9141_PS                      0x8006UL
-#define ISO14230_PS                     0x8007UL
+#define ISO9141_PS                      0x8002UL
+#define ISO14230_PS                     0x8003UL
+#define CAN_PS                          0x8004UL
+#define ISO15765_PS                     0x8005UL
+#define SW_ISO15765_PS                  0x8007UL
+#define SW_CAN_PS                       0x8008UL
 
 /* Return / Error Codes */
 #define STATUS_NOERROR                  0x00L
@@ -72,12 +74,35 @@ extern "C" {
 /* Config Parameter IDs */
 #define DATA_RATE                       0x01UL
 #define LOOPBACK                        0x03UL
+#define NODE_ADDRESS                    0x04UL
+#define NETWORK_LINE                    0x05UL
+#define P1_MIN                          0x06UL
 #define P1_MAX                          0x07UL
+#define P2_MIN                          0x08UL
 #define P2_MAX                          0x09UL
 #define P3_MIN                          0x0AUL
+#define P3_MAX                          0x0BUL
 #define P4_MIN                          0x0CUL
+#define P4_MAX                          0x0DUL
+#define W1                              0x0EUL
+#define W2                              0x0FUL
+#define W3                              0x10UL
+#define W4                              0x11UL
+#define W5                              0x12UL
+#define TIDLE                           0x13UL
+#define TINIL                           0x14UL
+#define TWUP                            0x15UL
+#define PARITY                          0x16UL
+#define BIT_SAMPLE_POINT                0x17UL
+#define SYNC_JUMP_WIDTH                 0x18UL
+#define W0                              0x19UL
 #define ISO15765_BS                     0x1EUL
 #define ISO15765_STMIN                  0x1FUL
+#define DATA_BITS                       0x20UL
+#define FIVE_BAUD_MOD                   0x21UL
+#define BS_TX                           0x22UL
+#define STMIN_TX                        0x23UL
+#define ISO15765_WFT_MAX                0x25UL
 #define J1962_PINS                      0x8001UL
 
 /* Filter Types */
@@ -91,6 +116,7 @@ extern "C" {
 #define ISO9141_NO_CHECKSUM             0x00000200UL
 #define SW_CAN_HV_TX                    0x00000400UL
 #define CAN_ID_BOTH                     0x00000800UL
+#define ISO9141_K_LINE_ONLY             0x00001000UL
 #define TX_MSG_TYPE                     0x00000001UL
 #define START_OF_MESSAGE                0x00000002UL
 

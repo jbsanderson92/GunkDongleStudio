@@ -1,5 +1,5 @@
 /*
- * GunkDongleStudio(TM) v2.0 - Native Win32 Backend Engine
+ * GunkDongleStudio(TM) v2.1.0 - Native Win32 Backend Engine
  * Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC.
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  *
@@ -8,7 +8,8 @@
  *   - Thread-Safe Native COBS Wire Client with Instant 0x00x8 Release-to-Idle
  *   - Cooperative J2534 Preemption (Local\GunkDongleYieldComPort)
  *   - 200-Frame Ascending-Payload USB-C Cable Integrity Benchmark
- *   - UAC-Aware 32-Bit SAE J2534-1/2 (04.04) Driver Manager & Live 32-Bit Probe Runner
+ *   - Commercial Windows App, 32-Bit SAE J2534-1/2 & Native ISO 22900-2 D-PDU Installer
+ *   - GPIO0 Capless 220k/15k VBAT Divider Preset NVS Calibration Engine
  *   - Zero-Dependency Native C++ ESP32-C6 ROM SLIP .bin Firmware Updater
  *   - Automated Live Hardware CLI Smoke Test (--selftest COMxx)
  */
@@ -24,9 +25,12 @@
 #define NOMINMAX
 
 #include <windows.h>
+#include <sddl.h>
 #include <setupapi.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <shlwapi.h>
+#include <objbase.h>
 
 #include <algorithm>
 #include <atomic>
@@ -74,11 +78,36 @@ struct CableTestResult {
 };
 
 struct J2534Status {
-  bool         registered  = false;
-  bool         dll_exists  = false;
+  bool         app_installed      = false;
+  std::wstring app_exe_path;
+  bool         registered         = false;
+  bool         dll_exists         = false;
   std::wstring dll_path;
-  std::wstring dll_version = L"—";
-  std::wstring com_port    = L"AUTO";
+  std::wstring dll_version        = L"—";
+  std::wstring com_port           = L"AUTO";
+  bool         dpdu_registered    = false;
+  bool         dpdu_root_exists   = false;
+  std::wstring dpdu_root_path;
+  bool         mdi_backup_present = false;
+  std::wstring mdi_backup_path;
+  bool         kline_reg_enabled  = true;
+};
+
+enum KlineRoutingProfile : int {
+  KLINE_PROF_CAN_ONLY        = 0, // CAN-Only Build (ISO9141/14230 reg = 0)
+  KLINE_PROF_DUAL_AUTOSWITCH = 1, // DEFAULT: Dual K-Line Pin 7 + Saab Pin 8 Auto-Switch (7->7, 8->8, 7+8->7, 24:8 28:8 70:8, reg = 1)
+  KLINE_PROF_BRIDGED_78      = 2, // Bridged Pins 7+8 OBD Cable (All -> Pin 7, empty FastInitPins, reg = 1)
+  KLINE_PROF_CUSTOM          = 3, // Custom Pin Map & FastInitPins (reg = 1)
+};
+
+struct GunkDpduConfig {
+  int          profile           = KLINE_PROF_DUAL_AUTOSWITCH; // Out-of-the-box default!
+  int          pin7              = 7;
+  int          pin8              = 8;
+  int          pin7and8          = 7;
+  std::string  fast_init_pins    = "24:8 28:8 70:8";
+  bool         write_log         = false;
+  bool         kline_reg_enabled = true;
 };
 
 struct J2534ProbeResult {
@@ -426,7 +455,10 @@ public:
     memset(&m_hello, 0, sizeof(m_hello));
     memset(&m_telem, 0, sizeof(m_telem));
     memset(&m_ble, 0, sizeof(m_ble));
-    m_ble.ble_enabled = 1U;
+    memset(&m_vbatCal, 0, sizeof(m_vbatCal));
+    m_ble.ble_enabled         = 1U;
+    m_vbatCal.ratio_milli     = 15667UL;
+    m_vbatCal.diode_offset_mv = 0U;
   }
 
   ~DongleSession() {
@@ -444,13 +476,15 @@ public:
   }
 
   void getSnapshot(GunkHelloInfoRsp &hello, GunkDongTelemetryRsp &telem,
-                   GdLedConfig &led, GdBleConfig &ble, GdAutonomousConfig &autoCfg) const {
+                   GdLedConfig &led, GdBleConfig &ble, GdAutonomousConfig &autoCfg,
+                   GdVbatCalConfig *outVbatCal = nullptr) const {
     std::lock_guard<std::mutex> lk(m_mtx);
     hello   = m_hello;
     telem   = m_telem;
     led     = m_led;
     ble     = m_ble;
     autoCfg = m_auto;
+    if (outVbatCal) *outVbatCal = m_vbatCal;
   }
 
   bool connect(const std::wstring &comPort, std::wstring *outErr = nullptr, bool *outPortBusy = nullptr) {
@@ -515,6 +549,7 @@ public:
     readLedLocked(m_led);
     readBleLocked(m_ble);
     readAutoLocked(m_auto);
+    readVbatCalLocked(m_vbatCal);
     return true;
   }
 
@@ -616,6 +651,32 @@ public:
     if (!readAutoLocked(outCfg)) return false;
     m_auto = outCfg;
     return true;
+  }
+
+  bool readVbatCal(GdVbatCalConfig &outCal) {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    if (!readVbatCalLocked(outCal)) return false;
+    m_vbatCal = outCal;
+    return true;
+  }
+
+  bool saveVbatCal(uint32_t ratioMilli, uint16_t diodeOffsetMv, GdVbatCalConfig &outAck) {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    uint8_t req[6] = {};
+    memcpy(&req[0], &ratioMilli, sizeof(uint32_t));
+    memcpy(&req[4], &diodeOffsetMv, sizeof(uint16_t));
+    uint16_t got = 0;
+    if (!sendCmdWaitRspLocked(GD_CMD_VBAT_SET_CAL, req, sizeof(req),
+                              GD_RSP_VBAT_CAL, &outAck, sizeof(outAck), got, 450) ||
+        got < sizeof(GdVbatCalConfig)) {
+      return false;
+    }
+    m_vbatCal = outAck;
+    return true;
+  }
+
+  bool resetVbatCalDefault(GdVbatCalConfig &outAck) {
+    return saveVbatCal(15667UL, 0U, outAck);
   }
 
   bool saveAutoConfig(const GdAutonomousConfig &cfg, GdAutonomousConfig &outAck, uint8_t *outStatus = nullptr) {
@@ -860,6 +921,7 @@ private:
   GdLedConfig          m_led{};
   GdBleConfig          m_ble{};
   GdAutonomousConfig   m_auto{};
+  GdVbatCalConfig      m_vbatCal{};
 
   void closeLocked(bool sendIdleBurst) {
     if (m_hSerial != INVALID_HANDLE_VALUE) {
@@ -908,6 +970,13 @@ private:
     return sendCmdWaitRspLocked(GD_CMD_AUTO_GET_CFG, nullptr, 0,
                                 GD_RSP_AUTO_CFG, &out, sizeof(out), got, 350) &&
            (got >= sizeof(GdAutonomousConfig));
+  }
+
+  bool readVbatCalLocked(GdVbatCalConfig &out) {
+    uint16_t got = 0;
+    return sendCmdWaitRspLocked(GD_CMD_VBAT_GET_CAL, nullptr, 0,
+                                GD_RSP_VBAT_CAL, &out, sizeof(out), got, 350) &&
+           (got >= sizeof(GdVbatCalConfig));
   }
 
   bool waitCobsReplyLocked(uint8_t expectedSeq, uint8_t expectedRsp,
@@ -1026,13 +1095,195 @@ private:
 };
 
 // ============================================================================
-// SAE J2534-1/2 (04.04) 32-Bit Driver Manager & Live 32-Bit Probe Runner
+// Commercial Windows App, 32-Bit SAE J2534-1/2 & Native ISO 22900-2 D-PDU Installer
 // ============================================================================
 namespace j2534 {
 
+static constexpr const wchar_t *kInstallDirW           = L"C:\\ProgramData\\GunkDongle";
+static constexpr const wchar_t *kRootXmlPathW          = L"C:\\ProgramData\\GunkDongle\\gunk_pdu_root.xml";
+static constexpr const wchar_t *kIniPathW              = L"C:\\ProgramData\\GunkDongle\\gunkdongle.ini";
+static constexpr const wchar_t *kLogPathW              = L"C:\\ProgramData\\GunkDongle\\dpdu_debug.log";
+static constexpr const wchar_t *kAppVendorDirW         = L"C:\\Program Files (x86)\\Sanderson Tech";
+static constexpr const wchar_t *kAppInstallDirW        = L"C:\\Program Files (x86)\\Sanderson Tech\\Gunk Dongle Studio";
+static constexpr const wchar_t *kAppExePathW           = L"C:\\Program Files (x86)\\Sanderson Tech\\Gunk Dongle Studio\\GunkDongleStudio.exe";
+
 static constexpr const wchar_t *kPassThruSubkeyPrimary = L"SOFTWARE\\PassThruSupport.04.04\\Gunk Dongle";
 static constexpr const wchar_t *kPassThruSubkeyLegacy  = L"SOFTWARE\\PassThruSupport.04.04\\GunkDong";
-static constexpr const wchar_t *kUninstallSubkey       = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\GunkDongle_J2534";
+static constexpr const wchar_t *kDpduApiSubkey         = L"SOFTWARE\\D-PDU API";
+static constexpr const wchar_t *kGunkBackupSubkey      = L"SOFTWARE\\SandersonTech\\GunkDongle";
+static constexpr const wchar_t *kUninstallSubkey       = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\SandersonTech_GunkDongleStudio";
+static constexpr const wchar_t *kUninstallSubkeyLegacy = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\GunkDongle_J2534";
+
+inline std::wstring dpduIniPathW() { return kIniPathW; }
+inline std::wstring dpduLogPathW() { return kLogPathW; }
+
+inline void grantUsersModifyDacl(const std::wstring &dirPath) {
+  PSECURITY_DESCRIPTOR pSD = nullptr;
+  if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
+          L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;BU)",
+          SDDL_REVISION_1, &pSD, nullptr)) {
+    SetFileSecurityW(dirPath.c_str(), DACL_SECURITY_INFORMATION, pSD);
+    LocalFree(pSD);
+  }
+}
+
+inline std::wstring resolveKnownFolderOrEnv(int csidl, const wchar_t *envVar, const wchar_t *suffix) {
+  wchar_t path[MAX_PATH] = {};
+  if (SUCCEEDED(SHGetFolderPathW(nullptr, csidl, nullptr, SHGFP_TYPE_CURRENT, path)) && path[0] != L'\0') {
+    return std::wstring(path);
+  }
+  if (envVar && GetEnvironmentVariableW(envVar, path, MAX_PATH) > 0) {
+    return std::wstring(path) + (suffix ? suffix : L"");
+  }
+  return L"";
+}
+
+inline std::wstring startMenuShortcutPathW() {
+  std::wstring dir = resolveKnownFolderOrEnv(CSIDL_COMMON_PROGRAMS, L"ProgramData",
+                                             L"\\Microsoft\\Windows\\Start Menu\\Programs");
+  return dir.empty() ? L"" : (dir + L"\\Gunk Dongle Studio.lnk");
+}
+
+inline std::wstring desktopShortcutPathW() {
+  std::wstring dir = resolveKnownFolderOrEnv(CSIDL_COMMON_DESKTOPDIRECTORY, L"PUBLIC", L"\\Desktop");
+  return dir.empty() ? L"" : (dir + L"\\Gunk Dongle Studio.lnk");
+}
+
+inline bool createShellShortcut(const std::wstring &lnkPath, const std::wstring &targetExe,
+                                const std::wstring &workDir, const std::wstring &desc) {
+  if (lnkPath.empty()) return false;
+  HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  IShellLinkW *psl = nullptr;
+  bool ok = false;
+  if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                 IID_IShellLinkW, reinterpret_cast<void **>(&psl))) && psl) {
+    psl->SetPath(targetExe.c_str());
+    psl->SetWorkingDirectory(workDir.c_str());
+    psl->SetDescription(desc.c_str());
+    psl->SetIconLocation(targetExe.c_str(), 0);
+    IPersistFile *ppf = nullptr;
+    if (SUCCEEDED(psl->QueryInterface(IID_IPersistFile, reinterpret_cast<void **>(&ppf))) && ppf) {
+      ok = SUCCEEDED(ppf->Save(lnkPath.c_str(), TRUE));
+      ppf->Release();
+    }
+    psl->Release();
+  }
+  if (SUCCEEDED(hrCo)) {
+    CoUninitialize();
+  }
+  return ok;
+}
+
+inline int sanitizeKlinePinVal(int v, int defVal) {
+  return (v == 7 || v == 8 || v == 78) ? v : defVal;
+}
+
+inline std::string normalizeFastInitPins(const std::string &raw) {
+  std::string s = raw;
+  std::replace(s.begin(), s.end(), ',', ' ');
+  std::istringstream in(s);
+  std::vector<std::pair<unsigned, int>> entries;
+  for (std::string tok; in >> tok;) {
+    unsigned addr = 0;
+    int pin = 0;
+    if (sscanf(tok.c_str(), "%x:%d", &addr, &pin) == 2 &&
+        addr < 0x100U && (pin == 7 || pin == 8 || pin == 78)) {
+      bool updated = false;
+      for (auto &kv : entries) {
+        if (kv.first == addr) { kv.second = pin; updated = true; break; }
+      }
+      if (!updated) entries.push_back({addr, pin});
+    }
+  }
+  std::sort(entries.begin(), entries.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+  std::string out;
+  char b[16];
+  for (const auto &kv : entries) {
+    snprintf(b, sizeof(b), "%s%02X:%d", out.empty() ? "" : " ", kv.first, kv.second);
+    out += b;
+  }
+  return out;
+}
+
+inline void applyProfilePreset(GunkDpduConfig &cfg, int profileIdx) {
+  cfg.profile = std::clamp(profileIdx, 0, 3);
+  if (cfg.profile == KLINE_PROF_CAN_ONLY) {
+    cfg.pin7              = 7;
+    cfg.pin8              = 8;
+    cfg.pin7and8          = 7;
+    cfg.fast_init_pins    = "24:8 28:8 70:8";
+    cfg.kline_reg_enabled = false;
+  } else if (cfg.profile == KLINE_PROF_DUAL_AUTOSWITCH) {
+    cfg.pin7              = 7;
+    cfg.pin8              = 8;
+    cfg.pin7and8          = 7;
+    cfg.fast_init_pins    = "24:8 28:8 70:8";
+    cfg.kline_reg_enabled = true;
+  } else if (cfg.profile == KLINE_PROF_BRIDGED_78) {
+    cfg.pin7              = 7;
+    cfg.pin8              = 7;
+    cfg.pin7and8          = 7;
+    cfg.fast_init_pins    = "";
+    cfg.kline_reg_enabled = true;
+  } else {
+    cfg.kline_reg_enabled = true;
+    cfg.fast_init_pins    = normalizeFastInitPins(cfg.fast_init_pins);
+  }
+}
+
+inline GunkDpduConfig loadDpduConfig() {
+  GunkDpduConfig cfg;
+  applyProfilePreset(cfg, KLINE_PROF_DUAL_AUTOSWITCH); // Out-of-the-box default = Profile #2!
+
+  std::string iniA = wideToUtf8(dpduIniPathW());
+  if (GetFileAttributesA(iniA.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    return cfg;
+  }
+
+  cfg.pin7     = sanitizeKlinePinVal(GetPrivateProfileIntA("kline", "Pin7", 7, iniA.c_str()), 7);
+  cfg.pin8     = sanitizeKlinePinVal(GetPrivateProfileIntA("kline", "Pin8", 8, iniA.c_str()), 8);
+  cfg.pin7and8 = sanitizeKlinePinVal(GetPrivateProfileIntA("kline", "Pin7and8", 7, iniA.c_str()), 7);
+  char fbuf[512] = {};
+  GetPrivateProfileStringA("kline", "FastInitPins", "24:8 28:8 70:8", fbuf, sizeof(fbuf), iniA.c_str());
+  cfg.fast_init_pins = normalizeFastInitPins(fbuf);
+  cfg.write_log      = GetPrivateProfileIntA("settings", "Log", 0, iniA.c_str()) != 0;
+
+  int savedProf = GetPrivateProfileIntA("adapter", "Profile", -1, iniA.c_str());
+  if (savedProf >= 0 && savedProf <= 3) {
+    cfg.profile           = savedProf;
+    cfg.kline_reg_enabled = (savedProf != KLINE_PROF_CAN_ONLY);
+  } else {
+    if (cfg.pin7 == 7 && cfg.pin8 == 7 && cfg.pin7and8 == 7 && cfg.fast_init_pins.empty()) {
+      cfg.profile = KLINE_PROF_BRIDGED_78;
+    } else if (cfg.pin7 == 7 && cfg.pin8 == 8 && cfg.pin7and8 == 7 && cfg.fast_init_pins == "24:8 28:8 70:8") {
+      cfg.profile = KLINE_PROF_DUAL_AUTOSWITCH;
+    } else {
+      cfg.profile = KLINE_PROF_CUSTOM;
+    }
+    cfg.kline_reg_enabled = (cfg.profile != KLINE_PROF_CAN_ONLY);
+  }
+  return cfg;
+}
+
+inline bool saveDpduConfig(const GunkDpduConfig &inCfg) {
+  CreateDirectoryW(kInstallDirW, nullptr);
+  GunkDpduConfig cfg = inCfg;
+  cfg.pin7           = sanitizeKlinePinVal(cfg.pin7, 7);
+  cfg.pin8           = sanitizeKlinePinVal(cfg.pin8, 8);
+  cfg.pin7and8       = sanitizeKlinePinVal(cfg.pin7and8, 7);
+  cfg.fast_init_pins = normalizeFastInitPins(cfg.fast_init_pins);
+
+  std::string iniA = wideToUtf8(dpduIniPathW());
+  const char *f = iniA.c_str();
+  return WritePrivateProfileStringA("adapter",  "Name",          "Gunk Dongle", f) &&
+         WritePrivateProfileStringA("adapter",  "Profile",       std::to_string(cfg.profile).c_str(), f) &&
+         WritePrivateProfileStringA("adapter",  "KlineRegistry", cfg.kline_reg_enabled ? "1" : "0", f) &&
+         WritePrivateProfileStringA("settings", "Log",           cfg.write_log ? "1" : "0", f) &&
+         WritePrivateProfileStringA("kline",    "Pin7",          std::to_string(cfg.pin7).c_str(), f) &&
+         WritePrivateProfileStringA("kline",    "Pin8",          std::to_string(cfg.pin8).c_str(), f) &&
+         WritePrivateProfileStringA("kline",    "Pin7and8",      std::to_string(cfg.pin7and8).c_str(), f) &&
+         WritePrivateProfileStringA("kline",    "FastInitPins",  cfg.fast_init_pins.c_str(), f);
+}
 
 inline bool isProcessElevated() {
   BOOL isAdmin = FALSE;
@@ -1049,9 +1300,9 @@ inline bool isProcessElevated() {
 inline std::wstring readPeFileVersion(const std::wstring &filePath) {
   DWORD dummy = 0;
   DWORD sz = GetFileVersionInfoSizeW(filePath.c_str(), &dummy);
-  if (sz == 0) return L"2.0.1.0";
+  if (sz == 0) return L"2.1.0.0";
   std::vector<BYTE> data(sz);
-  if (!GetFileVersionInfoW(filePath.c_str(), 0, sz, data.data())) return L"2.0.1.0";
+  if (!GetFileVersionInfoW(filePath.c_str(), 0, sz, data.data())) return L"2.1.0.0";
   VS_FIXEDFILEINFO *ffi = nullptr;
   UINT ffiLen = 0;
   if (VerQueryValueW(data.data(), L"\\", reinterpret_cast<LPVOID *>(&ffi), &ffiLen) &&
@@ -1064,11 +1315,41 @@ inline std::wstring readPeFileVersion(const std::wstring &filePath) {
              (unsigned)LOWORD(ffi->dwFileVersionLS));
     return vbuf;
   }
-  return L"2.0.1.0";
+  return L"2.1.0.0";
+}
+
+inline std::wstring regReadSz32(const wchar_t *subkey, const wchar_t *valName) {
+  HKEY hk = nullptr;
+  std::wstring out;
+  if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey, 0, KEY_READ | KEY_WOW64_32KEY, &hk) == ERROR_SUCCESS) {
+    wchar_t buf[1024] = {};
+    DWORD type = 0, cb = sizeof(buf) - sizeof(wchar_t);
+    if (RegQueryValueExW(hk, valName, nullptr, &type, (LPBYTE)buf, &cb) == ERROR_SUCCESS &&
+        type == REG_SZ && buf[0] != L'\0') {
+      out = buf;
+    }
+    RegCloseKey(hk);
+  }
+  return out;
+}
+
+inline bool regWriteSz32(const wchar_t *subkey, const wchar_t *valName, const std::wstring &val) {
+  HKEY hk = nullptr;
+  if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, subkey, 0, nullptr, 0,
+                      KEY_WRITE | KEY_WOW64_32KEY, nullptr, &hk, nullptr) != ERROR_SUCCESS) {
+    return false;
+  }
+  bool ok = RegSetValueExW(hk, valName, 0, REG_SZ, (const BYTE *)val.c_str(),
+                           (DWORD)((val.size() + 1U) * sizeof(wchar_t))) == ERROR_SUCCESS;
+  RegCloseKey(hk);
+  return ok;
 }
 
 inline J2534Status queryStatus() {
   J2534Status st;
+  st.app_exe_path  = kAppExePathW;
+  st.app_installed = (GetFileAttributesW(kAppExePathW) != INVALID_FILE_ATTRIBUTES);
+
   HKEY hk = nullptr;
   if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, kPassThruSubkeyPrimary, 0,
                     KEY_READ | KEY_WOW64_32KEY, &hk) == ERROR_SUCCESS) {
@@ -1087,8 +1368,21 @@ inline J2534Status queryStatus() {
         type == REG_SZ && wcslen(cbuf) > 0) {
       st.com_port = cbuf;
     }
+    DWORD kDw = 1, dwSz = sizeof(kDw);
+    if (RegQueryValueExW(hk, L"ISO14230", nullptr, &type, (LPBYTE)&kDw, &dwSz) == ERROR_SUCCESS &&
+        type == REG_DWORD) {
+      st.kline_reg_enabled = (kDw != 0);
+    }
     RegCloseKey(hk);
   }
+
+  st.dpdu_root_path   = regReadSz32(kDpduApiSubkey, L"Root File");
+  st.dpdu_registered  = (_wcsicmp(st.dpdu_root_path.c_str(), kRootXmlPathW) == 0);
+  st.dpdu_root_exists = !st.dpdu_root_path.empty() &&
+                        (GetFileAttributesW(st.dpdu_root_path.c_str()) != INVALID_FILE_ATTRIBUTES);
+
+  st.mdi_backup_path    = regReadSz32(kGunkBackupSubkey, L"PrevDpduRootFile");
+  st.mdi_backup_present = !st.mdi_backup_path.empty();
   return st;
 }
 
@@ -1110,46 +1404,100 @@ inline bool extractResourceToFile(WORD resId, const std::wstring &dstPath) {
   return ok;
 }
 
-inline bool installElevatedNow(const std::wstring &comPortOverride, std::wstring *outMsg = nullptr) {
-  wchar_t pf86[MAX_PATH] = {};
-  if (!GetEnvironmentVariableW(L"ProgramFiles(x86)", pf86, MAX_PATH) || pf86[0] == L'\0') {
-    GetEnvironmentVariableW(L"ProgramFiles", pf86, MAX_PATH);
-  }
-  std::wstring baseDir = std::wstring(pf86) + L"\\GunkDiag";
-  CreateDirectoryW(baseDir.c_str(), nullptr);
-  std::wstring installDir = baseDir + L"\\J2534";
-  CreateDirectoryW(installDir.c_str(), nullptr);
+inline bool writeAsciiFile(const std::wstring &dstPath, const std::string &content) {
+  HANDLE hf = CreateFileW(dstPath.c_str(), GENERIC_WRITE, 0, nullptr,
+                          CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (hf == INVALID_HANDLE_VALUE) return false;
+  DWORD wr = 0;
+  bool ok = WriteFile(hf, content.data(), (DWORD)content.size(), &wr, nullptr) &&
+            (wr == (DWORD)content.size());
+  CloseHandle(hf);
+  return ok;
+}
 
-  std::wstring dllPath       = installDir + L"\\GunkDongleJ2534.dll";
-  std::wstring legacyDllPath = installDir + L"\\gunkdong_j2534_32.dll";
-  std::wstring probeDstPath  = installDir + L"\\GunkDongleJ2534Probe32.exe";
-  std::wstring studioDstPath = installDir + L"\\GunkDongleStudio.exe";
+inline bool installElevatedNow(const std::wstring &comPortOverride, std::wstring *outMsg = nullptr) {
+  // 1. Create C:\ProgramData\GunkDongle\ with Users write/modify ACL & default gunkdongle.ini
+  std::wstring installDir(kInstallDirW);
+  CreateDirectoryW(installDir.c_str(), nullptr);
+  grantUsersModifyDacl(installDir);
+
+  GunkDpduConfig dpduCfg = loadDpduConfig();
+  saveDpduConfig(dpduCfg);
+
+  // 2. Install GunkDongleStudio.exe into C:\Program Files (x86)\Sanderson Tech\Gunk Dongle Studio
+  CreateDirectoryW(kAppVendorDirW, nullptr);
+  CreateDirectoryW(kAppInstallDirW, nullptr);
+  std::wstring appExeDst(kAppExePathW);
 
   wchar_t selfPath[MAX_PATH] = {};
   GetModuleFileNameW(nullptr, selfPath, MAX_PATH);
   std::wstring selfDir(selfPath);
   size_t slash = selfDir.find_last_of(L"\\/");
-  std::wstring sidecarDll = (slash != std::wstring::npos)
-                                ? (selfDir.substr(0, slash + 1) + L"GunkDongleJ2534.dll")
-                                : L"";
+  std::wstring sidecarJ2534 = (slash != std::wstring::npos)
+                                  ? (selfDir.substr(0, slash + 1) + L"GunkDongleJ2534.dll")
+                                  : L"";
+  std::wstring sidecarDpdu  = (slash != std::wstring::npos)
+                                  ? (selfDir.substr(0, slash + 1) + L"GunkDongleDPDU.dll")
+                                  : L"";
 
-  bool wroteDll = false;
-  if (!sidecarDll.empty() && GetFileAttributesW(sidecarDll.c_str()) != INVALID_FILE_ATTRIBUTES) {
-    wroteDll = CopyFileW(sidecarDll.c_str(), dllPath.c_str(), FALSE) != FALSE;
+  // If running from GunkDongleSetup_v2.1.0.exe, extract embedded asInvoker GunkDongleStudio.exe;
+  // otherwise copy selfPath directly when not already running from kAppExePathW.
+  if (!extractResourceToFile(IDR_STUDIO_EXE, appExeDst)) {
+    if (_wcsicmp(selfPath, appExeDst.c_str()) != 0) {
+      if (!CopyFileW(selfPath, appExeDst.c_str(), FALSE) &&
+          GetFileAttributesW(appExeDst.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        if (outMsg) *outMsg = L"Failed to install GunkDongleStudio.exe to Program Files (x86) (close running Studio first).";
+        return false;
+      }
+    }
   }
-  if (!wroteDll) {
-    wroteDll = extractResourceToFile(IDR_J2534_DLL, dllPath);
+
+  // 3. Extract 32-bit GunkDongleJ2534.dll, GunkDongleDPDU.dll, GunkDongleJ2534Probe32.exe, and gunk_pdu_root.xml (43 chars)
+  std::wstring j2534DllPath = installDir + L"\\GunkDongleJ2534.dll";
+  std::wstring dpduDllPath  = installDir + L"\\GunkDongleDPDU.dll";
+  std::wstring rootXmlPath  = kRootXmlPathW;
+  std::wstring probeDstPath = installDir + L"\\GunkDongleJ2534Probe32.exe";
+
+  // Clean up any obsolete legacy root xml file if present
+  DeleteFileW((installDir + L"\\pdu_api_root.xml").c_str());
+
+  bool wroteJ2534 = extractResourceToFile(IDR_J2534_DLL, j2534DllPath);
+  if (!wroteJ2534 && !sidecarJ2534.empty() && GetFileAttributesW(sidecarJ2534.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    wroteJ2534 = CopyFileW(sidecarJ2534.c_str(), j2534DllPath.c_str(), FALSE) != FALSE;
   }
-  if (!wroteDll) {
-    if (outMsg) *outMsg = L"Failed to write GunkDongleJ2534.dll (close any running J2534 apps).";
+  if (!wroteJ2534) {
+    if (outMsg) *outMsg = L"Failed to write C:\\ProgramData\\GunkDongle\\GunkDongleJ2534.dll (is Tech2Win running?).";
     return false;
   }
-  CopyFileW(dllPath.c_str(), legacyDllPath.c_str(), FALSE);
-  (void)extractResourceToFile(IDR_J2534_PROBE32, probeDstPath);
-  if (_wcsicmp(selfPath, studioDstPath.c_str()) != 0) {
-    CopyFileW(selfPath, studioDstPath.c_str(), FALSE);
+
+  bool wroteDpdu = extractResourceToFile(IDR_DPDU_DLL, dpduDllPath);
+  if (!wroteDpdu && !sidecarDpdu.empty() && GetFileAttributesW(sidecarDpdu.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    wroteDpdu = CopyFileW(sidecarDpdu.c_str(), dpduDllPath.c_str(), FALSE) != FALSE;
+  }
+  if (!wroteDpdu) {
+    if (outMsg) *outMsg = L"Failed to write C:\\ProgramData\\GunkDongle\\GunkDongleDPDU.dll (is Tech2Win running?).";
+    return false;
   }
 
+  (void)extractResourceToFile(IDR_J2534_PROBE32, probeDstPath);
+
+  const std::string rootXml =
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\r\n"
+      "<MVCI_PDU_API_ROOT MVCI_PART2_STANDARD_VERSION=\"2.2.0\">\r\n"
+      "  <MVCI_PDU_API>\r\n"
+      "    <SHORT_NAME>GUNKDONGLE_DPDU</SHORT_NAME>\r\n"
+      "    <DESCRIPTION>Gunk Dongle Native ISO 22900-2 D-PDU API Driver</DESCRIPTION>\r\n"
+      "    <SUPPLIER_NAME>Sanderson Tech LLC</SUPPLIER_NAME>\r\n"
+      "    <LIBRARY_FILE URI=\"file:///C:/ProgramData/GunkDongle/GunkDongleDPDU.dll\"/>\r\n"
+      "  </MVCI_PDU_API>\r\n"
+      "</MVCI_PDU_API_ROOT>\r\n";
+  if (!writeAsciiFile(rootXmlPath, rootXml)) {
+    if (outMsg) *outMsg = L"Failed to write C:\\ProgramData\\GunkDongle\\gunk_pdu_root.xml.";
+    return false;
+  }
+
+  // 4. Register 32-bit SAE J2534-1/2 under HKLM\SOFTWARE\WOW6432Node\PassThruSupport.04.04\Gunk Dongle
+  RegDeleteKeyExW(HKEY_LOCAL_MACHINE, kPassThruSubkeyLegacy, KEY_WOW64_32KEY, 0);
   HKEY hk = nullptr;
   if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, kPassThruSubkeyPrimary, 0, nullptr, 0,
                       KEY_WRITE | KEY_WOW64_32KEY, nullptr, &hk, nullptr) != ERROR_SUCCESS) {
@@ -1166,51 +1514,144 @@ inline bool installElevatedNow(const std::wstring &comPortOverride, std::wstring
   };
 
   const std::wstring comVal = comPortOverride.empty() ? L"AUTO" : comPortOverride;
+  const DWORD klineDw = dpduCfg.kline_reg_enabled ? 1UL : 0UL;
   setSz(L"Name",              L"Gunk Dongle");
   setSz(L"Vendor",            L"Sanderson Tech LLC");
-  setSz(L"FunctionLibrary",   dllPath);
-  setSz(L"ConfigApplication", studioDstPath);
+  setSz(L"FunctionLibrary",   j2534DllPath);
+  setSz(L"ConfigApplication", appExeDst);
   setSz(L"ComPort",           comVal);
   setDw(L"CAN",               1);
   setDw(L"ISO15765",          1);
+  setDw(L"CAN_PS",            1);
   setDw(L"SW_CAN_PS",         1);
   setDw(L"SW_ISO15765_PS",    1);
-  setDw(L"ISO9141",           0);
-  setDw(L"ISO14230",          0);
+  setDw(L"ISO9141",           klineDw);
+  setDw(L"ISO14230",          klineDw);
+  setDw(L"ISO9141_PS",        klineDw);
+  setDw(L"ISO14230_PS",       klineDw);
   setDw(L"PS_J1850VPW",       0);
   setDw(L"J1850VPW",          0);
   setDw(L"J1850PWM",          0);
   RegCloseKey(hk);
 
+  // 5. Back up any existing GM MDI D-PDU API Root File and register C:\ProgramData\GunkDongle\gunk_pdu_root.xml (43 chars)
+  std::wstring curRoot = regReadSz32(kDpduApiSubkey, L"Root File");
+  std::wstring existingBackup = regReadSz32(kGunkBackupSubkey, L"PrevDpduRootFile");
+  if (_wcsicmp(curRoot.c_str(), rootXmlPath.c_str()) != 0) {
+    bool isPrevGunk = (StrStrIW(curRoot.c_str(), L"GunkDongle\\") != nullptr);
+    if (!isPrevGunk) {
+      regWriteSz32(kGunkBackupSubkey, L"PrevDpduRootFile", curRoot);
+    } else if (existingBackup.empty()) {
+      regWriteSz32(kGunkBackupSubkey, L"PrevDpduRootFile", L"");
+    }
+  }
+  if (!regWriteSz32(kDpduApiSubkey, L"Root File", rootXmlPath)) {
+    if (outMsg) *outMsg = L"Failed to write HKLM\\Software\\WOW6432Node\\D-PDU API\\Root File.";
+    return false;
+  }
+
+  // 6. Create Start Menu and Desktop shortcuts
+  createShellShortcut(startMenuShortcutPathW(), appExeDst, kAppInstallDirW,
+                      L"Gunk Dongle Studio v2.1.0 - Companion App, J2534 & Tech2Win D-PDU Manager");
+  createShellShortcut(desktopShortcutPathW(), appExeDst, kAppInstallDirW,
+                      L"Gunk Dongle Studio v2.1.0 - Companion App, J2534 & Tech2Win D-PDU Manager");
+
+  // 7. Register in Windows Installed Apps (Add/Remove Programs)
+  RegDeleteKeyExW(HKEY_LOCAL_MACHINE, kUninstallSubkeyLegacy, KEY_WOW64_32KEY, 0);
   HKEY hUn = nullptr;
   if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, kUninstallSubkey, 0, nullptr, 0,
                       KEY_WRITE | KEY_WOW64_32KEY, nullptr, &hUn, nullptr) == ERROR_SUCCESS) {
-    std::wstring disp = L"Gunk Dongle SAE J2534-1/2 Pass-Thru Driver v2.0.1";
-    std::wstring unCmd = L"\"" + studioDstPath + L"\" --j2534-uninstall";
-    RegSetValueExW(hUn, L"DisplayName", 0, REG_SZ, (const BYTE *)disp.c_str(),
-                   (DWORD)((disp.size() + 1U) * sizeof(wchar_t)));
-    RegSetValueExW(hUn, L"Publisher", 0, REG_SZ, (const BYTE *)L"Sanderson Tech LLC",
-                   (DWORD)(19U * sizeof(wchar_t)));
-    RegSetValueExW(hUn, L"DisplayVersion", 0, REG_SZ, (const BYTE *)L"2.0.1",
-                   (DWORD)(6U * sizeof(wchar_t)));
-    RegSetValueExW(hUn, L"UninstallString", 0, REG_SZ, (const BYTE *)unCmd.c_str(),
-                   (DWORD)((unCmd.size() + 1U) * sizeof(wchar_t)));
+    auto setUnSz = [&](const wchar_t *nm, const std::wstring &v) {
+      RegSetValueExW(hUn, nm, 0, REG_SZ, (const BYTE *)v.c_str(),
+                     (DWORD)((v.size() + 1U) * sizeof(wchar_t)));
+    };
+    auto setUnDw = [&](const wchar_t *nm, DWORD v) {
+      RegSetValueExW(hUn, nm, 0, REG_DWORD, (const BYTE *)&v, sizeof(DWORD));
+    };
+    setUnSz(L"DisplayName",     L"Gunk Dongle Studio & Tech2Win / J2534 Drivers v2.1.0");
+    setUnSz(L"Publisher",       L"Sanderson Tech LLC");
+    setUnSz(L"DisplayVersion",  L"2.1.0");
+    setUnSz(L"DisplayIcon",     appExeDst + L",0");
+    setUnSz(L"InstallLocation", kAppInstallDirW);
+    setUnSz(L"UninstallString", L"\"" + appExeDst + L"\" /uninstall");
+    setUnSz(L"QuietUninstallString", L"\"" + appExeDst + L"\" /uninstall");
+    setUnDw(L"EstimatedSize",   4800UL);
+    setUnDw(L"NoModify",        1UL);
+    setUnDw(L"NoRepair",        1UL);
     RegCloseKey(hUn);
   }
 
-  if (outMsg) *outMsg = L"Registered Gunk Dongle SAE J2534 (04.04) driver -> " + dllPath;
+  if (outMsg) {
+    *outMsg = L"Installed Gunk Dongle Studio (Program Files x86 + Shortcuts) + J2534 + Native Tech2Win D-PDU (GunkDongleDPDU.dll).";
+  }
   return true;
 }
 
 inline bool uninstallElevatedNow(std::wstring *outMsg = nullptr) {
+  // 1. Remove Start Menu & Desktop shortcuts
+  std::wstring smLnk = startMenuShortcutPathW();
+  std::wstring dtLnk = desktopShortcutPathW();
+  if (!smLnk.empty()) DeleteFileW(smLnk.c_str());
+  if (!dtLnk.empty()) DeleteFileW(dtLnk.c_str());
+
+  // 2. Remove J2534 PassThruSupport.04.04 & Windows Installed Apps entries
   LONG r1 = RegDeleteKeyExW(HKEY_LOCAL_MACHINE, kPassThruSubkeyPrimary, KEY_WOW64_32KEY, 0);
   RegDeleteKeyExW(HKEY_LOCAL_MACHINE, kPassThruSubkeyLegacy, KEY_WOW64_32KEY, 0);
   RegDeleteKeyExW(HKEY_LOCAL_MACHINE, kUninstallSubkey, KEY_WOW64_32KEY, 0);
+  RegDeleteKeyExW(HKEY_LOCAL_MACHINE, kUninstallSubkeyLegacy, KEY_WOW64_32KEY, 0);
   if (r1 != ERROR_SUCCESS && r1 != ERROR_FILE_NOT_FOUND) {
     if (outMsg) *outMsg = L"Failed to remove J2534 registry key (Administrator rights required).";
     return false;
   }
-  if (outMsg) *outMsg = L"Unregistered Gunk Dongle J2534 Pass-Thru registry keys.";
+
+  // 3. Restore any backed-up GM MDI D-PDU API Root File cleanly
+  std::wstring prevRoot = regReadSz32(kGunkBackupSubkey, L"PrevDpduRootFile");
+  std::wstring curRoot  = regReadSz32(kDpduApiSubkey, L"Root File");
+  if (_wcsicmp(curRoot.c_str(), kRootXmlPathW) == 0 || StrStrIW(curRoot.c_str(), L"GunkDongle\\") != nullptr) {
+    if (!prevRoot.empty()) {
+      regWriteSz32(kDpduApiSubkey, L"Root File", prevRoot);
+    } else {
+      HKEY hDp = nullptr;
+      if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, kDpduApiSubkey, 0,
+                        KEY_SET_VALUE | KEY_WOW64_32KEY, &hDp) == ERROR_SUCCESS) {
+        RegDeleteValueW(hDp, L"Root File");
+        RegCloseKey(hDp);
+      }
+    }
+  }
+  RegDeleteKeyExW(HKEY_LOCAL_MACHINE, kGunkBackupSubkey, KEY_WOW64_32KEY, 0);
+
+  // 4. Clean up C:\ProgramData\GunkDongle driver files
+  std::wstring dir(kInstallDirW);
+  DeleteFileW((dir + L"\\gunk_pdu_root.xml").c_str());
+  DeleteFileW((dir + L"\\pdu_api_root.xml").c_str());
+  DeleteFileW((dir + L"\\GunkDongleDPDU.dll").c_str());
+  DeleteFileW((dir + L"\\GunkDongleJ2534.dll").c_str());
+  DeleteFileW((dir + L"\\GunkDongleJ2534Probe32.exe").c_str());
+  DeleteFileW((dir + L"\\gunkdongle.ini").c_str());
+  DeleteFileW((dir + L"\\dpdu_debug.log").c_str());
+  DeleteFileW((dir + L"\\GunkDongleStudio.exe").c_str());
+  RemoveDirectoryW(dir.c_str());
+
+  // 5. Remove C:\Program Files (x86)\Sanderson Tech\Gunk Dongle Studio\GunkDongleStudio.exe
+  wchar_t selfPath[MAX_PATH] = {};
+  GetModuleFileNameW(nullptr, selfPath, MAX_PATH);
+  if (_wcsicmp(selfPath, kAppExePathW) == 0) {
+    std::wstring cmd = L"/c ping 127.0.0.1 -n 2 > nul & del /f /q \"" + std::wstring(kAppExePathW) +
+                       L"\" & rmdir \"" + std::wstring(kAppInstallDirW) +
+                       L"\" & rmdir \"" + std::wstring(kAppVendorDirW) + L"\"";
+    ShellExecuteW(nullptr, L"open", L"cmd.exe", cmd.c_str(), nullptr, SW_HIDE);
+  } else {
+    DeleteFileW(kAppExePathW);
+    RemoveDirectoryW(kAppInstallDirW);
+    RemoveDirectoryW(kAppVendorDirW);
+  }
+
+  if (outMsg) {
+    *outMsg = prevRoot.empty()
+                  ? L"Uninstalled Gunk Dongle Studio, shortcuts, J2534 & Tech2Win D-PDU drivers cleanly."
+                  : (L"Uninstalled Gunk Dongle Suite and restored previous D-PDU Root File: " + prevRoot);
+  }
   return true;
 }
 
@@ -1241,22 +1682,22 @@ inline bool runWithUacIfNeeded(HWND hwndParent, bool installAction, const std::w
     return false;
   }
   if (sei.hProcess) {
-    WaitForSingleObject(sei.hProcess, 20000);
+    WaitForSingleObject(sei.hProcess, 25000);
     DWORD exitCode = 1;
     GetExitCodeProcess(sei.hProcess, &exitCode);
     CloseHandle(sei.hProcess);
     if (exitCode == 0) {
       outMsg = installAction
-                   ? L"J2534 Pass-Thru driver installed and registered (WOW6432Node\\PassThruSupport.04.04\\Gunk Dongle)."
-                   : L"J2534 Pass-Thru driver unregistered cleanly.";
+                   ? L"Installed Gunk Dongle Studio (Program Files x86 + Shortcuts) + 32-bit J2534 & Native Tech2Win D-PDU."
+                   : L"Uninstalled Gunk Dongle Studio, J2534 & Tech2Win D-PDU cleanly (restored any prior GM MDI setup).";
       return true;
     }
   }
-  outMsg = L"Elevated J2534 helper returned an error.";
+  outMsg = L"Elevated installer helper returned an error.";
   return false;
 }
 
-// Execute the real 32-bit GunkDongleJ2534Probe32.exe subprocess against live hardware
+// Execute the real 32-bit GunkDongleJ2534Probe32.exe subprocess testing BOTH J2534 & GunkDongleDPDU.dll
 inline J2534ProbeResult runLiveProbe32(const std::wstring &comPort, bool preferEmbeddedDll = false) {
   J2534ProbeResult res;
   res.ran = true;
@@ -1271,13 +1712,15 @@ inline J2534ProbeResult runLiveProbe32(const std::wstring &comPort, bool preferE
   std::wstring probeDir(probeDirBuf);
   CreateDirectoryW(probeDir.c_str(), nullptr);
 
-  std::wstring probeExe = probeDir + L"\\GunkDongleJ2534Probe32.exe";
-  std::wstring fallbackDll = probeDir + L"\\GunkDongleJ2534.dll";
+  std::wstring probeExe     = probeDir + L"\\GunkDongleJ2534Probe32.exe";
+  std::wstring fallbackDll  = probeDir + L"\\GunkDongleJ2534.dll";
+  std::wstring fallbackDpdu = probeDir + L"\\GunkDongleDPDU.dll";
 
   if (!extractResourceToFile(IDR_J2534_PROBE32, probeExe) ||
-      !extractResourceToFile(IDR_J2534_DLL, fallbackDll)) {
-    res.lines.push_back(L"[FAIL] Failed extracting embedded 32-bit J2534 self-test probe.");
-    res.verdict = L"FAIL — EMBEDDED 32-BIT J2534 PROBE EXTRACTION FAILED";
+      !extractResourceToFile(IDR_J2534_DLL, fallbackDll) ||
+      !extractResourceToFile(IDR_DPDU_DLL, fallbackDpdu)) {
+    res.lines.push_back(L"[FAIL] Failed extracting embedded 32-bit J2534 / GunkDongleDPDU self-test binaries.");
+    res.verdict = L"FAIL — EMBEDDED 32-BIT PROBE EXTRACTION FAILED";
     return res;
   }
 
@@ -1295,17 +1738,18 @@ inline J2534ProbeResult runLiveProbe32(const std::wstring &comPort, bool preferE
   std::wstring cmdLine = L"\"" + probeExe + L"\" --com \"" +
                          (comPort.empty() ? L"AUTO" : comPort) +
                          (preferEmbeddedDll ? (L"\" --force-dll \"" + fallbackDll + L"\"")
-                                            : (L"\" --fallback-dll \"" + fallbackDll + L"\""));
+                                            : (L"\" --fallback-dll \"" + fallbackDll + L"\"")) +
+                         L" --fallback-dpdu \"" + fallbackDpdu + L"\"";
   std::vector<wchar_t> cmdMutable(cmdLine.begin(), cmdLine.end());
   cmdMutable.push_back(L'\0');
 
   STARTUPINFOW si = {};
-  si.cb         = sizeof(si);
-  si.dwFlags    = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+  si.cb          = sizeof(si);
+  si.dwFlags     = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
   si.wShowWindow = SW_HIDE;
-  si.hStdOutput = hWrite;
-  si.hStdError  = hWrite;
-  si.hStdInput  = GetStdHandle(STD_INPUT_HANDLE);
+  si.hStdOutput  = hWrite;
+  si.hStdError   = hWrite;
+  si.hStdInput   = GetStdHandle(STD_INPUT_HANDLE);
 
   PROCESS_INFORMATION pi = {};
   BOOL started = CreateProcessW(probeExe.c_str(), cmdMutable.data(), nullptr, nullptr,
@@ -1319,7 +1763,7 @@ inline J2534ProbeResult runLiveProbe32(const std::wstring &comPort, bool preferE
     while (ReadFile(hRead, buf, sizeof(buf), &got, nullptr) && got > 0) {
       rawOut.append(buf, got);
     }
-    WaitForSingleObject(pi.hProcess, 8000);
+    WaitForSingleObject(pi.hProcess, 15000);
     DWORD exitCode = 99;
     GetExitCodeProcess(pi.hProcess, &exitCode);
     CloseHandle(pi.hThread);
@@ -1331,9 +1775,9 @@ inline J2534ProbeResult runLiveProbe32(const std::wstring &comPort, bool preferE
   }
   CloseHandle(hRead);
 
-  // Clean up temporary probe files
   DeleteFileW(probeExe.c_str());
   DeleteFileW(fallbackDll.c_str());
+  DeleteFileW(fallbackDpdu.c_str());
   RemoveDirectoryW(probeDir.c_str());
 
   std::wstring customVerdict;
@@ -1353,9 +1797,9 @@ inline J2534ProbeResult runLiveProbe32(const std::wstring &comPort, bool preferE
   if (!customVerdict.empty()) {
     res.verdict = customVerdict;
   } else if (res.passed) {
-    res.verdict = L"DRIVER & USB RPC: PASS";
+    res.verdict = L"J2534 + NATIVE TECH2WIN D-PDU: PASS";
   } else {
-    res.verdict = L"FAIL — 32-BIT J2534 SELF-TEST FAILED (CHECK USB-C CONNECTION & DRIVER INSTALL)";
+    res.verdict = L"FAIL — 32-BIT J2534 / TECH2WIN D-PDU SELF-TEST FAILED";
   }
   return res;
 }
@@ -1759,7 +2203,7 @@ inline int runCliSelfTest(const std::wstring &portArg) {
   }
 
   logLine("======================================================================\n");
-  logLine(" GunkDongleStudio v2.0.1 - Automated Live Hardware Smoke Test (%s)\n", wideToUtf8(comPort).c_str());
+  logLine(" GunkDongleStudio v2.1.0 - Automated Live Hardware Smoke Test (%s)\n", wideToUtf8(comPort).c_str());
   logLine("======================================================================\n");
 
   int failures = 0;
@@ -1838,7 +2282,7 @@ inline int runCliSelfTest(const std::wstring &portArg) {
            "(fw=%s, vbat=%u mV, ble_name=\"%s\", active_mode=%u, ble_conn=%u)",
            fwStr, (unsigned)telem.vbat_mv, bleCfg.ble_name, (unsigned)telem.active_mode, (unsigned)bleCfg.ble_connected);
 
-  check(strcmp(fwStr, "2.0.1") == 0, "HELLO_INFO Firmware Version == 2.0.1", helloSummary);
+  check(strcmp(fwStr, "2.1.0") == 0, "HELLO_INFO Firmware Version == 2.1.0", helloSummary);
   check(hello.vbat_mv != 12600U && telem.vbat_mv != 12600U,
         "Truthful Bench VBAT Telemetry (no hardcoded 12600 mV)", helloSummary);
   check(sess.verifyStaleSeqFiltering(),

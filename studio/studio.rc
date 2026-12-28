@@ -1,14 +1,22 @@
 #include <windows.h>
 #include "studio_res.h"
 
+IDI_STUDIO_ICON ICON "gunkdongle.ico"
+
+#ifdef GUNKDONGLE_SETUP_BUILD
+1 RT_MANIFEST "setup.manifest"
+IDR_STUDIO_EXE    RCDATA "../build/GunkDongleStudio.exe"
+#else
 1 RT_MANIFEST "studio.manifest"
+#endif
 
 IDR_J2534_DLL     RCDATA "../build/GunkDongleJ2534.dll"
+IDR_DPDU_DLL      RCDATA "../build/GunkDongleDPDU.dll"
 IDR_J2534_PROBE32 RCDATA "../build/GunkDongleJ2534Probe32.exe"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION     2,0,1,0
-PRODUCTVERSION  2,0,1,0
+FILEVERSION     2,1,0,0
+PRODUCTVERSION  2,1,0,0
 FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
 FILEFLAGS       0x0L
 FILEOS          VOS_NT_WINDOWS32
@@ -20,13 +28,20 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "CompanyName",      "Sanderson Tech LLC\0"
-            VALUE "FileDescription",  "Gunk Dongle Studio v2.0.1 - Companion Configurator, Cable Tester & J2534 Manager\0"
-            VALUE "FileVersion",      "2.0.1.0\0"
+#ifdef GUNKDONGLE_SETUP_BUILD
+            VALUE "FileDescription",  "Gunk Dongle Suite v2.1.0 - Commercial Windows Application, J2534 & Tech2Win D-PDU Setup\0"
+            VALUE "InternalName",     "GunkDongleSetup\0"
+            VALUE "OriginalFilename", "GunkDongleSetup_v2.1.0.exe\0"
+            VALUE "ProductName",      "Gunk Dongle Suite Setup\0"
+#else
+            VALUE "FileDescription",  "Gunk Dongle Studio v2.1.0 - Companion Configurator, Cable Tester, Native Tech2Win D-PDU & J2534 Manager\0"
             VALUE "InternalName",     "GunkDongleStudio\0"
-            VALUE "LegalCopyright",   "Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC\0"
             VALUE "OriginalFilename", "GunkDongleStudio.exe\0"
             VALUE "ProductName",      "Gunk Dongle Studio\0"
-            VALUE "ProductVersion",   "2.0.1.0\0"
+#endif
+            VALUE "FileVersion",      "2.1.0.0\0"
+            VALUE "LegalCopyright",   "Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC\0"
+            VALUE "ProductVersion",   "2.1.0.0\0"
         END
     END
     BLOCK "VarFileInfo"

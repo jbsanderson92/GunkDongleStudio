@@ -1,22 +1,24 @@
 /*
  * ============================================================================
- *  GunkDongleStudio(TM) v2.0 - Standalone Three-Page Windows Companion App
+ *  GunkDongleStudio(TM) v2.1.0 - Standalone Three-Page Windows Companion App
  *  Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC.
  *  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  * ============================================================================
- *  - Native static C++17 Win32 + GDI+ (loads preinstalled Windows Bahnschrift
- *    with Consolas / Segoe UI fallback — zero proprietary font redistribution)
+ *  - Native static C++17 Win32 + GDI+ (Per-Monitor High-DPI V2, dark DWM bar,
+ *    multi-size .ico, single-instance wake-up, WM_DEVICECHANGE hotplug, tray)
  *  - Dual Automatic COM Port Yielding:
  *      1. Cooperative J2534 Preemption via Local\GunkDongleYieldComPort (<25ms)
  *      2. Smart Auto-Yield When Unfocused / Minimized ([x] Auto-Yield COM)
  *  - Page 1: Dongle LEDs, Standalone BLE (ELM327-Only Warning), 200-Frame Cable Test
  *  - Page 2: Saab 9-3 (2003–2006) Vehicle Features [IN DEBUGGING / EXPERIMENTAL]
- *  - Page 3: 32-Bit SAE J2534 Driver Manager & Live Tester + C6 .bin Updater
+ *  - Page 3: Commercial Windows App + J2534 + Native Tech2Win D-PDU (GunkDongleDPDU.dll)
+ *            Installer, Saab Pin 7/8 Routing, GPIO0 220k/15k VBAT Presets & C6 Updater
  * ============================================================================
  */
 #include "studio_backend.h"
 
 #include <commdlg.h>
+#include <dbt.h>
 #include <dwmapi.h>
 #include <objidl.h>
 #include <gdiplus.h>
@@ -61,6 +63,11 @@ static constexpr UINT WM_APP_FLASH_PROGRESS  = WM_APP + 13;
 static constexpr UINT WM_APP_FLASH_FINISHED  = WM_APP + 14;
 static constexpr UINT WM_APP_YIELDED_J2534   = WM_APP + 15;
 static constexpr UINT WM_APP_J2534_FINISHED  = WM_APP + 16;
+static constexpr UINT WM_APP_TRAY_ICON       = WM_APP + 17;
+
+static constexpr const wchar_t *kSingleInstanceMutexW = L"Local\\SandersonTech_GunkDongleStudio_SingleInstance";
+static constexpr const wchar_t *kActivateMsgNameW     = L"WM_GUNKDONGLESTUDIO_ACTIVATE";
+static UINT g_wmActivateInstance = 0;
 
 static constexpr UINT_PTR TIMER_TELEM_POLL   = 1;
 static constexpr UINT_PTR TIMER_SCREENSHOT   = 2;
@@ -84,6 +91,9 @@ enum HitId : int {
   HIT_BRIGHT_SLIDER    = 5001,
   HIT_SCROLL_THUMB     = 5002,
   HIT_HEX_INPUT        = 5003,
+  HIT_FASTINIT_INPUT   = 5004,
+  HIT_CUSTOM_R1_INPUT  = 5005,
+  HIT_CUSTOM_R2_INPUT  = 5006,
 };
 
 static const wchar_t *kProtoSlotNames[8] = {
@@ -118,8 +128,12 @@ struct StudioState {
   bool                      protoExpanded  = false;
   bool                      showTempF      = true;
 
-  // Dual Automatic COM Port Yield State
+  // Dual Automatic COM Port Yield & Minimize-to-Tray State
   bool                      autoYieldOnUnfocus = true; // ON by default
+  bool                      minToTray          = true; // Minimize-to-Tray enabled
+  bool                      trayIconAdded      = false;
+  HICON                     hAppIconBig        = nullptr;
+  HICON                     hAppIconSmall      = nullptr;
   bool                      inModalDialog      = false;
   YieldBannerState          yieldState         = YIELD_NONE;
   std::wstring              lastAutoYieldPort;
@@ -136,9 +150,15 @@ struct StudioState {
   Gdiplus::RectF            scrollTrackRc{};
   Gdiplus::RectF            scrollThumbRc{};
 
-  bool                      hexEditing     = false;
-  std::wstring              hexEditBuf     = L"0E7A3A";
-  int                       hoverId        = 0;
+  bool                      hexEditing      = false;
+  std::wstring              hexEditBuf      = L"0E7A3A";
+  bool                      fastInitEditing = false;
+  std::wstring              fastInitEditBuf = L"24:8 28:8 70:8";
+  bool                      r1Editing       = false;
+  std::wstring              r1EditBuf       = L"220";
+  bool                      r2Editing       = false;
+  std::wstring              r2EditBuf       = L"15";
+  int                       hoverId         = 0;
   int                       nextAutoHitId  = 100;
   std::vector<HitRegion>    hits;
 
@@ -163,8 +183,11 @@ struct StudioState {
   uint32_t                  cableTotal     = 200;
   CableTestResult           cableRes{};
 
-  // Page 3: J2534 Driver Manager, Live 32-Bit Tester & Firmware Updater State
+  // Page 3: Commercial Installer, Native Tech2Win D-PDU, Saab K-Line, GPIO0 VBAT & Firmware State
   J2534Status               j2534Status{};
+  GunkDpduConfig            dpduDraft{};
+  GdVbatCalConfig           vbatCalDraft{15667UL, 0U, 0U, 0U, 0U, 0U};
+  int                       vbatPresetIdx  = 0;
   bool                      j2534Testing   = false;
   J2534ProbeResult          j2534Res{};
   bool                      flashRunning   = false;
@@ -432,9 +455,49 @@ void refreshPortsList(bool autoSelect303a = true) {
   }
 }
 
+struct VbatPresetOption {
+  const wchar_t *label;
+  uint32_t       r1_kohm;
+  uint32_t       r2_kohm;
+  uint32_t       ratio_milli;
+};
+
+static const VbatPresetOption kVbatPresets[8] = {
+  {L"220k/15k [15.67x Official Default]", 220UL, 15UL, 15667UL},
+  {L"220k/18k [13.22x]",                  220UL, 18UL, 13222UL},
+  {L"220k/10k [23.00x]",                  220UL, 10UL, 23000UL},
+  {L"200k/10k [21.00x]",                  200UL, 10UL, 21000UL},
+  {L"150k/10k [16.00x]",                  150UL, 10UL, 16000UL},
+  {L"100k/10k [11.00x]",                  100UL, 10UL, 11000UL},
+  {L"100k/22k [5.55x Legacy]",            100UL, 22UL,  5545UL},
+  {L"Custom R1/R2",                         0UL,  0UL,     0UL},
+};
+
+int matchVbatPresetIdx(uint32_t ratioMilli) {
+  for (int i = 0; i < 7; ++i) {
+    if (std::abs((int)ratioMilli - (int)kVbatPresets[i].ratio_milli) <= 15) {
+      return i;
+    }
+  }
+  return 7;
+}
+
+void syncVbatUiFromCal() {
+  if (g_app.vbatCalDraft.ratio_milli < 2000UL || g_app.vbatCalDraft.ratio_milli > 50000UL) {
+    g_app.vbatCalDraft.ratio_milli = 15667UL;
+  }
+  g_app.vbatPresetIdx = matchVbatPresetIdx(g_app.vbatCalDraft.ratio_milli);
+  if (g_app.vbatPresetIdx < 7) {
+    g_app.r1EditBuf = std::to_wstring(kVbatPresets[g_app.vbatPresetIdx].r1_kohm);
+    g_app.r2EditBuf = std::to_wstring(kVbatPresets[g_app.vbatPresetIdx].r2_kohm);
+  }
+}
+
 void syncDraftsFromSession() {
-  g_app.session.getSnapshot(g_app.hello, g_app.telem, g_app.ledDraft, g_app.bleDraft, g_app.autoDraft);
+  g_app.session.getSnapshot(g_app.hello, g_app.telem, g_app.ledDraft, g_app.bleDraft,
+                            g_app.autoDraft, &g_app.vbatCalDraft);
   g_app.hexEditBuf = formatHexRgb(g_app.ledDraft.idle_rgb);
+  syncVbatUiFromCal();
 }
 
 void connectSelectedPort(bool silentAutoResume = false) {
@@ -703,12 +766,181 @@ void actionRunCableTest() {
   }).detach();
 }
 
+static const wchar_t *kKlineProfileLabels[4] = {
+  L"CAN-Only Build (2003–2014 NG9-3 HS-CAN + SW-CAN — Default v2.0 Hardware)",
+  L"Dual K-Line Build: Pin 7 + Saab Pin 8 Auto-Switch (TLIN1027 K1+K2) [DEFAULT]",
+  L"Bridged Pins 7+8 OBD Cable (All -> Pin 7, Empty FastInitPins)",
+  L"Custom Pin Map & FastInitPins",
+};
+
+std::wstring formatKlinePinChoice(int pinVal) {
+  if (pinVal == 8)  return L"Pin 8 (K2)";
+  if (pinVal == 78) return L"Pin 7 + L8";
+  return L"Pin 7 (K1)";
+}
+
+int cycleKlinePinChoice(int cur, int delta) {
+  static const int kSeq[3] = {7, 8, 78};
+  int idx = (cur == 8) ? 1 : ((cur == 78) ? 2 : 0);
+  idx = (idx + delta + 3) % 3;
+  return kSeq[idx];
+}
+
+void commitCustomVbatEdit() {
+  double r1k = _wtof(g_app.r1EditBuf.c_str());
+  double r2k = _wtof(g_app.r2EditBuf.c_str());
+  if (r1k >= 1.0 && r2k >= 0.5) {
+    uint32_t rm = (uint32_t)std::lround(((r1k + r2k) * 1000.0) / r2k);
+    g_app.vbatCalDraft.ratio_milli = std::clamp<uint32_t>(rm, 2000UL, 50000UL);
+    g_app.vbatPresetIdx = 7;
+  }
+}
+
+void actionSaveVbatCal(bool resetDefault = false) {
+  g_app.r1Editing = false;
+  g_app.r2Editing = false;
+  if (resetDefault) {
+    g_app.vbatCalDraft.ratio_milli     = 15667UL;
+    g_app.vbatCalDraft.diode_offset_mv = 0U;
+    syncVbatUiFromCal();
+  } else if (g_app.vbatPresetIdx == 7) {
+    commitCustomVbatEdit();
+  }
+
+  if (!g_app.isConnected) {
+    setStatus(L"Connect Gunk Dongle over USB-C first to persist GPIO0 VBAT divider preset to C6 NVS.", COL_AMBER);
+    return;
+  }
+  GdVbatCalConfig ack = {};
+  if (g_app.session.saveVbatCal(g_app.vbatCalDraft.ratio_milli, g_app.vbatCalDraft.diode_offset_mv, ack)) {
+    g_app.vbatCalDraft = ack;
+    syncVbatUiFromCal();
+    wchar_t msg[192];
+    swprintf(msg, 192,
+             L"Saved GPIO0 VBAT calibration to C6 NVS: %.2fx (%u milli, +%u mV diode, GPIO0=%u mV -> %.2f V).",
+             (double)ack.ratio_milli / 1000.0, (unsigned)ack.ratio_milli,
+             (unsigned)ack.diode_offset_mv, (unsigned)ack.raw_adc_mv,
+             (double)ack.calc_vbat_mv / 1000.0);
+    setStatus(msg, COL_EMERALD);
+  } else {
+    setStatus(L"Failed saving GPIO0 VBAT calibration to C6 NVS.", COL_DANGER);
+  }
+}
+
+void openVbatPresetPopupMenu(int anchorX, int anchorY) {
+  g_app.r1Editing     = false;
+  g_app.r2Editing     = false;
+  g_app.inModalDialog = true;
+  HMENU hMenu = CreatePopupMenu();
+  for (int i = 0; i < 8; ++i) {
+    UINT flags = MF_STRING | ((i == g_app.vbatPresetIdx) ? MF_CHECKED : 0);
+    AppendMenuW(hMenu, flags, (UINT_PTR)(3000 + i), kVbatPresets[i].label);
+  }
+  POINT pt = {anchorX, anchorY};
+  ClientToScreen(g_app.hwnd, &pt);
+  int cmd = (int)TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
+                                pt.x, pt.y, 0, g_app.hwnd, nullptr);
+  DestroyMenu(hMenu);
+  g_app.inModalDialog = false;
+  if (cmd >= 3000 && cmd < 3008) {
+    int idx = cmd - 3000;
+    g_app.vbatPresetIdx = idx;
+    if (idx < 7) {
+      g_app.vbatCalDraft.ratio_milli = kVbatPresets[idx].ratio_milli;
+      g_app.r1EditBuf = std::to_wstring(kVbatPresets[idx].r1_kohm);
+      g_app.r2EditBuf = std::to_wstring(kVbatPresets[idx].r2_kohm);
+      if (g_app.isConnected) {
+        actionSaveVbatCal(false);
+      } else {
+        setStatus(std::wstring(L"Selected GPIO0 VBAT Preset: ") + kVbatPresets[idx].label +
+                      L" (connect USB-C & click SAVE VBAT PRESET to persist).",
+                  COL_TEAL);
+      }
+    } else {
+      commitCustomVbatEdit();
+      setStatus(L"Custom R1/R2 selected — edit R1 (kOhm) & R2 (kOhm) and click SAVE VBAT PRESET.", COL_CYAN);
+    }
+    InvalidateRect(g_app.hwnd, nullptr, FALSE);
+  }
+}
+
+void commitFastInitPinsEdit(bool showBanner = true) {
+  g_app.dpduDraft.fast_init_pins = j2534::normalizeFastInitPins(wideToUtf8(g_app.fastInitEditBuf));
+  g_app.fastInitEditBuf          = utf8ToWide(g_app.dpduDraft.fast_init_pins.c_str());
+  j2534::saveDpduConfig(g_app.dpduDraft);
+  if (showBanner) {
+    setStatus(L"Saved FastInitPins = \"" + (g_app.fastInitEditBuf.empty() ? L"(empty / off)" : g_app.fastInitEditBuf) +
+                  L"\" to C:\\ProgramData\\GunkDongle\\gunkdongle.ini.",
+              COL_EMERALD);
+  }
+}
+
+void applyKlineProfileAndSync(int newProf) {
+  const bool prevRegKline = g_app.dpduDraft.kline_reg_enabled;
+  j2534::applyProfilePreset(g_app.dpduDraft, newProf);
+  g_app.fastInitEditBuf = utf8ToWide(g_app.dpduDraft.fast_init_pins.c_str());
+  j2534::saveDpduConfig(g_app.dpduDraft);
+
+  if (g_app.j2534Status.registered && (prevRegKline != g_app.dpduDraft.kline_reg_enabled)) {
+    g_app.inModalDialog = true;
+    std::wstring msg;
+    j2534::runWithUacIfNeeded(g_app.hwnd, true, g_app.j2534Status.com_port, msg);
+    g_app.inModalDialog = false;
+    g_app.j2534Status   = j2534::queryStatus();
+  }
+  setStatus(std::wstring(L"Applied Tech2Win / K-Line Profile: ") + kKlineProfileLabels[g_app.dpduDraft.profile] +
+                L" -> C:\\ProgramData\\GunkDongle\\gunkdongle.ini",
+            COL_EMERALD);
+}
+
+void openKlineProfilePopupMenu(int anchorX, int anchorY) {
+  g_app.fastInitEditing = false;
+  g_app.inModalDialog   = true;
+  HMENU hMenu = CreatePopupMenu();
+  for (int i = 0; i < 4; ++i) {
+    UINT flags = MF_STRING | ((i == g_app.dpduDraft.profile) ? MF_CHECKED : 0);
+    AppendMenuW(hMenu, flags, (UINT_PTR)(2000 + i), kKlineProfileLabels[i]);
+  }
+  POINT pt = {anchorX, anchorY};
+  ClientToScreen(g_app.hwnd, &pt);
+  int cmd = (int)TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
+                                pt.x, pt.y, 0, g_app.hwnd, nullptr);
+  DestroyMenu(hMenu);
+  g_app.inModalDialog = false;
+  if (cmd >= 2000 && cmd < 2004) {
+    applyKlineProfileAndSync(cmd - 2000);
+    InvalidateRect(g_app.hwnd, nullptr, FALSE);
+  }
+}
+
+void actionOpenTech2WinLog() {
+  std::wstring logPath = j2534::dpduLogPathW();
+  if (GetFileAttributesW(logPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    setStatus(L"No D-PDU debug log file yet at " + logPath + L" — enable Debug Log and connect Tech2Win first.", COL_AMBER);
+    return;
+  }
+  HINSTANCE hr = ShellExecuteW(g_app.hwnd, L"open", logPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+  if ((INT_PTR)hr <= 32) {
+    setStatus(L"Could not open " + logPath + L".", COL_DANGER);
+  } else {
+    setStatus(L"Opened Tech2Win D-PDU debug log: " + logPath, COL_TEAL);
+  }
+}
+
 void actionInstallJ2534(bool install) {
+  if (g_app.fastInitEditing) {
+    g_app.fastInitEditing = false;
+    commitFastInitPinsEdit(false);
+  } else {
+    j2534::saveDpduConfig(g_app.dpduDraft);
+  }
   g_app.inModalDialog = true;
   std::wstring msg;
   bool ok = j2534::runWithUacIfNeeded(g_app.hwnd, install, L"AUTO", msg);
   g_app.inModalDialog = false;
-  g_app.j2534Status   = j2534::queryStatus();
+  g_app.j2534Status     = j2534::queryStatus();
+  g_app.dpduDraft       = j2534::loadDpduConfig();
+  g_app.fastInitEditBuf = utf8ToWide(g_app.dpduDraft.fast_init_pins.c_str());
   setStatus(msg, ok ? COL_EMERALD : COL_AMBER);
 }
 
@@ -1541,7 +1773,7 @@ float renderPage2Content(Gdiplus::Graphics &g, float contentX, float startY, flo
 }
 
 // ----------------------------------------------------------------------------
-// PAGE 3: 32-BIT J2534 DRIVER MANAGER & LIVE TESTER + C6 .BIN UPDATER + NOTES
+// PAGE 3: COMMERCIAL WINDOWS INSTALLER, NATIVE D-PDU, K-LINE, GPIO0 VBAT & .BIN
 // ----------------------------------------------------------------------------
 float renderPage3Content(Gdiplus::Graphics &g, float contentX, float startY, float contentW,
                          Gdiplus::Font *fHdr, Gdiplus::Font *fBody, Gdiplus::Font *fBodyBold,
@@ -1552,78 +1784,100 @@ float renderPage3Content(Gdiplus::Graphics &g, float contentX, float startY, flo
   const float cw  = contentW - pad * 2.0f;
 
   // --------------------------------------------------------------------------
-  // v2.0.1 MANDATORY SAFETY NOTE BANNER
+  // v2.1.0 SAFETY NOTE BANNER
   // --------------------------------------------------------------------------
   {
     Gdiplus::RectF rcSafe(contentX, y, contentW, S(46.0f));
     fillRoundRect(g, rcSafe, S(9.0f), COL_DANGER_BG, COL_DANGER, S(1.5f));
     drawText(g,
-             L"v2.0.1 SAFETY NOTE: Do NOT use for ECU flashing until live in-car J2534 stress testing is completed.",
+             L"v2.1.0 SAFETY NOTE: Do NOT use for ECU flashing until live in-car Tech2Win / J2534 stress testing is completed.",
              fBodyBold, Gdiplus::RectF(rcSafe.X + S(14), rcSafe.Y, rcSafe.Width - S(28), rcSafe.Height),
              COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
     y += S(58.0f);
   }
 
   // --------------------------------------------------------------------------
-  // CARD A: 32-BIT SAE J2534-1/-2 (04.04) DRIVER MANAGER & LIVE SELF-TEST
+  // CARD A: COMMERCIAL WINDOWS APP, 32-BIT J2534 & NATIVE TECH2WIN D-PDU INSTALLER
   // --------------------------------------------------------------------------
   const float cardAH = S(428.0f);
   fillRoundRect(g, Gdiplus::RectF(contentX, y, contentW, cardAH), S(11.0f), COL_BG_CARD, COL_BORDER_CARD, S(1.3f));
   float cy = y + S(18.0f);
   renderCardHeader(g, fHdr, fSub, cx, cy, cw,
-                   L"32-BIT SAE J2534-1 / -2 (04.04) PASS-THRU DRIVER MANAGER & LIVE TESTER",
-                   L"Registers WOW6432Node\\PassThruSupport.04.04\\Gunk Dongle and verifies 32-bit stdcall RPC live on hardware.",
+                   L"WINDOWS APP, 32-BIT J2534 & NATIVE TECH2WIN D-PDU (GunkDongleDPDU.dll) INSTALLER",
+                   L"Installs Studio to Program Files (x86) + Shortcuts, and GunkDongleJ2534.dll + GunkDongleDPDU.dll + gunk_pdu_root.xml (43 chars).",
                    COL_EMERALD);
 
-  // Registry Detection Info Box
+  // Unified App + J2534 + D-PDU Registry Detection Info Box
   {
+    const bool allOk = g_app.j2534Status.app_installed && g_app.j2534Status.registered && g_app.j2534Status.dpdu_registered;
     Gdiplus::RectF rcReg(cx, cy, cw, S(58.0f));
     fillRoundRect(g, rcReg, S(8.0f), COL_BG_CTRL,
-                  g_app.j2534Status.registered ? COL_EMERALD : COL_BORDER_CARD, S(1.1f));
+                  allOk ? COL_EMERALD : (g_app.j2534Status.registered ? COL_AMBER : COL_BORDER_CARD), S(1.1f));
 
-    std::wstring regLine1 = g_app.j2534Status.registered
-                                ? (L"REGISTRY STATUS:  REGISTERED   •   DLL Version: v" + g_app.j2534Status.dll_version +
-                                   L"   •   COM Mode: " + g_app.j2534Status.com_port)
-                                : L"REGISTRY STATUS:  NOT REGISTERED   (HKLM\\Software\\WOW6432Node\\PassThruSupport.04.04\\Gunk Dongle)";
-    std::wstring regLine2 = g_app.j2534Status.registered
-                                ? (L"FunctionLibrary:  " + g_app.j2534Status.dll_path)
-                                : L"Click [INSTALL / REGISTER J2534 DRIVER] below to install 32-bit GunkDongleJ2534.dll for Tech2Win & TrionicCANFlasher.";
+    std::wstring regLine1;
+    if (g_app.j2534Status.registered && g_app.j2534Status.dpdu_registered) {
+      wchar_t rbuf[256];
+      swprintf(rbuf, 256,
+               L"APP: %ls   •   J2534: v%ls   •   TECH2WIN D-PDU: REGISTERED (%u/129 chars)   •   K-Line: %ls",
+               g_app.j2534Status.app_installed ? L"INSTALLED" : L"PORTABLE",
+               g_app.j2534Status.dll_version.c_str(),
+               (unsigned)g_app.j2534Status.dpdu_root_path.size(),
+               g_app.j2534Status.kline_reg_enabled ? L"ON (1)" : L"CAN-ONLY (0)");
+      regLine1 = rbuf;
+    } else if (g_app.j2534Status.registered) {
+      regLine1 = L"J2534: REGISTERED (v" + g_app.j2534Status.dll_version +
+                 L")   •   TECH2WIN D-PDU: NOT REGISTERED (Click INSTALL APP & DRIVERS TO WINDOWS)";
+    } else {
+      regLine1 = L"STATUS:  NOT INSTALLED   (Click INSTALL APP & DRIVERS TO WINDOWS for 1-click commercial setup)";
+    }
+
+    std::wstring regLine2;
+    if (g_app.j2534Status.registered && g_app.j2534Status.dpdu_registered) {
+      regLine2 = L"Root XML: " + g_app.j2534Status.dpdu_root_path + L"   •   App: " + g_app.j2534Status.app_exe_path;
+      if (g_app.j2534Status.mdi_backup_present) {
+        regLine2 += L"   (GM MDI Backup Saved)";
+      }
+    } else if (!g_app.j2534Status.dpdu_root_path.empty()) {
+      regLine2 = L"Current D-PDU API Root File (will be backed up automatically): " + g_app.j2534Status.dpdu_root_path;
+    } else {
+      regLine2 = L"Targets: C:\\Program Files (x86)\\Sanderson Tech\\Gunk Dongle Studio\\ + C:\\ProgramData\\GunkDongle\\";
+    }
 
     drawText(g, regLine1, fBodyBold, Gdiplus::RectF(rcReg.X + S(14), rcReg.Y + S(5), rcReg.Width - S(28), S(24)),
-             g_app.j2534Status.registered ? COL_EMERALD : COL_AMBER);
+             allOk ? COL_EMERALD : COL_AMBER);
     drawText(g, regLine2, fSub, Gdiplus::RectF(rcReg.X + S(14), rcReg.Y + S(31), rcReg.Width - S(28), S(21)),
              COL_TEXT_SECONDARY);
   }
   cy += S(68.0f);
 
-  // 3 Action Buttons: INSTALL / REGISTER | UNREGISTER | TEST J2534 DRIVER (LIVE SELF-TEST)
+  // 3 Action Buttons: INSTALL APP & DRIVERS TO WINDOWS | UNINSTALL | TEST DRIVERS
   {
-    const float b1W = S(334.0f);
-    const float b2W = S(204.0f);
+    const float b1W = S(364.0f);
+    const float b2W = S(188.0f);
     const float b3W = cw - b1W - b2W - S(24.0f);
     drawButton(g, fBodyBold, Gdiplus::RectF(cx, cy, b1W, S(44)),
-               L"INSTALL / REGISTER J2534 DRIVER", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
+               L"INSTALL APP & DRIVERS TO WINDOWS", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
                false, !g_app.busyWorker.load(), []() { actionInstallJ2534(true); });
     drawButton(g, fBodyBold, Gdiplus::RectF(cx + b1W + S(12), cy, b2W, S(44)),
-               L"UNREGISTER J2534", COL_BG_CTRL_HOVER, COL_BORDER_CARD, COL_TEXT_PRIMARY,
+               L"UNINSTALL", COL_BG_CTRL_HOVER, COL_BORDER_CARD, COL_TEXT_PRIMARY,
                false, !g_app.busyWorker.load(), []() { actionInstallJ2534(false); });
     drawButton(g, fBodyBold, Gdiplus::RectF(cx + b1W + b2W + S(24), cy, b3W, S(44)),
-               g_app.j2534Testing ? L"RUNNING 32-BIT PROBE..." : L"TEST J2534 DRIVER (LIVE SELF-TEST)",
+               g_app.j2534Testing ? L"TESTING J2534 + D-PDU..." : L"TEST DRIVERS (J2534 + TECH2WIN D-PDU)",
                0xFF12303B, COL_CYAN, COL_TEXT_PRIMARY,
                false, !g_app.busyWorker.load(), actionRunJ2534LiveTest);
   }
   cy += S(54.0f);
 
-  // Multi-line J2534 Live Transcript Box
+  // Multi-line J2534 + D-PDU Live Transcript Box
   {
     Gdiplus::RectF rcLog(cx, cy, cw, S(168.0f));
     fillRoundRect(g, rcLog, S(8.0f), COL_BG_CTRL, COL_BORDER_SUBTLE, S(1.0f));
     if (!g_app.j2534Res.ran) {
       drawText(g,
-               L"Ready to verify 32-bit WOW64 Pass-Thru chain:\n"
-               L"  1. Studio automatically yields COM port (Local\\GunkDongleYieldComPort)\n"
-               L"  2. 32-bit GunkDongleJ2534Probe32.exe loads registered WOW6432Node GunkDongleJ2534.dll\n"
-               L"  3. Exercises PassThruOpen -> ReadVersion -> READ_VBATT -> CAN 500k -> ISO15765 FlowControl -> Close",
+               L"Ready to verify 32-bit WOW64 J2534 + Native Tech2Win D-PDU chain:\n"
+               L"  1. Studio auto-yields COM port (<25 ms via Local\\GunkDongleYieldComPort)\n"
+               L"  2. Tests 32-bit GunkDongleJ2534.dll: Dual Raw CAN (HS 500k + SW 33.3k 0x8008) + MS-CAN 0x030B clean reject + 0x100 DLC-0 HVWU\n"
+               L"  3. Tests 32-bit GunkDongleDPDU.dll: gunk_pdu_root.xml (43 chars) -> 88 ISO ObjectIds -> Gunk_Dongle == 0x8063 AVAIL",
                fSub, Gdiplus::RectF(rcLog.X + S(14), rcLog.Y + S(12), rcLog.Width - S(28), rcLog.Height - S(24)),
                COL_TEXT_SECONDARY, Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentNear, false);
     } else {
@@ -1645,12 +1899,12 @@ float renderPage3Content(Gdiplus::Graphics &g, float contentX, float startY, flo
   }
   cy += S(176.0f);
 
-  // J2534 Verdict Banner
+  // Driver Verdict Banner
   {
     Gdiplus::RectF rcJv(cx, cy, cw, S(42.0f));
     Gdiplus::ARGB vBg  = COL_BG_CTRL;
     Gdiplus::ARGB vBdr = COL_BORDER_SUBTLE;
-    std::wstring vStr  = L"Click TEST J2534 DRIVER (LIVE SELF-TEST) to run a real 32-bit WOW64 Pass-Thru session.";
+    std::wstring vStr  = L"Click TEST DRIVERS to verify both 32-bit GunkDongleJ2534.dll and 32-bit Native GunkDongleDPDU.dll.";
     if (g_app.j2534Res.ran) {
       vStr = g_app.j2534Res.verdict;
       if (g_app.j2534Testing)              { vBg = 0xFF122834;     vBdr = COL_CYAN; }
@@ -1665,14 +1919,226 @@ float renderPage3Content(Gdiplus::Graphics &g, float contentX, float startY, flo
   y += cardAH + S(18.0f);
 
   // --------------------------------------------------------------------------
-  // CARD B: ESP32-C6 FIRMWARE UPDATER (.BIN)
+  // CARD B: SAAB K-LINE PIN 7 / PIN 8 ROUTING & D-PDU LOG (gunkdongle.ini)
   // --------------------------------------------------------------------------
-  const float cardBH = S(138.0f);
+  const float cardBH = S(268.0f);
   fillRoundRect(g, Gdiplus::RectF(contentX, y, contentW, cardBH), S(11.0f), COL_BG_CARD, COL_BORDER_CARD, S(1.3f));
   cy = y + S(18.0f);
   renderCardHeader(g, fHdr, fSub, cx, cy, cw,
+                   L"SAAB K-LINE PIN 7 / PIN 8 ROUTING & D-PDU LOG  •  C:\\ProgramData\\GunkDongle\\gunkdongle.ini",
+                   L"Out-of-the-box default auto-switches Saab OG9-3 / OG9-5 Pin 7 (DICE/Engine) & Pin 8 (0x28 ABS/ESP, 0x70 AHL).",
+                   COL_CYAN);
+
+  // Row 1: K-Line Hardware / Routing Profile Dropdown
+  {
+    const float lblW = S(210.0f);
+    drawText(g, L"Hardware / Routing Profile", fBodyBold, Gdiplus::RectF(cx, cy, lblW, S(42)), COL_TEXT_PRIMARY);
+    Gdiplus::RectF rcProf(cx + lblW + S(12), cy, cw - lblW - S(12), S(42));
+    std::wstring profTxt = std::wstring(kKlineProfileLabels[std::clamp(g_app.dpduDraft.profile, 0, 3)]) + L"  ▾";
+    drawButton(g, fBodyBold, rcProf, profTxt, COL_BG_CTRL, COL_CYAN, COL_TEXT_PRIMARY,
+               false, !g_app.busyWorker.load(), [rcProf]() {
+                 openKlineProfilePopupMenu((int)rcProf.X, (int)(rcProf.Y + rcProf.Height));
+               });
+  }
+  cy += S(52.0f);
+
+  // Row 2: Pin 7 / Pin 8 / Pins 7+8 Map + FastInitPins Inline Editor
+  {
+    const float colW = (cw - S(30.0f)) / 4.0f;
+    auto drawPinMapBox = [&](int slotIdx, const wchar_t *askLbl, int &pinField) {
+      float bx = cx + (float)slotIdx * (colW + S(10.0f));
+      drawText(g, askLbl, fSubBold, Gdiplus::RectF(bx, cy, colW, S(18)), COL_TEXT_SECONDARY);
+      drawStepperControl(
+          g, fSubBold, Gdiplus::RectF(bx, cy + S(20), colW, S(38)),
+          formatKlinePinChoice(pinField),
+          [&pinField]() {
+            g_app.dpduDraft.profile           = KLINE_PROF_CUSTOM;
+            g_app.dpduDraft.kline_reg_enabled = true;
+            pinField                          = cycleKlinePinChoice(pinField, -1);
+            j2534::saveDpduConfig(g_app.dpduDraft);
+            setStatus(L"Updated custom K-Line pin mapping in C:\\ProgramData\\GunkDongle\\gunkdongle.ini.", COL_TEAL);
+          },
+          [&pinField]() {
+            g_app.dpduDraft.profile           = KLINE_PROF_CUSTOM;
+            g_app.dpduDraft.kline_reg_enabled = true;
+            pinField                          = cycleKlinePinChoice(pinField, +1);
+            j2534::saveDpduConfig(g_app.dpduDraft);
+            setStatus(L"Updated custom K-Line pin mapping in C:\\ProgramData\\GunkDongle\\gunkdongle.ini.", COL_TEAL);
+          },
+          true);
+    };
+
+    drawPinMapBox(0, L"Tech2Win Asks Pin 7 ->",    g_app.dpduDraft.pin7);
+    drawPinMapBox(1, L"Tech2Win Asks Pin 8 ->",    g_app.dpduDraft.pin8);
+    drawPinMapBox(2, L"Tech2Win Asks Pins 7+8 ->", g_app.dpduDraft.pin7and8);
+
+    // Column 4: FastInitPins (e.g. 24:8 28:8 70:8)
+    const float fx = cx + 3.0f * (colW + S(10.0f));
+    drawText(g, L"FastInitPins (Addr:Pin)", fSubBold, Gdiplus::RectF(fx, cy, colW, S(18)), COL_TEXT_SECONDARY);
+    Gdiplus::RectF rcFi(fx, cy + S(20), colW, S(38));
+    fillRoundRect(g, rcFi, S(7.0f), COL_BG_CTRL,
+                  g_app.fastInitEditing ? COL_CYAN : COL_BORDER_CARD,
+                  g_app.fastInitEditing ? S(1.8f) : S(1.1f));
+    std::wstring dispFi = g_app.fastInitEditing
+                              ? (g_app.fastInitEditBuf + L"|")
+                              : (g_app.fastInitEditBuf.empty() ? L"(empty / off)" : g_app.fastInitEditBuf);
+    drawText(g, dispFi, fSubBold, Gdiplus::RectF(rcFi.X + S(10), rcFi.Y, rcFi.Width - S(20), rcFi.Height),
+             g_app.fastInitEditBuf.empty() && !g_app.fastInitEditing ? COL_TEXT_MUTED : COL_TEXT_PRIMARY);
+    registerHit(rcFi, false, []() {
+      g_app.hexEditing                  = false;
+      g_app.r1Editing                   = false;
+      g_app.r2Editing                   = false;
+      g_app.fastInitEditing             = true;
+      g_app.dpduDraft.profile           = KLINE_PROF_CUSTOM;
+      g_app.dpduDraft.kline_reg_enabled = true;
+      setStatus(L"Editing FastInitPins (format: hex:pin, e.g. 24:8 28:8 70:8 — press Enter to save to gunkdongle.ini).", COL_CYAN);
+    }, HIT_FASTINIT_INPUT);
+  }
+  cy += S(68.0f);
+
+  // Row 3: Tech2Win D-PDU Debug Log Toggle + [ OPEN D-PDU DEBUG LOG ] Button
+  {
+    drawRowLabel(g, fBodyBold, fSub, cx, cy, cw - S(430.0f), S(46.0f),
+                 L"Write Tech2Win D-PDU Debug Log (C:\\ProgramData\\GunkDongle\\dpdu_debug.log)",
+                 L"Records ISO 22900-2 link setup, K-Line Fast/5-Baud inits, and GMLAN frames for troubleshooting");
+    drawPillToggle(g, fBodyBold, Gdiplus::RectF(cx + cw - S(414.0f), cy + S(2), S(176.0f), S(42.0f)),
+                   g_app.dpduDraft.write_log, true, [](bool on) {
+                     g_app.dpduDraft.write_log = on;
+                     j2534::saveDpduConfig(g_app.dpduDraft);
+                     setStatus(on ? L"Enabled D-PDU Debug Log -> C:\\ProgramData\\GunkDongle\\dpdu_debug.log"
+                                  : L"Disabled D-PDU Debug Log in C:\\ProgramData\\GunkDongle\\gunkdongle.ini",
+                               COL_TEAL);
+                   });
+    drawButton(g, fBodyBold, Gdiplus::RectF(cx + cw - S(224.0f), cy + S(2), S(224.0f), S(42.0f)),
+               L"OPEN D-PDU LOG", COL_BG_CTRL_HOVER, COL_BORDER_CARD, COL_TEXT_PRIMARY,
+               false, true, actionOpenTech2WinLog);
+  }
+
+  y += cardBH + S(18.0f);
+
+  // --------------------------------------------------------------------------
+  // CARD C: OFFICIAL GPIO0 220k / 15k VBAT DIVIDER PRESET & NVS CALIBRATION
+  // --------------------------------------------------------------------------
+  const float cardVbH = S(286.0f);
+  fillRoundRect(g, Gdiplus::RectF(contentX, y, contentW, cardVbH), S(11.0f), COL_BG_CARD, COL_BORDER_CARD, S(1.3f));
+  cy = y + S(18.0f);
+  renderCardHeader(g, fHdr, fSub, cx, cy, cw,
+                   L"GPIO0 VBAT DIVIDER PRESET  •  OFFICIAL CAPLESS 220k / 15k HARDWARE ADC STANDARD",
+                   L"Auto-selects GPIO0 attenuation (>=15x: 2.5dB, 10-14.99x: 6dB, <10x: 11dB). Honest 0 mV on unpowered USB bench.",
+                   COL_EMERALD);
+
+  // Row 1: GPIO0 VBAT Divider Preset Dropdown + Live Readout Badge
+  {
+    const float lblW  = S(210.0f);
+    const float liveW = S(310.0f);
+    drawText(g, L"GPIO0 VBAT Divider Preset", fBodyBold, Gdiplus::RectF(cx, cy, lblW, S(42)), COL_TEXT_PRIMARY);
+    Gdiplus::RectF rcVp(cx + lblW + S(12), cy, cw - lblW - liveW - S(24), S(42));
+    std::wstring vpTxt = std::wstring(kVbatPresets[std::clamp(g_app.vbatPresetIdx, 0, 7)].label) + L"  ▾";
+    drawButton(g, fBodyBold, rcVp, vpTxt, COL_BG_CTRL, COL_EMERALD, COL_TEXT_PRIMARY,
+               false, !g_app.busyWorker.load(), [rcVp]() {
+                 openVbatPresetPopupMenu((int)rcVp.X, (int)(rcVp.Y + rcVp.Height));
+               });
+
+    Gdiplus::RectF rcLive(cx + cw - liveW, cy, liveW, S(42));
+    fillRoundRect(g, rcLive, S(7.0f), COL_BG_CTRL, COL_BORDER_CARD, S(1.1f));
+    const wchar_t *attStr = (g_app.vbatCalDraft.ratio_milli >= 15000UL)
+                                ? L"2.5dB"
+                                : ((g_app.vbatCalDraft.ratio_milli >= 10000UL) ? L"6dB" : L"11dB");
+    wchar_t liveBuf[128];
+    if (g_app.isConnected) {
+      swprintf(liveBuf, 128, L"GPIO0: %u mV (%ls)  ->  %.2f V",
+               (unsigned)g_app.vbatCalDraft.raw_adc_mv, attStr,
+               (double)g_app.telem.vbat_mv / 1000.0);
+    } else {
+      swprintf(liveBuf, 128, L"Ratio: %.2fx (%ls)  •  USB Offline",
+               (double)g_app.vbatCalDraft.ratio_milli / 1000.0, attStr);
+    }
+    drawText(g, liveBuf, fSubBold, rcLive, g_app.isConnected ? COL_EMERALD : COL_TEXT_SECONDARY,
+             Gdiplus::StringAlignmentCenter);
+  }
+  cy += S(52.0f);
+
+  // Row 2: Custom R1 (kOhm) | Custom R2 (kOhm) | Diode Offset (0..600 mV) | Save / Reset Buttons
+  {
+    const float boxW = S(148.0f);
+    // R1 (kOhm)
+    drawText(g, L"Top R1 (+12V->GPIO0)", fSubBold, Gdiplus::RectF(cx, cy, boxW, S(18)), COL_TEXT_SECONDARY);
+    Gdiplus::RectF rcR1(cx, cy + S(20), boxW, S(38));
+    fillRoundRect(g, rcR1, S(7.0f), COL_BG_CTRL, g_app.r1Editing ? COL_CYAN : COL_BORDER_CARD, S(1.2f));
+    drawText(g, g_app.r1EditBuf + (g_app.r1Editing ? L"|" : L" kΩ"), fSubBold, rcR1,
+             COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
+    registerHit(rcR1, false, []() {
+      g_app.hexEditing = g_app.fastInitEditing = g_app.r2Editing = false;
+      g_app.r1Editing  = true;
+      g_app.vbatPresetIdx = 7;
+      setStatus(L"Editing Custom Top Resistor R1 in kOhms (press Enter to compute ratio).", COL_CYAN);
+    }, HIT_CUSTOM_R1_INPUT);
+
+    // R2 (kOhm)
+    const float r2X = cx + boxW + S(12);
+    drawText(g, L"Bottom R2 (GPIO0->GND)", fSubBold, Gdiplus::RectF(r2X, cy, boxW, S(18)), COL_TEXT_SECONDARY);
+    Gdiplus::RectF rcR2(r2X, cy + S(20), boxW, S(38));
+    fillRoundRect(g, rcR2, S(7.0f), COL_BG_CTRL, g_app.r2Editing ? COL_CYAN : COL_BORDER_CARD, S(1.2f));
+    drawText(g, g_app.r2EditBuf + (g_app.r2Editing ? L"|" : L" kΩ"), fSubBold, rcR2,
+             COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
+    registerHit(rcR2, false, []() {
+      g_app.hexEditing = g_app.fastInitEditing = g_app.r1Editing = false;
+      g_app.r2Editing  = true;
+      g_app.vbatPresetIdx = 7;
+      setStatus(L"Editing Custom Bottom Resistor R2 in kOhms (press Enter to compute ratio).", COL_CYAN);
+    }, HIT_CUSTOM_R2_INPUT);
+
+    // Diode Offset mV (0..600 mV)
+    const float dX = r2X + boxW + S(12);
+    const float dW = S(224.0f);
+    drawText(g, L"Diode Drop Offset (0..600 mV)", fSubBold, Gdiplus::RectF(dX, cy, dW, S(18)), COL_TEXT_SECONDARY);
+    wchar_t dLbl[32];
+    swprintf(dLbl, 32, L"+%u mV", (unsigned)g_app.vbatCalDraft.diode_offset_mv);
+    drawStepperControl(
+        g, fSubBold, Gdiplus::RectF(dX, cy + S(20), dW, S(38)), dLbl,
+        []() {
+          int v = (int)g_app.vbatCalDraft.diode_offset_mv - 25;
+          g_app.vbatCalDraft.diode_offset_mv = (uint16_t)std::clamp(v, 0, 600);
+        },
+        []() {
+          int v = (int)g_app.vbatCalDraft.diode_offset_mv + 25;
+          g_app.vbatCalDraft.diode_offset_mv = (uint16_t)std::clamp(v, 0, 600);
+        },
+        true);
+
+    // Save & Reset Default Buttons
+    const float actX = dX + dW + S(14);
+    const float actW = (cw - (actX - cx) - S(10)) * 0.5f;
+    drawButton(g, fSubBold, Gdiplus::RectF(actX, cy + S(20), actW, S(38)),
+               L"SAVE VBAT PRESET", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
+               false, !g_app.busyWorker.load(), []() { actionSaveVbatCal(false); });
+    drawButton(g, fSubBold, Gdiplus::RectF(actX + actW + S(10), cy + S(20), actW, S(38)),
+               L"RESET 220k/15k", COL_BG_CTRL_HOVER, COL_AMBER, COL_TEXT_PRIMARY,
+               false, !g_app.busyWorker.load(), []() { actionSaveVbatCal(true); });
+  }
+  cy += S(68.0f);
+
+  // Row 3: Mandatory B+ / B- LiPo Pad Warning
+  {
+    Gdiplus::RectF rcBwarn(cx, cy, cw, S(38.0f));
+    fillRoundRect(g, rcBwarn, S(7.0f), COL_AMBER_BG, COL_AMBER, S(1.2f));
+    drawText(g,
+             L"WARNING: Wire divider strictly to left-edge pad 0 (GPIO0). NEVER wire +12V to the round underside B+/B- LiPo charger pads!",
+             fSubBold, Gdiplus::RectF(rcBwarn.X + S(12), rcBwarn.Y, rcBwarn.Width - S(24), rcBwarn.Height),
+             COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
+  }
+
+  y += cardVbH + S(18.0f);
+
+  // --------------------------------------------------------------------------
+  // CARD D: ESP32-C6 FIRMWARE UPDATER (.BIN)
+  // --------------------------------------------------------------------------
+  const float cardCH = S(138.0f);
+  fillRoundRect(g, Gdiplus::RectF(contentX, y, contentW, cardCH), S(11.0f), COL_BG_CARD, COL_BORDER_CARD, S(1.3f));
+  cy = y + S(18.0f);
+  renderCardHeader(g, fHdr, fSub, cx, cy, cw,
                    L"ESP32-C6 FIRMWARE UPDATER  •  ZERO-DEPENDENCY USB-C ROM SLIP FLASHER",
-                   L"Auto-detects 0x10000 (.app.bin) vs 0x00000 (.merged.bin), flashes over USB-C, and verifies v2.0.1 reboot.",
+                   L"Auto-detects 0x10000 (.app.bin) vs 0x00000 (.merged.bin), flashes over USB-C, and verifies v2.1.0 reboot.",
                    COL_AMBER);
   {
     const float btnW = S(334.0f);
@@ -1693,34 +2159,34 @@ float renderPage3Content(Gdiplus::Graphics &g, float contentX, float startY, flo
              COL_TEXT_PRIMARY, Gdiplus::StringAlignmentNear);
   }
 
-  y += cardBH + S(18.0f);
+  y += cardCH + S(18.0f);
 
   // --------------------------------------------------------------------------
-  // CARD C: HARDWARE FACTORY RESET & K-LINE DEVELOPMENT STATUS NOTE
+  // CARD E: HARDWARE FACTORY RESET (GPIO9 BOOT) & SANDERSON TECH LLC DRIVER SUITE
   // --------------------------------------------------------------------------
-  const float cardCH = S(168.0f);
-  fillRoundRect(g, Gdiplus::RectF(contentX, y, contentW, cardCH), S(11.0f), COL_BG_CARD, COL_BORDER_CARD, S(1.3f));
+  const float cardDH = S(168.0f);
+  fillRoundRect(g, Gdiplus::RectF(contentX, y, contentW, cardDH), S(11.0f), COL_BG_CARD, COL_BORDER_CARD, S(1.3f));
   cy = y + S(18.0f);
   renderCardHeader(g, fHdr, fSub, cx, cy, cw,
-                   L"HARDWARE FACTORY RESET (GPIO9 BOOT) & K-LINE DEVELOPMENT STATUS",
-                   L"Physical recovery procedure and current hardware transceiver support notes.",
+                   L"HARDWARE FACTORY RESET (GPIO9 BOOT) & NATIVE ISO 22900-2 ARCHITECTURE",
+                   L"Physical recovery procedure, TLIN1027 K1/K2 echo verification, and clean-room Sanderson Tech LLC drivers.",
                    COL_TEAL);
 
   drawText(g,
-           L"• 3-SECOND BOOT BUTTON FACTORY RESET: While powered for >=0.5s, hold internal BOOT (GPIO9) for 3.0s "
-           L"(fast Amber blink -> bright Green). Wipes Comfort Blinkers & ACC Start OFF, restores LEDs & Bluetooth ON, and reboots cleanly upon release.",
+           L"• 3-SECOND BOOT BUTTON FACTORY RESET: Hold internal BOOT (GPIO9) for 3.0s (Amber blink -> bright Green) to wipe "
+           L"experimental vehicle features OFF and restore default LEDs, 220k/15k GPIO0 VBAT & Bluetooth ON.",
            fSub, Gdiplus::RectF(cx, cy, cw, S(40)), COL_TEXT_PRIMARY,
            Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentNear, false);
   cy += S(44.0f);
 
   Gdiplus::RectF rcKNote(cx, cy, cw, S(38.0f));
-  fillRoundRect(g, rcKNote, S(7.0f), COL_AMBER_BG, COL_AMBER, S(1.1f));
+  fillRoundRect(g, rcKNote, S(7.0f), COL_EMERALD_BG, COL_EMERALD, S(1.1f));
   drawText(g,
-           L"K-LINE STATUS: Dual K-Line transceivers (OBD Pins 7 & 8) are still in development and NOT functional until a future firmware update.",
+           L"100% Original Sanderson Tech LLC Driver Suite: GunkDongleJ2534.dll (SAE J2534-1/2) + GunkDongleDPDU.dll (ISO 22900-2 v2.2.0).",
            fSubBold, Gdiplus::RectF(rcKNote.X + S(12), rcKNote.Y, rcKNote.Width - S(24), rcKNote.Height),
            COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
 
-  y += cardCH + S(24.0f);
+  y += cardDH + S(24.0f);
   (void)fBody;
   return y - startY;
 }
@@ -1814,7 +2280,7 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
                g_app.hello.fw_major, g_app.hello.fw_minor, g_app.hello.fw_patch);
       banner += ver;
     } else {
-      banner += L" • v2.0.1";
+      banner += L" • v2.1.0";
     }
 
     Gdiplus::ARGB dotCol = g_app.isConnected ? COL_EMERALD
@@ -1822,16 +2288,30 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
     Gdiplus::SolidBrush dotBr(argbToColor(dotCol));
     g.FillEllipse(&dotBr, marginX, hy + S(12), S(14), S(14));
 
-    const float rightControlsW = S(636.0f);
+    const float rightControlsW = S(740.0f);
     drawText(g, banner, fTitle.get(),
-             Gdiplus::RectF(marginX + S(20), hy, std::max(S(240.0f), hdrW - rightControlsW - S(16)), S(40)),
+             Gdiplus::RectF(marginX + S(20), hy, std::max(S(220.0f), hdrW - rightControlsW - S(16)), S(40)),
              COL_TEXT_PRIMARY);
 
     const float rx = marginX + hdrW - rightControlsW;
-    Gdiplus::RectF rcYield(rx, hy + S(1), S(166), S(40));
-    Gdiplus::RectF rcCom(rx + S(174), hy + S(1), S(216), S(40));
-    Gdiplus::RectF rcRef(rx + S(398), hy + S(1), S(102), S(40));
-    Gdiplus::RectF rcCon(rx + S(508), hy + S(1), S(128), S(40));
+    Gdiplus::RectF rcTray(rx, hy + S(1), S(96), S(40));
+    Gdiplus::RectF rcYield(rx + S(104), hy + S(1), S(166), S(40));
+    Gdiplus::RectF rcCom(rx + S(278), hy + S(1), S(216), S(40));
+    Gdiplus::RectF rcRef(rx + S(502), hy + S(1), S(102), S(40));
+    Gdiplus::RectF rcCon(rx + S(612), hy + S(1), S(128), S(40));
+
+    // Compact [x] Tray (Minimize-to-Tray) toggle
+    drawButton(g, fSubBold.get(), rcTray,
+               g_app.minToTray ? L"[✓] Tray" : L"[  ] Tray",
+               g_app.minToTray ? COL_EMERALD_BG : COL_BG_CTRL,
+               g_app.minToTray ? COL_EMERALD : COL_BORDER_CARD,
+               COL_TEXT_PRIMARY, true, true, []() {
+                 g_app.minToTray = !g_app.minToTray;
+                 setStatus(g_app.minToTray
+                               ? L"Minimize-to-Tray: ON (minimizing hides Studio cleanly to the Windows notification tray)."
+                               : L"Minimize-to-Tray: OFF (standard taskbar minimize).",
+                           COL_TEAL);
+               });
 
     // Compact [x] Auto-Yield COM toggle
     drawButton(g, fSubBold.get(), rcYield,
@@ -1913,8 +2393,14 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
     drawBadge(g_app.telem.ibus_active ? L"I-BUS LIVE" : L"I-BUS", S(92),
               hasIbus ? COL_EMERALD_BG : COL_BG_CTRL, hasIbus ? COL_EMERALD : COL_BORDER_SUBTLE,
               hasIbus ? COL_TEXT_PRIMARY : COL_TEXT_MUTED);
-    drawBadge(L"K-LINE 7 DEV", S(112), COL_BG_CTRL, COL_BORDER_SUBTLE, COL_TEXT_MUTED);
-    drawBadge(L"K-LINE 8 DEV", S(112), COL_BG_CTRL, COL_BORDER_SUBTLE, COL_TEXT_MUTED);
+    const bool hasK1 = g_app.isConnected && ((g_app.hello.cap_flags & GD_CAP_KLINE7_POP) != 0U || g_app.telem.k1_hw_present != 0U);
+    const bool hasK2 = g_app.isConnected && ((g_app.hello.cap_flags & GD_CAP_KLINE8_POP) != 0U || g_app.telem.k2_hw_present != 0U);
+    drawBadge(hasK1 ? L"K-LINE 7" : L"K1 PIN 7", S(108),
+              hasK1 ? COL_EMERALD_BG : COL_BG_CTRL, hasK1 ? COL_EMERALD : COL_BORDER_SUBTLE,
+              hasK1 ? COL_TEXT_PRIMARY : COL_TEXT_MUTED);
+    drawBadge(hasK2 ? L"K-LINE 8" : L"K2 PIN 8", S(108),
+              hasK2 ? COL_EMERALD_BG : COL_BG_CTRL, hasK2 ? COL_EMERALD : COL_BORDER_SUBTLE,
+              hasK2 ? COL_TEXT_PRIMARY : COL_TEXT_MUTED);
 
     // Link Priority / Cooperative Yield Status Badge
     const float remW = std::max(S(260.0f), marginX + hdrW - bx);
@@ -1967,10 +2453,20 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
                Gdiplus::StringAlignmentCenter);
       registerHit(rc, true, [pageIdx]() {
         if (g_app.activePage != pageIdx) {
-          g_app.hexEditing = false;
+          g_app.hexEditing      = false;
+          g_app.r1Editing       = false;
+          g_app.r2Editing       = false;
+          if (g_app.fastInitEditing) {
+            g_app.fastInitEditing = false;
+            commitFastInitPinsEdit(false);
+          }
           g_app.activePage = pageIdx;
           g_app.scrollY    = 0.0f;
-          if (pageIdx == 2) g_app.j2534Status = j2534::queryStatus();
+          if (pageIdx == 2) {
+            g_app.j2534Status     = j2534::queryStatus();
+            g_app.dpduDraft       = j2534::loadDpduConfig();
+            g_app.fastInitEditBuf = utf8ToWide(g_app.dpduDraft.fast_init_pins.c_str());
+          }
           InvalidateRect(g_app.hwnd, nullptr, FALSE);
         }
       });
@@ -1978,7 +2474,7 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
 
     renderPageTab(0, L"1. DONGLE LEDS & TOOLS");
     renderPageTab(1, L"2. VEHICLE FEATURES");
-    renderPageTab(2, L"3. DRIVERS & FIRMWARE");
+    renderPageTab(2, L"3. DRIVERS, TECH2WIN & FIRMWARE");
   }
 
   // ==========================================================================
@@ -2034,7 +2530,43 @@ bool saveCanvasPng(const std::wstring &outPath, int w, int h) {
 
 void applyDarkWindowTitlebar(HWND hwnd) {
   BOOL dark = TRUE;
-  DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
+  if (FAILED(DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark)))) {
+    DwmSetWindowAttribute(hwnd, 19, &dark, sizeof(dark));
+  }
+}
+
+void ensureTrayIcon(HWND hwnd, bool add) {
+  if (!g_app.screenshotPath.empty()) return;
+  NOTIFYICONDATAW nid = {};
+  nid.cbSize           = sizeof(nid);
+  nid.hWnd             = hwnd;
+  nid.uID              = 1;
+  nid.uFlags           = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+  nid.uCallbackMessage = WM_APP_TRAY_ICON;
+  nid.hIcon            = g_app.hAppIconSmall ? g_app.hAppIconSmall : LoadIconW(nullptr, IDI_APPLICATION);
+  wcscpy_s(nid.szTip, L"Gunk Dongle Studio v2.1.0 — Sanderson Tech LLC");
+
+  if (add && !g_app.trayIconAdded) {
+    if (Shell_NotifyIconW(NIM_ADD, &nid)) {
+      g_app.trayIconAdded = true;
+    }
+  } else if (!add && g_app.trayIconAdded) {
+    Shell_NotifyIconW(NIM_DELETE, &nid);
+    g_app.trayIconAdded = false;
+  }
+}
+
+void restoreStudioWindow(HWND hwnd) {
+  if (!IsWindowVisible(hwnd)) {
+    ShowWindow(hwnd, SW_SHOW);
+  }
+  if (IsIconic(hwnd)) {
+    ShowWindow(hwnd, SW_RESTORE);
+  }
+  BringWindowToTop(hwnd);
+  SetForegroundWindow(hwnd);
+  handleWindowFocusResume();
+  InvalidateRect(hwnd, nullptr, FALSE);
 }
 
 UINT queryWindowDpi(HWND hwnd) {
@@ -2052,18 +2584,29 @@ UINT queryWindowDpi(HWND hwnd) {
 }
 
 LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  if (g_wmActivateInstance != 0 && msg == g_wmActivateInstance) {
+    restoreStudioWindow(hwnd);
+    setStatus(L"Focused existing Gunk Dongle Studio v2.1.0 window.", COL_TEAL);
+    return 1;
+  }
+
   switch (msg) {
     case WM_CREATE: {
       g_app.hwnd  = hwnd;
       g_app.dpi   = queryWindowDpi(hwnd);
       g_app.scale = (float)g_app.dpi / 96.0f;
       applyDarkWindowTitlebar(hwnd);
+      if (g_app.hAppIconBig)   SendMessageW(hwnd, WM_SETICON, ICON_BIG,   (LPARAM)g_app.hAppIconBig);
+      if (g_app.hAppIconSmall) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)g_app.hAppIconSmall);
+      ensureTrayIcon(hwnd, true);
 
       if (g_app.screenshotPath.empty()) {
         startJ2534YieldWatcher(hwnd);
       }
 
-      g_app.j2534Status = j2534::queryStatus();
+      g_app.j2534Status     = j2534::queryStatus();
+      g_app.dpduDraft       = j2534::loadDpduConfig();
+      g_app.fastInitEditBuf = utf8ToWide(g_app.dpduDraft.fast_init_pins.c_str());
       refreshPortsList(true);
       if (g_app.selectedPortIdx >= 0 && g_app.ports[(size_t)g_app.selectedPortIdx].is_vid_303a) {
         connectSelectedPort(false);
@@ -2106,8 +2649,54 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SIZE: {
       if (wp == SIZE_MINIMIZED && g_app.screenshotPath.empty()) {
         handleWindowUnfocusYield();
+        if (g_app.minToTray) {
+          ensureTrayIcon(hwnd, true);
+          ShowWindow(hwnd, SW_HIDE);
+        }
       } else if (wp == SIZE_RESTORED && g_app.screenshotPath.empty()) {
         handleWindowFocusResume();
+      }
+      return 0;
+    }
+
+    case WM_DEVICECHANGE: {
+      if ((wp == DBT_DEVNODES_CHANGED || wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE) &&
+          !g_app.busyWorker.load() && !g_app.flashRunning && !g_app.j2534Testing) {
+        const size_t prevCount = g_app.ports.size();
+        refreshPortsList(true);
+        if (!g_app.isConnected && g_app.ports.size() > prevCount &&
+            g_app.selectedPortIdx >= 0 && IsWindowVisible(hwnd) && !IsIconic(hwnd) &&
+            GetForegroundWindow() == hwnd) {
+          connectSelectedPort(false);
+        } else if (g_app.ports.size() != prevCount) {
+          setStatus(g_app.ports.empty()
+                        ? L"USB hotplug: No Gunk Dongle (VID_303A) COM ports attached."
+                        : (L"USB hotplug: Detected " + g_app.ports[0].port + L" (VID_303A)."),
+                    g_app.ports.empty() ? COL_AMBER : COL_TEAL);
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
+      }
+      return TRUE;
+    }
+
+    case WM_APP_TRAY_ICON: {
+      if (lp == WM_LBUTTONUP || lp == WM_LBUTTONDBLCLK) {
+        restoreStudioWindow(hwnd);
+      } else if (lp == WM_RBUTTONUP) {
+        POINT pt = {};
+        GetCursorPos(&pt);
+        HMENU hMenu = CreatePopupMenu();
+        AppendMenuW(hMenu, MF_STRING, 4001, L"Open Gunk Dongle Studio v2.1.0");
+        AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(hMenu, MF_STRING, 4002, L"Exit");
+        SetForegroundWindow(hwnd);
+        int cmd = (int)TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, nullptr);
+        DestroyMenu(hMenu);
+        if (cmd == 4001) {
+          restoreStudioWindow(hwnd);
+        } else if (cmd == 4002) {
+          DestroyWindow(hwnd);
+        }
       }
       return 0;
     }
@@ -2215,13 +2804,19 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
       }
 
-      bool hitHex = false;
+      bool hitHex      = false;
+      bool hitFastInit = false;
+      bool hitR1       = false;
+      bool hitR2       = false;
       for (auto it = g_app.hits.rbegin(); it != g_app.hits.rend(); ++it) {
         if (!it->in_header && my < g_app.headerHeightPx) continue;
         if (it->rc.Contains(mx, my)) {
           if (it->id == HIT_BRIGHT_SLIDER) {
-            g_app.hexEditing     = false;
-            g_app.draggingSlider = true;
+            g_app.hexEditing      = false;
+            g_app.fastInitEditing = false;
+            g_app.r1Editing       = false;
+            g_app.r2Editing       = false;
+            g_app.draggingSlider  = true;
             SetCapture(hwnd);
             updateBrightnessFromMouseX(mx);
             return 0;
@@ -2232,6 +2827,16 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_app.hexEditing = false;
             applyHexInputToIdleRgb(false);
           }
+          if (it->id == HIT_FASTINIT_INPUT) {
+            hitFastInit = true;
+          } else if (g_app.fastInitEditing) {
+            g_app.fastInitEditing = false;
+            commitFastInitPinsEdit(false);
+          }
+          if (it->id == HIT_CUSTOM_R1_INPUT) hitR1 = true;
+          if (it->id == HIT_CUSTOM_R2_INPUT) hitR2 = true;
+          if (!hitR1 && g_app.r1Editing) { g_app.r1Editing = false; commitCustomVbatEdit(); }
+          if (!hitR2 && g_app.r2Editing) { g_app.r2Editing = false; commitCustomVbatEdit(); }
           auto cb = it->onClick;
           if (cb) cb();
           InvalidateRect(hwnd, nullptr, FALSE);
@@ -2243,6 +2848,12 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_app.hexEditing = false;
         applyHexInputToIdleRgb(true);
       }
+      if (!hitFastInit && g_app.fastInitEditing) {
+        g_app.fastInitEditing = false;
+        commitFastInitPinsEdit(true);
+      }
+      if (!hitR1 && g_app.r1Editing) { g_app.r1Editing = false; commitCustomVbatEdit(); InvalidateRect(hwnd, nullptr, FALSE); }
+      if (!hitR2 && g_app.r2Editing) { g_app.r2Editing = false; commitCustomVbatEdit(); InvalidateRect(hwnd, nullptr, FALSE); }
       return 0;
     }
 
@@ -2264,6 +2875,65 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_KEYDOWN: {
+      if (g_app.r1Editing || g_app.r2Editing) {
+        std::wstring &buf = g_app.r1Editing ? g_app.r1EditBuf : g_app.r2EditBuf;
+        if (wp == VK_RETURN || wp == VK_ESCAPE) {
+          g_app.r1Editing = g_app.r2Editing = false;
+          commitCustomVbatEdit();
+          InvalidateRect(hwnd, nullptr, FALSE);
+          return 0;
+        }
+        if (wp == VK_BACK) {
+          if (!buf.empty()) buf.pop_back();
+          InvalidateRect(hwnd, nullptr, FALSE);
+          return 0;
+        }
+        return 0;
+      }
+
+      if (g_app.fastInitEditing) {
+        if (wp == VK_RETURN) {
+          g_app.fastInitEditing = false;
+          commitFastInitPinsEdit(true);
+          InvalidateRect(hwnd, nullptr, FALSE);
+          return 0;
+        }
+        if (wp == VK_ESCAPE) {
+          g_app.fastInitEditing = false;
+          g_app.fastInitEditBuf = utf8ToWide(g_app.dpduDraft.fast_init_pins.c_str());
+          InvalidateRect(hwnd, nullptr, FALSE);
+          return 0;
+        }
+        if (wp == VK_BACK) {
+          if (!g_app.fastInitEditBuf.empty()) g_app.fastInitEditBuf.pop_back();
+          InvalidateRect(hwnd, nullptr, FALSE);
+          return 0;
+        }
+        if (wp == 'V' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+          if (OpenClipboard(hwnd)) {
+            HANDLE hData = GetClipboardData(CF_UNICODETEXT);
+            if (hData) {
+              const wchar_t *pTxt = static_cast<const wchar_t *>(GlobalLock(hData));
+              if (pTxt) {
+                std::wstring clean;
+                for (size_t i = 0; pTxt[i] != L'\0' && clean.size() < 96U; ++i) {
+                  wchar_t c = (wchar_t)towupper(pTxt[i]);
+                  if ((c >= L'0' && c <= L'9') || (c >= L'A' && c <= L'F') || c == L':' || c == L' ' || c == L',') {
+                    clean.push_back(c);
+                  }
+                }
+                g_app.fastInitEditBuf = clean;
+                GlobalUnlock(hData);
+              }
+            }
+            CloseClipboard();
+          }
+          InvalidateRect(hwnd, nullptr, FALSE);
+          return 0;
+        }
+        return 0;
+      }
+
       if (g_app.hexEditing) {
         if (wp == VK_RETURN) {
           g_app.hexEditing = false;
@@ -2322,6 +2992,27 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_CHAR: {
+      if (g_app.r1Editing || g_app.r2Editing) {
+        std::wstring &buf = g_app.r1Editing ? g_app.r1EditBuf : g_app.r2EditBuf;
+        wchar_t c = (wchar_t)wp;
+        if ((c >= L'0' && c <= L'9') || (c == L'.' && buf.find(L'.') == std::wstring::npos)) {
+          if (buf.size() < 8U) {
+            buf.push_back(c);
+            InvalidateRect(hwnd, nullptr, FALSE);
+          }
+        }
+        return 0;
+      }
+      if (g_app.fastInitEditing) {
+        wchar_t c = (wchar_t)towupper((wint_t)wp);
+        if ((c >= L'0' && c <= L'9') || (c >= L'A' && c <= L'F') || c == L':' || c == L' ' || c == L',') {
+          if (g_app.fastInitEditBuf.size() < 96U) {
+            g_app.fastInitEditBuf.push_back(c);
+            InvalidateRect(hwnd, nullptr, FALSE);
+          }
+        }
+        return 0;
+      }
       if (g_app.hexEditing) {
         wchar_t c = (wchar_t)towupper((wint_t)wp);
         if ((c >= L'0' && c <= L'9') || (c >= L'A' && c <= L'F')) {
@@ -2444,6 +3135,7 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_DESTROY: {
       KillTimer(hwnd, TIMER_TELEM_POLL);
+      ensureTrayIcon(hwnd, false);
       stopJ2534YieldWatcher();
       g_app.session.disconnect();
       PostQuitMessage(0);
@@ -2471,17 +3163,36 @@ void enablePerMonitorDpiV2() {
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
   int argc = 0;
   LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+  bool silentSetupFlag = false;
 
   if (argv && argc >= 2) {
     for (int i = 1; i < argc; ++i) {
+      if (_wcsicmp(argv[i], L"/S") == 0 || _wcsicmp(argv[i], L"/silent") == 0 || _wcsicmp(argv[i], L"/quiet") == 0) {
+        silentSetupFlag = true;
+      }
       if (_wcsicmp(argv[i], L"--j2534-install") == 0) {
         std::wstring comArg = (i + 1 < argc) ? argv[i + 1] : L"AUTO";
         bool ok = j2534::installElevatedNow(comArg);
         LocalFree(argv);
         return ok ? 0 : 1;
       }
+      if (_wcsicmp(argv[i], L"/install") == 0 || _wcsicmp(argv[i], L"--install") == 0 ||
+          _wcsicmp(argv[i], L"/install-drivers") == 0 || _wcsicmp(argv[i], L"--install-drivers") == 0) {
+        std::wstring comArg = (i + 1 < argc && argv[i + 1][0] != L'/' && argv[i + 1][0] != L'-') ? argv[i + 1] : L"AUTO";
+        std::wstring msg;
+        bool ok = j2534::runWithUacIfNeeded(nullptr, true, comArg, msg);
+        LocalFree(argv);
+        return ok ? 0 : 1;
+      }
       if (_wcsicmp(argv[i], L"--j2534-uninstall") == 0) {
         bool ok = j2534::uninstallElevatedNow();
+        LocalFree(argv);
+        return ok ? 0 : 1;
+      }
+      if (_wcsicmp(argv[i], L"/uninstall") == 0 || _wcsicmp(argv[i], L"--uninstall") == 0 ||
+          _wcsicmp(argv[i], L"/uninstall-drivers") == 0 || _wcsicmp(argv[i], L"--uninstall-drivers") == 0) {
+        std::wstring msg;
+        bool ok = j2534::runWithUacIfNeeded(nullptr, false, L"AUTO", msg);
         LocalFree(argv);
         return ok ? 0 : 1;
       }
@@ -2532,6 +3243,56 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
   }
   if (argv) LocalFree(argv);
 
+#ifdef GUNKDONGLE_SETUP_BUILD
+  {
+    enablePerMonitorDpiV2();
+    std::wstring msg;
+    bool ok = j2534::runWithUacIfNeeded(nullptr, true, L"AUTO", msg);
+    if (!silentSetupFlag) {
+      if (ok) {
+        int ans = MessageBoxW(
+            nullptr,
+            L"Gunk Dongle Suite v2.1.0 installed successfully!\n\n"
+            L"• App: C:\\Program Files (x86)\\Sanderson Tech\\Gunk Dongle Studio\\GunkDongleStudio.exe\n"
+            L"• Drivers: C:\\ProgramData\\GunkDongle\\ (GunkDongleJ2534.dll + GunkDongleDPDU.dll)\n"
+            L"• Shortcuts: Start Menu & Desktop\n\n"
+            L"Launch Gunk Dongle Studio v2.1.0 now?",
+            L"Gunk Dongle Suite v2.1.0 Setup",
+            MB_ICONINFORMATION | MB_YESNO);
+        if (ans == IDYES) {
+          ShellExecuteW(nullptr, L"open", j2534::kAppExePathW, nullptr, j2534::kAppInstallDirW, SW_SHOWNORMAL);
+        }
+      } else {
+        MessageBoxW(nullptr, msg.c_str(), L"Gunk Dongle Suite v2.1.0 Setup", MB_ICONERROR | MB_OK);
+      }
+    }
+    return ok ? 0 : 1;
+  }
+#else
+  (void)silentSetupFlag;
+#endif
+
+  // Single-Instance Guard: wake/focus existing window (including from minimized/tray) and exit 0 without touching COM ports!
+  g_wmActivateInstance = RegisterWindowMessageW(kActivateMsgNameW);
+  HANDLE hSingleInstanceMutex = nullptr;
+  if (g_app.screenshotPath.empty()) {
+    hSingleInstanceMutex = CreateMutexW(nullptr, TRUE, kSingleInstanceMutexW);
+    if (hSingleInstanceMutex != nullptr && GetLastError() == ERROR_ALREADY_EXISTS) {
+      HWND hExisting = FindWindowW(L"GunkDongleStudioV2Wnd", nullptr);
+      if (hExisting != nullptr) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hExisting, &pid);
+        if (pid != 0) AllowSetForegroundWindow(pid);
+        DWORD_PTR res = 0;
+        SendMessageTimeoutW(hExisting, g_wmActivateInstance, 0, 0, SMTO_ABORTIFHUNG, 750, &res);
+      } else if (g_wmActivateInstance != 0) {
+        PostMessageW(HWND_BROADCAST, g_wmActivateInstance, 0, 0);
+      }
+      CloseHandle(hSingleInstanceMutex);
+      return 0;
+    }
+  }
+
   enablePerMonitorDpiV2();
 
   Gdiplus::GdiplusStartupInput gdiplusInput;
@@ -2543,13 +3304,19 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     g_app.customColors[i] = rgb24ToColorRef((i < 8) ? g_app.ledDraft.proto_rgb[i] : 0x0E7A3AUL);
   }
 
+  g_app.hAppIconBig   = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(IDI_STUDIO_ICON), IMAGE_ICON,
+                                                      GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0));
+  g_app.hAppIconSmall = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(IDI_STUDIO_ICON), IMAGE_ICON,
+                                                      GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
+
   WNDCLASSEXW wc = {};
   wc.cbSize        = sizeof(wc);
   wc.style         = CS_HREDRAW | CS_VREDRAW;
   wc.lpfnWndProc   = StudioWndProc;
   wc.hInstance     = hInst;
   wc.hCursor       = LoadCursorW(nullptr, IDC_ARROW);
-  wc.hIcon         = LoadIconW(nullptr, IDI_APPLICATION);
+  wc.hIcon         = g_app.hAppIconBig ? g_app.hAppIconBig : LoadIconW(nullptr, IDI_APPLICATION);
+  wc.hIconSm       = g_app.hAppIconSmall ? g_app.hAppIconSmall : LoadIconW(nullptr, IDI_APPLICATION);
   wc.hbrBackground = nullptr;
   wc.lpszClassName = L"GunkDongleStudioV2Wnd";
   RegisterClassExW(&wc);
@@ -2568,7 +3335,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
 
   HWND hwnd = CreateWindowExW(
       0, wc.lpszClassName,
-      L"Gunk Dongle Studio v2.0.1  —  Sanderson Tech LLC",
+      L"Gunk Dongle Studio v2.1.0  —  Sanderson Tech LLC",
       WS_OVERLAPPEDWINDOW,
       CW_USEDEFAULT, CW_USEDEFAULT, initW, initH,
       nullptr, nullptr, hInst, nullptr);
@@ -2582,7 +3349,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     DispatchMessageW(&m);
   }
 
+  if (g_app.hAppIconBig)   DestroyIcon(g_app.hAppIconBig);
+  if (g_app.hAppIconSmall) DestroyIcon(g_app.hAppIconSmall);
   g_app.fontFamily.reset();
   Gdiplus::GdiplusShutdown(gdiplusToken);
+  if (hSingleInstanceMutex) CloseHandle(hSingleInstanceMutex);
   return (int)m.wParam;
 }
