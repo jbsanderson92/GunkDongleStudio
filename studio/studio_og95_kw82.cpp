@@ -200,14 +200,14 @@ bool sweepOg95Pin7AndPin8Modules(DongleSession &session,
     uint8_t     kw82Addr;
   };
   static const Spec kSpecs[] = {
-    {"01_ECM • Trionic 7 (Pin 7)",  7U, 0x11U, 0x00U},
-    {"02_TCM • AW55-50SN (Pin 7)",  7U, 0x18U, 0x00U},
-    {"09_ABS • ESP / TCS (Pin 7)",  7U, 0x28U, 0x00U},
-    {"11_DICE • Body/Lights (Pin 8)", 8U, 0x40U, 0x28U},
-    {"12_TWICE • Immo/Alarm (Pin 8)", 8U, 0x41U, 0x29U},
-    {"16_ACC • Climate (Pin 8)",    8U, 0x98U, 0x24U},
-    {"10_SID • Info Display (Pin 8)", 8U, 0x62U, 0x70U},
-    {"08_MIU • Instrument (Pin 8)", 8U, 0x60U, 0x60U},
+    {"01_ECM \u2022 Trionic 7 (Pin 7)",  7U, 0x11U, 0x00U},
+    {"02_TCM \u2022 AW55-50SN (Pin 7)",  7U, 0x18U, 0x00U},
+    {"09_ABS \u2022 ESP / TCS (Pin 7)",  7U, 0x28U, 0x00U},
+    {"11_DICE \u2022 Body/Lights (Pin 8)", 8U, 0x40U, 0x28U},
+    {"12_TWICE \u2022 Immo/Alarm (Pin 8)", 8U, 0x41U, 0x29U},
+    {"16_ACC \u2022 Climate (Pin 8)",    8U, 0x98U, 0x24U},
+    {"10_SID \u2022 Info Display (Pin 8)", 8U, 0x62U, 0x70U},
+    {"08_MIU \u2022 Instrument (Pin 8)", 8U, 0x60U, 0x60U},
   };
 
   uint32_t onlineCnt = 0U, dtcCnt = 0U;
@@ -360,7 +360,7 @@ bool readOg95DiceTwiceCoding(DongleSession &session, Og95DiceTwiceCoding &outCod
 
   (void)session.configureKline(0U, 10400U, 5000U, true);
   if (!anyOk) {
-    outErr = L"No Pin-8 response from OG 9-5 / OG 9-3 DICE (0x40) or TWICE (0x41) — ensure ignition is ON.";
+    outErr = L"No Pin-8 response from OG 9-5 / OG 9-3 DICE (0x40) or TWICE (0x41) \u2014 ensure ignition is ON.";
     return false;
   }
   outCoding.valid = true;

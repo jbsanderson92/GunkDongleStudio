@@ -92,7 +92,7 @@ struct J2534Status {
   bool         registered         = false;
   bool         dll_exists         = false;
   std::wstring dll_path;
-  std::wstring dll_version        = L"—";
+  std::wstring dll_version        = L"\u2014";
   std::wstring com_port           = L"AUTO";
   bool         dpdu_registered    = false;
   bool         dpdu_root_exists   = false;
@@ -269,7 +269,7 @@ inline std::vector<ComPortEntry> enumerateComPorts() {
     ComPortEntry e;
     e.port        = p;
     e.is_vid_303a = true;
-    e.display     = p + L"  •  Gunk Dongle (VID_303A)";
+    e.display     = p + L"  \u2022  Gunk Dongle (VID_303A)";
     list.push_back(e);
   }
 
@@ -486,7 +486,7 @@ inline bool confirmFlashDurationAndBatteryTenderGate(
     swprintf(vbatLine, 160, L"Live OBD VBAT: Pending / USB Bench Check");
   }
 
-  std::wstring msg = L"[CAUTION] PRE-CAR VERIFICATION BUILD (v2.4.6) — LIVE IN-VEHICLE RE-TESTING STILL REQUIRED!\n"
+  std::wstring msg = L"[CAUTION] PRE-CAR VERIFICATION BUILD (v2.4.6) \u2014 LIVE IN-VEHICLE RE-TESTING STILL REQUIRED!\n"
                      L"  Offline Ghidra disassembly, hard bootloader whitelist, 3-stage CRCs & bench --selftest passed,\n"
                      L"  but live in-car re-testing is still pending before daily-driver reliance.\n\n"
                      L"OPERATION:\n  " + wizardTitle +
@@ -1218,7 +1218,7 @@ public:
     res.frames_total = 200;
 
     if (!m_connected || m_hSerial == INVALID_HANDLE_VALUE || m_ioDropped.load()) {
-      res.verdict = L"FAIL — CHARGE-ONLY CABLE, LOOSE CONNECTOR, OR CORRUPT FRAMES";
+      res.verdict = L"FAIL \u2014 CHARGE-ONLY CABLE, LOOSE CONNECTOR, OR CORRUPT FRAMES";
       res.detail  = L"No USB-C data connection detected. Connect Gunk Dongle on a data-capable USB-C cable first.";
       return res;
     }
@@ -1234,7 +1234,7 @@ public:
       if (!sendCmdWaitRspLocked(GD_CMD_CABLE_BENCH_STREAM, &rst, sizeof(rst),
                                 GD_RSP_CABLE_BENCH_STREAM, &rstRsp, sizeof(rstRsp), got, 350) ||
           got < sizeof(GdCableStreamRsp)) {
-        res.verdict = L"FAIL — CHARGE-ONLY CABLE, LOOSE CONNECTOR, OR CORRUPT FRAMES";
+        res.verdict = L"FAIL \u2014 CHARGE-ONLY CABLE, LOOSE CONNECTOR, OR CORRUPT FRAMES";
         res.detail  = L"Failed to initialize C6 USB-C cable benchmark stream.";
         return res;
       }
@@ -1356,16 +1356,16 @@ public:
     if (res.frames_passed == 200U && res.crc_errors == 0U && res.seq_drops == 0U) {
       if (res.retries == 0U && res.avg_rtt_ms <= 20.0 && res.max_rtt_ms <= 60.0) {
         res.passed  = true;
-        res.verdict = L"PASS — HIGH-INTEGRITY USB-C DATA CABLE (200/200 FRAMES, 0 CRC ERRORS)";
+        res.verdict = L"PASS \u2014 HIGH-INTEGRITY USB-C DATA CABLE (200/200 FRAMES, 0 CRC ERRORS)";
         res.detail  = L"All 200 ascending COBS frames (32 B to 1024 B) verified with 0 CRC-16/CRC-32 errors.";
       } else {
         res.warn    = true;
-        res.verdict = L"WARN — ELEVATED LATENCY / RETRIES DETECTED (CHECK USB HUB OR CABLE)";
+        res.verdict = L"WARN \u2014 ELEVATED LATENCY / RETRIES DETECTED (CHECK USB HUB OR CABLE)";
         res.detail  = L"200/200 frames completed, but USB latency or retries were elevated.";
       }
     } else {
       res.passed  = false;
-      res.verdict = L"FAIL — CHARGE-ONLY CABLE, LOOSE CONNECTOR, OR CORRUPT FRAMES";
+      res.verdict = L"FAIL \u2014 CHARGE-ONLY CABLE, LOOSE CONNECTOR, OR CORRUPT FRAMES";
       res.detail  = L"Frame loss or CRC mismatch detected during burst. Replace USB-C cable before flashing.";
     }
     return res;
@@ -2558,7 +2558,7 @@ inline J2534ProbeResult runLiveProbe32(const std::wstring &comPort, bool preferE
 
   wchar_t tmpRoot[MAX_PATH] = {};
   if (!GetTempPathW(MAX_PATH, tmpRoot)) {
-    res.verdict = L"FAIL — COULD NOT RESOLVE WINDOWS TEMP DIRECTORY";
+    res.verdict = L"FAIL \u2014 COULD NOT RESOLVE WINDOWS TEMP DIRECTORY";
     return res;
   }
   wchar_t probeDirBuf[MAX_PATH] = {};
@@ -2574,7 +2574,7 @@ inline J2534ProbeResult runLiveProbe32(const std::wstring &comPort, bool preferE
       !extractResourceToFile(IDR_J2534_DLL, fallbackDll) ||
       !extractResourceToFile(IDR_DPDU_DLL, fallbackDpdu)) {
     res.lines.push_back(L"[FAIL] Failed extracting embedded 32-bit J2534 / GunkDongleDPDU self-test binaries.");
-    res.verdict = L"FAIL — EMBEDDED 32-BIT PROBE EXTRACTION FAILED";
+    res.verdict = L"FAIL \u2014 EMBEDDED 32-BIT PROBE EXTRACTION FAILED";
     return res;
   }
 
@@ -2584,7 +2584,7 @@ inline J2534ProbeResult runLiveProbe32(const std::wstring &comPort, bool preferE
 
   HANDLE hRead = nullptr, hWrite = nullptr;
   if (!CreatePipe(&hRead, &hWrite, &sa, 0)) {
-    res.verdict = L"FAIL — PIPE CREATION ERROR";
+    res.verdict = L"FAIL \u2014 PIPE CREATION ERROR";
     return res;
   }
   SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
@@ -2653,7 +2653,7 @@ inline J2534ProbeResult runLiveProbe32(const std::wstring &comPort, bool preferE
   } else if (res.passed) {
     res.verdict = L"J2534 + NATIVE TECH2WIN D-PDU: PASS";
   } else {
-    res.verdict = L"FAIL — 32-BIT J2534 / TECH2WIN D-PDU SELF-TEST FAILED";
+    res.verdict = L"FAIL \u2014 32-BIT J2534 / TECH2WIN D-PDU SELF-TEST FAILED";
   }
   return res;
 }

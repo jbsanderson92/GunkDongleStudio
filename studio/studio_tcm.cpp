@@ -131,7 +131,7 @@ void drawStep(Gdiplus::Graphics &g, Gdiplus::Font *font, const Gdiplus::RectF &r
   Gdiplus::RectF rcM(rc.X, rc.Y, bw, rc.Height);
   Gdiplus::RectF rcV(rc.X + bw + 5.0f * scale, rc.Y, rc.Width - bw * 2.0f - 10.0f * scale, rc.Height);
   Gdiplus::RectF rcP(rc.X + rc.Width - bw, rc.Y, bw, rc.Height);
-  drawBtn(g, font, rcM, L"−", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_PRIMARY, scale, enabled, regHit, std::move(onDec));
+  drawBtn(g, font, rcM, L"\u2212", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_PRIMARY, scale, enabled, regHit, std::move(onDec));
   fillCardRect(g, rcV, 6.0f * scale, COL_BG_CTRL, COL_BORDER_SUBTLE, 1.0f * scale);
   drawTxt(g, valTxt, font, rcV, enabled ? COL_TEXT_PRIMARY : COL_TEXT_MUTED,
           Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
@@ -525,7 +525,7 @@ void TcmSuiteController::onHotplugPollTick() {
           std::lock_guard<std::mutex> slk(m_stateMtx);
           evaluateRecoveryBannerLocked();
         }
-        notifyUi(L"USB-C replugged on " + target + L" — inspected C6 Black-Box Power-Loss state & WAL.", COL_EMERALD);
+        notifyUi(L"USB-C replugged on " + target + L" \u2014 inspected C6 Black-Box Power-Loss state & WAL.", COL_EMERALD);
       }
     }
   }
@@ -635,7 +635,7 @@ void TcmSuiteController::evaluateRecoveryBannerLocked() {
     m_progressPct= (int)((dState.last_ecu_acked_offset * 100UL) / TCM_AW55_CAL_SIZE);
     m_stageTitle = L"SESSION HELD ALIVE ($3E)";
     wchar_t b1[160];
-    swprintf(b1, 160, L"DONGLE HELD TCM SESSION ALIVE ($3E ACKs: %u) — PAUSED AT OFFSET 0x%04X / BLOCK #%u",
+    swprintf(b1, 160, L"DONGLE HELD TCM SESSION ALIVE ($3E ACKs: %u) \u2014 PAUSED AT OFFSET 0x%04X / BLOCK #%u",
              (unsigned)m_recTpAcked, (unsigned)m_recAckedOffset, (unsigned)m_recAckedBlock);
     m_stageLine1 = b1;
     m_stageLine2 = L"Click [RESUME HELD FLASH] to continue $36 00 directly without re-erasing, or [SAFE ABORT ($20)].";
@@ -643,7 +643,7 @@ void TcmSuiteController::evaluateRecoveryBannerLocked() {
     // Case B: Cold ECU / 12V OBD power also lost (or Studio restarted before dongle connected)
     m_recMode    = TCM_REC_CASE_B_COLD;
     m_stageTitle = L"COLD RECOVERY NEEDED";
-    m_stageLine1 = L"Interrupted TCM flash detected (ecu_session_held_alive = 0 — 12V OBD power or S3 session reset).";
+    m_stageLine1 = L"Interrupted TCM flash detected (ecu_session_held_alive = 0 \u2014 12V OBD power or S3 session reset).";
     m_stageLine2 = L"Choose [FULL RE-FLASH TUNED CAL], [FLASH GOLDEN STOCK BACKUP], or [CLEAR RECOVERY RECORD].";
   }
   if (m_recMode != TCM_REC_NONE) {
@@ -746,8 +746,8 @@ bool TcmSuiteController::loadCalibrationFile(const std::wstring &chosen, int vie
 
     const size_t sl = chosen.find_last_of(L"\\/");
     std::wstring bn = (sl != std::wstring::npos) ? chosen.substr(sl + 1U) : chosen;
-    if (info.hadGbfHeader) m_loadedFileLabel = bn + L" (65,556 B Module-03 GBF • 0x070000)";
-    else                   m_loadedFileLabel = bn + L" (64 KB Raw CAL • 0x070000..0x07FFFF)";
+    if (info.hadGbfHeader) m_loadedFileLabel = bn + L" (65,556 B Module-03 GBF \u2022 0x070000)";
+    else                   m_loadedFileLabel = bn + L" (64 KB Raw CAL \u2022 0x070000..0x07FFFF)";
 
     tcmInitStockParams(m_params, m_baseCal.data());
     memset(&m_overrides, 0, sizeof(m_overrides));
@@ -859,7 +859,7 @@ void TcmSuiteController::actionLoadAutoFoundStockB207r() {
   std::wstring found = discoverAutoStockB207rPath();
   m_autoStockB207rPath = found;
   if (found.empty()) {
-    notifyUi(L"No local 55560820AA_stock.bin or 03_MOD2866_55560820AA.gbf found on Desktop/Downloads/Backups — drop one onto Studio or click [OPEN 64 KB CAL...].", COL_AMBER);
+    notifyUi(L"No local 55560820AA_stock.bin or 03_MOD2866_55560820AA.gbf found on Desktop/Downloads/Backups \u2014 drop one onto Studio or click [OPEN 64 KB CAL...].", COL_AMBER);
     return;
   }
 
@@ -869,7 +869,7 @@ void TcmSuiteController::actionLoadAutoFoundStockB207r() {
     (void)ensureGoldenStockSavedLocked(m_baseCal.data(), m_calInfo.calPn, gPath, gErr);
     m_loadedFileLabel = L"Working Copy of Auto-Found B207R Stock (" +
                         utf8ToWide(m_calInfo.calPn) + utf8ToWide(m_calInfo.alpha) + L")";
-    notifyUi(L"Loaded working copy of auto-found stock B207R 64 KB CAL (" + found + L") — original stock file remains untouched!", COL_EMERALD);
+    notifyUi(L"Loaded working copy of auto-found stock B207R 64 KB CAL (" + found + L") \u2014 original stock file remains untouched!", COL_EMERALD);
   }
 }
 
@@ -930,13 +930,13 @@ void TcmSuiteController::actionSaveTuned64kCal() {
   ofn.lStructSize  = sizeof(ofn);
   ofn.hwndOwner    = m_hwnd;
   ofn.lpstrFilter  =
-      L"64 KB AW55-50SN Calibration Binary (*.bin — 65,536 B)\0*.bin\0"
-      L"GM Module-03 GBF Calibration (*.gbf — 65,556 B)\0*.gbf\0";
+      L"64 KB AW55-50SN Calibration Binary (*.bin \u2014 65,536 B)\0*.bin\0"
+      L"GM Module-03 GBF Calibration (*.gbf \u2014 65,556 B)\0*.gbf\0";
   ofn.nFilterIndex = 1;
   ofn.lpstrFile    = fileBuf;
   ofn.nMaxFile     = MAX_PATH;
   ofn.lpstrDefExt  = L"bin";
-  ofn.lpstrTitle   = L"Save Tuned 64 KB AW55-50SN Calibration (0x070000..0x07FFFF — Never Overwrites *_STOCK)";
+  ofn.lpstrTitle   = L"Save Tuned 64 KB AW55-50SN Calibration (0x070000..0x07FFFF \u2014 Never Overwrites *_STOCK)";
   ofn.Flags        = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
   BOOL okPick      = GetSaveFileNameW(&ofn);
   if (m_modalGuard) m_modalGuard(false);
@@ -1034,8 +1034,8 @@ int TcmSuiteController::activeFamilyCurveCount() const {
 
 std::wstring TcmSuiteController::curveLabelForFamily(int curveIdx, uint8_t *outGear1To5, bool *outIsDownOrUnlock) const {
   static const wchar_t *kShiftNames[8] = {
-    L"1→2 UP", L"2→3 UP", L"3→4 UP", L"4→5 UP",
-    L"5→4 DN", L"4→3 DN", L"3→2 DN", L"2→1 DN"
+    L"1\u21922 UP", L"2\u21923 UP", L"3\u21924 UP", L"4\u21925 UP",
+    L"5\u21924 DN", L"4\u21923 DN", L"3\u21922 DN", L"2\u21921 DN"
   };
   static const uint8_t kShiftSrcGears[8] = {1, 2, 3, 4, 5, 4, 3, 2};
 
@@ -1599,7 +1599,7 @@ bool TcmSuiteController::queryTcmIdentOnChannel(uint16_t txId, uint16_t rxId,
   std::wstring hwC1, hwCB;
   queryDid(0xC1U, hwC1);
   queryDid(0xCBU, hwCB);
-  outId.hw_pn = !hwC1.empty() ? hwC1 : (!hwCB.empty() ? hwCB : L"—");
+  outId.hw_pn = !hwC1.empty() ? hwC1 : (!hwCB.empty() ? hwCB : L"\u2014");
 
   queryDid(0xC2U, outId.os_pn);
   queryDid(0xC3U, outId.cal_pn);
@@ -1641,7 +1641,7 @@ bool TcmSuiteController::queryTcmIdentOnChannel(uint16_t txId, uint16_t rxId,
       }
     }
   }
-  if (outId.vin.empty() || outId.vin == L"—") {
+  if (outId.vin.empty() || outId.vin == L"\u2014") {
     outId.vin = L"BENCH_TCM";
   }
 
@@ -1668,7 +1668,7 @@ bool TcmSuiteController::queryTcmIdentOnChannel(uint16_t txId, uint16_t rxId,
     }
   }
 
-  outId.valid = (outId.os_pn != L"—") || (outId.cal_pn != L"—") || (outId.hw_pn != L"—");
+  outId.valid = (outId.os_pn != L"\u2014") || (outId.cal_pn != L"\u2014") || (outId.hw_pn != L"\u2014");
   if (!outId.valid) {
     outErr = L"TCM responded on CAN, but $1A identification DIDs returned empty data.";
     return false;
@@ -1715,7 +1715,7 @@ void TcmSuiteController::startIdentifyJob() {
           return;
         }
         wchar_t summary[220];
-        swprintf(summary, 220, L"TCM @ 0x%03X/0x%03X • VIN: %ls • HW: %ls • OS: %ls • CAL: %ls%ls",
+        swprintf(summary, 220, L"TCM @ 0x%03X/0x%03X \u2022 VIN: %ls \u2022 HW: %ls \u2022 OS: %ls \u2022 CAL: %ls%ls",
                  (unsigned)txId, (unsigned)rxId, id.vin.c_str(),
                  id.hw_pn.c_str(), id.os_pn.c_str(), id.cal_pn.c_str(), id.alpha.c_str());
         setProgressStatus(100, L"TCM IDENTIFIED", summary, L"Ready for $23 64 KB Read, DTC Scan, or Calibration Flash.");
@@ -1762,7 +1762,7 @@ void TcmSuiteController::startRead64kJob() {
         const uint8_t probeReq[6] = {0x23U, 0x07U, 0x00U, 0x00U, 0x00U, 0x40U};
         bool probeOk = m_session->transceiveHwIsotp(0U, txId, rxId, probeReq, 6U, rx, 1000U, true, &lastNrc);
         if (probeOk && rx.size() >= 3U && rx[0] == 0x7FU && rx[2] == 0x33U) {
-          setProgressStatus(6, L"UNLOCKING $27", L"TCM gated $23 behind SecurityAccess — unlocking 0x032F...");
+          setProgressStatus(6, L"UNLOCKING $27", L"TCM gated $23 behind SecurityAccess \u2014 unlocking 0x032F...");
           std::wstring secErr;
           if (!sec_local::unlockModule27(*m_session, 0U, txId, rxId, sec_local::kAlgoAw55Tcm, 0x01U, 2U,
                                          &m_abortReq, nullptr, secErr)) {
@@ -1821,9 +1821,9 @@ void TcmSuiteController::startRead64kJob() {
           if (((off / 64UL) % 16UL) == 0UL || (off + 64UL) >= TCM_AW55_CAL_SIZE) {
             const int pct = 8 + (int)(((off + 64UL) * 84UL) / TCM_AW55_CAL_SIZE);
             wchar_t ptxt[140];
-            swprintf(ptxt, 140, L"Reading 0x%06X  •  %.1f / 64.0 KB  (Chunk %u / 1024)",
+            swprintf(ptxt, 140, L"Reading 0x%06X  \u2022  %.1f / 64.0 KB  (Chunk %u / 1024)",
                      (unsigned)addr, (double)(off + 64UL) / 1024.0, (unsigned)(off / 64UL + 1UL));
-            setProgressStatus(pct, L"READING LIVE 64KB ($23)", ptxt, L"64-byte chunks • 10 ms P3 gap");
+            setProgressStatus(pct, L"READING LIVE 64KB ($23)", ptxt, L"64-byte chunks \u2022 10 ms P3 gap");
           }
           Sleep(10); // Mandatory 10 ms P3 gap
         }
@@ -1857,7 +1857,7 @@ void TcmSuiteController::startRead64kJob() {
           m_calInfo         = info;
           m_calLoaded       = true;
           m_loadedFilePath  = goldenPath;
-          m_loadedFileLabel = L"LIVE 64 KB TCM READ (" + utf8ToWide(info.calPn) + utf8ToWide(info.alpha) + L" • 0x070000)";
+          m_loadedFileLabel = L"LIVE 64 KB TCM READ (" + utf8ToWide(info.calPn) + utf8ToWide(info.alpha) + L" \u2022 0x070000)";
           tcmInitStockParams(m_params, m_baseCal.data());
           memset(&m_overrides, 0, sizeof(m_overrides));
           rebuildWorkingCalLocked();
@@ -1951,7 +1951,7 @@ void TcmSuiteController::startReadDtcsJob() {
         }
 
         std::wstring msg = parsed.empty()
-                               ? L"0 TCM DTCs — AW55-50SN fault memory is clean."
+                               ? L"0 TCM DTCs \u2014 AW55-50SN fault memory is clean."
                                : (std::to_wstring(parsed.size()) + L" TCM DTC(s) found: " +
                                   parsed[0].code + L" (" + parsed[0].desc + L")");
         setProgressStatus(100, parsed.empty() ? L"0 TCM DTCs" : L"DTC SCAN COMPLETE", msg);
@@ -2130,7 +2130,7 @@ void TcmSuiteController::startTestClusterSportLightJob() {
         setProgressStatus(100, L"SPORT LIGHT TEST COMPLETE",
                           L"Pulsed MIU Cluster SPORT indicator (0x388 byte 3 bit 7 = 0x80) cleanly for 1.8 s with zero 0x2F0 interference.");
         m_workerState.store(TCM_WK_IDLE);
-        notifyUi(L"Cluster SPORT indicator test complete (0x388 bit 7 / 0x380 bit 2 — zero DTCs)!", COL_EMERALD);
+        notifyUi(L"Cluster SPORT indicator test complete (0x388 bit 7 / 0x380 bit 2 \u2014 zero DTCs)!", COL_EMERALD);
       })) {
     notifyUi(L"Another TCM operation is currently active.", COL_AMBER);
   }
@@ -2172,7 +2172,7 @@ void TcmSuiteController::startDryRunJob() {
         }
         if (!goldenOk) {
           setProgressStatus(0, L"GOLDEN BACKUP MISSING",
-                            L"Golden Stock backup not found on disk — click [READ LIVE 64KB ($23)] or [SEED GOLDEN BACKUP].");
+                            L"Golden Stock backup not found on disk \u2014 click [READ LIVE 64KB ($23)] or [SEED GOLDEN BACKUP].");
           m_workerState.store(TCM_WK_IDLE);
           notifyUi(L"Pre-flight blocked: Golden Stock backup required on disk.", COL_AMBER);
           return;
@@ -2252,7 +2252,7 @@ void TcmSuiteController::startDryRunJob() {
           m_dryRunPassed = true;
         }
         wchar_t okLine[200];
-        swprintf(okLine, 200, L"ALL PRE-FLIGHT GATES PASSED • OS %ls • Csum 0x%08X • %u B Modified",
+        swprintf(okLine, 200, L"ALL PRE-FLIGHT GATES PASSED \u2022 OS %ls \u2022 Csum 0x%08X \u2022 %u B Modified",
                  calOsW.c_str(), (unsigned)csum0, (unsigned)modB);
         setProgressStatus(100, L"PRE-FLIGHT PASSED", okLine, L"Ready to flash 64 KB Module 03 (0x070000..0x07FFFF).");
         m_workerState.store(TCM_WK_IDLE);
@@ -2270,7 +2270,7 @@ void TcmSuiteController::startFlashCalJob(bool fromWalRecovery, bool flashGolden
       globaltis_import::SpsHwSupersessionEntry latestEnt{};
       std::wstring latestZip;
       const auto dec = globaltis_import::evaluateLatestOemSpsGate(
-          m_hwnd, L"02_TCM — AW55-50SN Transmission Control Module", liveHw, liveSw,
+          m_hwnd, L"02_TCM \u2014 AW55-50SN Transmission Control Module", liveHw, liveSw,
           false, m_modalGuard, latestEnt, latestZip);
       if (dec == globaltis_import::SpsGateDecision::CANCELLED) {
         notifyUi(L"TCM flash cancelled at Latest OEM SPS Firmware Gate.", COL_AMBER);
@@ -2293,14 +2293,14 @@ void TcmSuiteController::startFlashCalJob(bool fromWalRecovery, bool flashGolden
     liveMv = t.vbat_mv;
   }
   const std::wstring opName = flashGoldenBackup
-                                  ? L"AW55-50SN TCM — Restore 64 KB Golden Stock Calibration"
+                                  ? L"AW55-50SN TCM \u2014 Restore 64 KB Golden Stock Calibration"
                                   : (fromWalRecovery
-                                         ? L"AW55-50SN TCM — Full Re-Flash 64 KB Tuned Calibration"
-                                         : L"AW55-50SN TCM — Flash 64 KB Calibration (0x070000..0x07FFFF)");
+                                         ? L"AW55-50SN TCM \u2014 Full Re-Flash 64 KB Tuned Calibration"
+                                         : L"AW55-50SN TCM \u2014 Flash 64 KB Calibration (0x070000..0x07FFFF)");
   if (!confirmFlashDurationAndBatteryTenderGate(
           m_hwnd,
           opName,
-          L"~45–65 seconds (SH7055 Sector Erase + 256 × 256 B P-Bus $36 Blocks + Reset)",
+          L"~45\u201365 seconds (SH7055 Sector Erase + 256 \u00D7 256 B P-Bus $36 Blocks + Reset)",
           liveMv,
           m_modalGuard)) {
     notifyUi(L"TCM calibration flash cancelled at 12V Battery Tender gate.", COL_AMBER);
@@ -2430,8 +2430,8 @@ void TcmSuiteController::startFlashCalJob(bool fromWalRecovery, bool flashGolden
           wchar_t vmsg[180];
           swprintf(vmsg, 180, L"LOW VBAT %.2f V (need >= 11.80 V)%ls.",
                    (double)t.vbat_mv / 1000.0,
-                   ecmPresent ? L" — Bench Override HARD-BLOCKED by live 0x110/0x7E8 ECM!"
-                              : L" — enable Bench Harness Override ONLY on isolated bench.");
+                   ecmPresent ? L" \u2014 Bench Override HARD-BLOCKED by live 0x110/0x7E8 ECM!"
+                              : L" \u2014 enable Bench Harness Override ONLY on isolated bench.");
           setProgressStatus(0, L"VBAT INTERLOCK", vmsg);
           m_workerState.store(TCM_WK_IDLE);
           notifyUi(vmsg, COL_DANGER);
@@ -2442,7 +2442,7 @@ void TcmSuiteController::startFlashCalJob(bool fromWalRecovery, bool flashGolden
         TcmLiveIdent liveId;
         if (queryTcmIdentOnChannel(txId, rxId, liveId, err)) {
           const std::wstring calOsW = utf8ToWide(infoSnap.osPn);
-          if (!liveId.os_pn.empty() && liveId.os_pn != L"—" && liveId.os_pn != calOsW) {
+          if (!liveId.os_pn.empty() && liveId.os_pn != L"\u2014" && liveId.os_pn != calOsW) {
             std::wstring m = L"OS PN MISMATCH: Live TCM OS " + liveId.os_pn + L" != Cal OS " + calOsW + L"!";
             setProgressStatus(0, L"OS PN MISMATCH", m);
             m_workerState.store(TCM_WK_IDLE);
@@ -2489,10 +2489,10 @@ void TcmSuiteController::startFlashCalJob(bool fromWalRecovery, bool flashGolden
           m_workerState.store(TCM_WK_PAUSED_UNPLUGGED);
           setProgressStatus(
               m_progressPct,
-              L"PAUSED — USB-C UNPLUGGED",
-              L"PAUSED — USB-C UNPLUGGED (DONGLE HOLDING TCM SESSION ALIVE WITH $3E)",
-              L"Plug USB-C back in anytime — Studio is watching WM_DEVICECHANGE & VID_303A to auto-reconnect & resume!");
-          notifyUi(L"PAUSED — USB-C UNPLUGGED (DONGLE HOLDING TCM SESSION ALIVE WITH $3E). Replug USB-C to resume!", COL_AMBER);
+              L"PAUSED \u2014 USB-C UNPLUGGED",
+              L"PAUSED \u2014 USB-C UNPLUGGED (DONGLE HOLDING TCM SESSION ALIVE WITH $3E)",
+              L"Plug USB-C back in anytime \u2014 Studio is watching WM_DEVICECHANGE & VID_303A to auto-reconnect & resume!");
+          notifyUi(L"PAUSED \u2014 USB-C UNPLUGGED (DONGLE HOLDING TCM SESSION ALIVE WITH $3E). Replug USB-C to resume!", COL_AMBER);
         };
 
         bool enteredBusMute = false;
@@ -2634,7 +2634,7 @@ void TcmSuiteController::startFlashCalJob(bool fromWalRecovery, bool flashGolden
         uint8_t req36[5U + 256U];
         for (uint32_t blk = 0U; blk < 256U; ++blk) {
           if (m_abortReq.load()) {
-            failCleanly(L"FLASH ABORTED", L"User requested safe abort — note: re-flash before driving if sector was partially written.");
+            failCleanly(L"FLASH ABORTED", L"User requested safe abort \u2014 note: re-flash before driving if sector was partially written.");
             return;
           }
 
@@ -2703,7 +2703,7 @@ void TcmSuiteController::startFlashCalJob(bool fromWalRecovery, bool flashGolden
           if ((seq16 % 4U) == 0U || seq16 == 256U) {
             const int pct = 24 + (int)((nextOff * 68UL) / TCM_AW55_CAL_SIZE);
             wchar_t pl1[160];
-            swprintf(pl1, 160, L"Flashing 0x%06X  •  Block %u / 256  (%.1f / 64.0 KB)",
+            swprintf(pl1, 160, L"Flashing 0x%06X  \u2022  Block %u / 256  (%.1f / 64.0 KB)",
                      (unsigned)wireAddr, (unsigned)seq16, (double)nextOff / 1024.0);
             setProgressStatus(pct, L"FLASHING SH7055 ($36)", pl1,
                               L"Unplug-Safe Guardian ARMED (C6 holds $3E session if USB-C drops)");
@@ -2782,7 +2782,7 @@ void TcmSuiteController::startResumeCaseAJob() {
 
         TcmFlashWalBlob wal = {};
         if (!loadFlashWalFile(getWalFilePath(false), wal)) {
-          setProgressStatus(0, L"WAL MISSING", L"tcm_flash.wal missing or CRC mismatch — cannot hot-resume.");
+          setProgressStatus(0, L"WAL MISSING", L"tcm_flash.wal missing or CRC mismatch \u2014 cannot hot-resume.");
           m_workerState.store(TCM_WK_IDLE);
           return;
         }
@@ -2797,9 +2797,9 @@ void TcmSuiteController::startResumeCaseAJob() {
             std::lock_guard<std::mutex> slk(m_stateMtx);
             evaluateRecoveryBannerLocked();
           }
-          setProgressStatus(0, L"SESSION EXPIRED", L"TCM S3 session is no longer held alive — use Case B Full Re-Flash.");
+          setProgressStatus(0, L"SESSION EXPIRED", L"TCM S3 session is no longer held alive \u2014 use Case B Full Re-Flash.");
           m_workerState.store(TCM_WK_IDLE);
-          notifyUi(L"ECU S3 session reset — switched to Case B Full Re-Flash.", COL_AMBER);
+          notifyUi(L"ECU S3 session reset \u2014 switched to Case B Full Re-Flash.", COL_AMBER);
           return;
         }
 
@@ -2874,8 +2874,8 @@ void TcmSuiteController::startResumeCaseAJob() {
               m_workerState.store(TCM_WK_PAUSED_UNPLUGGED);
               setProgressStatus(
                   m_progressPct,
-                  L"PAUSED — USB-C UNPLUGGED",
-                  L"PAUSED — USB-C UNPLUGGED (DONGLE HOLDING TCM SESSION ALIVE WITH $3E)",
+                  L"PAUSED \u2014 USB-C UNPLUGGED",
+                  L"PAUSED \u2014 USB-C UNPLUGGED (DONGLE HOLDING TCM SESSION ALIVE WITH $3E)",
                   L"Replug USB-C to auto-reconnect and continue from last ACKed block!");
               return;
             }
@@ -2896,10 +2896,10 @@ void TcmSuiteController::startResumeCaseAJob() {
 
           const int pct = 24 + (int)((nextOff * 68UL) / TCM_AW55_CAL_SIZE);
           wchar_t pl1[160];
-          swprintf(pl1, 160, L"Resumed @ 0x%06X  •  Block %u / 256  (%.1f / 64.0 KB)",
+          swprintf(pl1, 160, L"Resumed @ 0x%06X  \u2022  Block %u / 256  (%.1f / 64.0 KB)",
                    (unsigned)wireAddr, (unsigned)seq16, (double)nextOff / 1024.0);
           setProgressStatus(pct, L"RESUMING HELD FLASH ($36)", pl1,
-                            L"Zero re-erase • Continuing directly from C6 held $3E checkpoint!");
+                            L"Zero re-erase \u2022 Continuing directly from C6 held $3E checkpoint!");
         }
 
         // Audit DIDs + $20 + Disarm + Delete WAL
@@ -3040,7 +3040,7 @@ void TcmSuiteController::startDeskUnplugDrillJob() {
             wchar_t pmsg[160];
             swprintf(pmsg, 160, L"Advancing C6 checkpoint: Block %u / 256 (Offset 0x%04X)...",
                      (unsigned)blk, (unsigned)(blk * 256U));
-            setProgressStatus(pct, L"DESK DRILL: BLOCK 1..42", pmsg, L"Zero CAN frames transmitted • Committing 0x2A00 to C6");
+            setProgressStatus(pct, L"DESK DRILL: BLOCK 1..42", pmsg, L"Zero CAN frames transmitted \u2022 Committing 0x2A00 to C6");
             Sleep(18);
           }
         }
@@ -3050,7 +3050,7 @@ void TcmSuiteController::startDeskUnplugDrillJob() {
         setProgressStatus(
             16,
             L"UNPLUG USB-C NOW (0x2A00)",
-            L"CHECKPOINT ARMED AT BLOCK 42 / 256 (0x2A00) — PHYSICALLY UNPLUG & REPLUG USB-C NOW!",
+            L"CHECKPOINT ARMED AT BLOCK 42 / 256 (0x2A00) \u2014 PHYSICALLY UNPLUG & REPLUG USB-C NOW!",
             L"Or click [SIMULATE COM DROP (1.5s)] if bench-powered from PC USB only (both physical & simulated drops work!).");
         notifyUi(L"Desk Drill @ Block 42/256 (0x2A00): Unplug & replug USB-C now (or click SIMULATE COM DROP)!", COL_AMBER);
 
@@ -3061,7 +3061,7 @@ void TcmSuiteController::startDeskUnplugDrillJob() {
             setProgressStatus(
                 16,
                 L"SIMULATING 1.5S USB DROP",
-                L"COM handle closed without 0x00x8 — waiting 1,500 ms so C6 enters SESSION HELD beacon mode...",
+                L"COM handle closed without 0x00x8 \u2014 waiting 1,500 ms so C6 enters SESSION HELD beacon mode...",
                 L"Watch your Gunk Dongle RGB LED pulse Cobalt/Amber SESSION HELD!");
             Sleep(1550); // >= 1,200 ms HOST_SILENCE_HOLD_MS on C6!
             unplugged = true;
@@ -3071,7 +3071,7 @@ void TcmSuiteController::startDeskUnplugDrillJob() {
             m_session->closeStaleOnUnplug();
             setProgressStatus(
                 16,
-                L"PAUSED — USB-C UNPLUGGED",
+                L"PAUSED \u2014 USB-C UNPLUGGED",
                 L"PHYSICAL USB-C UNPLUG DETECTED! Plug Gunk Dongle back into USB-C now...",
                 L"Waiting for VID_303A USB re-enumeration...");
             unplugged = true;
@@ -3178,7 +3178,7 @@ void TcmSuiteController::startDeskUnplugDrillJob() {
             swprintf(rmsg, 160, L"Verified 0x2A00 & recovery_pending=1 -> Resuming Block %u / 256 (0x%05X)...",
                      (unsigned)blk, (unsigned)(blk * 256UL));
             setProgressStatus(pct, L"DESK DRILL: RESUMING 43..256", rmsg,
-                              L"GD_CMD_JOB_RESUME active • Zero CAN traffic");
+                              L"GD_CMD_JOB_RESUME active \u2022 Zero CAN traffic");
             Sleep(12);
           }
         }
@@ -3193,10 +3193,10 @@ void TcmSuiteController::startDeskUnplugDrillJob() {
 
         wchar_t passMsg[220];
         swprintf(passMsg, 220,
-                 L"DESK DRILL PASS on %ls — C6 preserved exact Block 42/256 (0x2A00, rec_pending=1), resumed 43..256 (0x%05X), and disarmed!",
+                 L"DESK DRILL PASS on %ls \u2014 C6 preserved exact Block 42/256 (0x2A00, rec_pending=1), resumed 43..256 (0x%05X), and disarmed!",
                  reconnPort.c_str(), (unsigned)finSt.last_ecu_acked_offset);
         setProgressStatus(100, L"DESK DRILL PASSED", passMsg,
-                          L"Zero CAN frames sent • Hardware C6 Black-Box Unplug & Resume verified 100%.");
+                          L"Zero CAN frames sent \u2022 Hardware C6 Black-Box Unplug & Resume verified 100%.");
         m_workerState.store(TCM_WK_IDLE);
         notifyUi(passMsg, COL_EMERALD);
       })) {
@@ -3776,8 +3776,8 @@ void TcmSuiteController::render3dSurfaceViewport(Gdiplus::Graphics &g, const Gdi
 
   // 6. Top-Left Legend & Active Vertex Readout Pill
   std::wstring camTag = m_lockViewStatic
-                            ? L"T8SUITE STATIC ISOMETRIC (LOCKED • YAW -38° / PITCH +26°)  •  Left-Drag Node: Vertical Edit"
-                            : L"CAMERA UNLOCKED  •  Right-Drag / Empty-Drag: Orbit  •  Wheel: Zoom  •  Left-Drag Node: Edit";
+                            ? L"T8SUITE STATIC ISOMETRIC (LOCKED \u2022 YAW -38\u00B0 / PITCH +26\u00B0)  \u2022  Left-Drag Node: Vertical Edit"
+                            : L"CAMERA UNLOCKED  \u2022  Left-Drag Empty / Right-Drag: 360\u00B0 Orbit  \u2022  Wheel: Zoom  \u2022  Left-Drag Node: Edit";
   drawTxt(g, camTag, fonts.fSub,
           Gdiplus::RectF(rc.X + S(12), rc.Y + S(7), rc.Width - S(24), S(18)), 0xFFB0BCC6);
 
@@ -3797,10 +3797,10 @@ void TcmSuiteController::render3dSurfaceViewport(Gdiplus::Graphics &g, const Gdi
     std::wstring wrkS = formatPhysicalValue(nd.workNout, nd.gear1To5);
     wchar_t hud[192];
     if (nd.isSentinel) {
-      swprintf(hud, 192, L"%ls  •  Pedal %u%%  •  Raw %u >= 5200  [LOCKED SENTINEL]",
+      swprintf(hud, 192, L"%ls  \u2022  Pedal %u%%  \u2022  Raw %u >= 5200  [LOCKED SENTINEL]",
                cLbl.c_str(), (unsigned)nd.pedalPct, (unsigned)nd.stockNout);
     } else {
-      swprintf(hud, 192, L"%ls  •  Pedal %u%%  •  Stock: %ls  →  Tuned: %ls  (ΔN_out %+d)",
+      swprintf(hud, 192, L"%ls  \u2022  Pedal %u%%  \u2022  Stock: %ls  \u2192  Tuned: %ls  (\u0394N_out %+d)",
                cLbl.c_str(), (unsigned)nd.pedalPct, stkS.c_str(), wrkS.c_str(),
                (int)nd.workNout - (int)nd.stockNout);
     }
@@ -3843,10 +3843,10 @@ void TcmSuiteController::renderHeatmapViewport(Gdiplus::Graphics &g, const Gdipl
     wchar_t selInfo[180];
     if (m_selCellPt < (int)selWc.count) {
       if (isSent) {
-        swprintf(selInfo, 180, L"CELL [%ls, %u%%]  •  LOCKED SENTINEL (Raw %u >= 5200 — Protected)",
+        swprintf(selInfo, 180, L"CELL [%ls, %u%%]  \u2022  LOCKED SENTINEL (Raw %u >= 5200 \u2014 Protected)",
                  cName.c_str(), (unsigned)selWc.pedalPct[m_selCellPt], (unsigned)selBc.yNout[m_selCellPt]);
       } else {
-        swprintf(selInfo, 180, L"CELL [%ls, %u%%]  •  Stock: %ls  →  Active: %ls%ls",
+        swprintf(selInfo, 180, L"CELL [%ls, %u%%]  \u2022  Stock: %ls  \u2192  Active: %ls%ls",
                  cName.c_str(), (unsigned)selWc.pedalPct[m_selCellPt],
                  formatPhysicalValue(selBc.yNout[m_selCellPt], selGear).c_str(),
                  m_cellEditing ? (m_cellEditBuf + L"|").c_str()
@@ -3863,13 +3863,13 @@ void TcmSuiteController::renderHeatmapViewport(Gdiplus::Graphics &g, const Gdipl
 
     const float bx = rc.X + rc.Width - S(386);
     drawBtn(g, fonts.fSubBold, Gdiplus::RectF(bx, rc.Y + S(6), S(78), S(32)),
-            L"− STEP", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_PRIMARY, scale, editable, regHit,
+            L"\u2212 STEP", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_PRIMARY, scale, editable, regHit,
             [this]() { cancelInlineEdits(); nudgeSelectedCell(-1); });
     drawBtn(g, fonts.fSubBold, Gdiplus::RectF(bx + S(84), rc.Y + S(6), S(78), S(32)),
             L"+ STEP", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_PRIMARY, scale, editable, regHit,
             [this]() { cancelInlineEdits(); nudgeSelectedCell(+1); });
     drawBtn(g, fonts.fSubBold, Gdiplus::RectF(bx + S(168), rc.Y + S(6), S(90), S(32)),
-            m_cellEditing ? L"APPLY ↵" : L"TYPE VAL", COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY, scale, editable, regHit,
+            m_cellEditing ? L"APPLY \u21B5" : L"TYPE VAL", COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY, scale, editable, regHit,
             [this]() {
               if (m_cellEditing) {
                 commitCellEdit();
@@ -3899,10 +3899,10 @@ void TcmSuiteController::renderHeatmapViewport(Gdiplus::Graphics &g, const Gdipl
     wchar_t clbl[24];
     if (m_family == TCM_FAM_TORQUE) {
       static const wchar_t *kTqSlots[8] = {L"R/Init", L"1st", L"2nd", L"2ndB", L"3rd", L"4th", L"5th", L"Ceil"};
-      wcsncpy_s(clbl, (col < 8) ? kTqSlots[col] : L"—", _TRUNCATE);
+      wcsncpy_s(clbl, (col < 8) ? kTqSlots[col] : L"\u2014", _TRUNCATE);
     } else if (m_family == TCM_FAM_SENTRONIC) {
-      static const wchar_t *kSenSlots[4] = {L"1→2", L"2→3", L"3→4", L"4→5"};
-      wcsncpy_s(clbl, (col < 4) ? kSenSlots[col] : L"—", _TRUNCATE);
+      static const wchar_t *kSenSlots[4] = {L"1\u21922", L"2\u21923", L"3\u21924", L"4\u21925"};
+      wcsncpy_s(clbl, (col < 4) ? kSenSlots[col] : L"\u2014", _TRUNCATE);
     } else {
       const uint8_t pct = (col < wCurves[0].count) ? wCurves[0].pedalPct[col] : (uint8_t)((col * 100) / std::max(1, maxCols - 1));
       swprintf(clbl, 24, L"%u%%", (unsigned)pct);
@@ -4031,7 +4031,7 @@ void TcmSuiteController::render2dGraphViewport(Gdiplus::Graphics &g, const Gdipl
     0xFFEC4899, // G4/5 Magenta
   };
 
-  drawTxt(g, L"2D SHIFT SCHEDULE  •  Solid = Upshift / Lock  •  Dashed = Downshift / Unlock  •  Faint = Stock Baseline  •  Drag Active Nodes",
+  drawTxt(g, L"2D SHIFT SCHEDULE  \u2022  Solid = Upshift / Lock  \u2022  Dashed = Downshift / Unlock  \u2022  Faint = Stock Baseline  \u2022  Drag Active Nodes",
           fonts.fSub, Gdiplus::RectF(plotX, rc.Y + S(8), plotW, S(20)), COL_TEXT_SECONDARY);
 
   for (int c = 0; c < nCurves; ++c) {
@@ -4190,7 +4190,7 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
       fillCardRect(g, Gdiplus::RectF(cx, cardY + S(12), S(4.5f), S(24.0f)), S(2), accent);
       Gdiplus::RectF rcGlyph(cx + S(13), cardY + S(11), S(26), S(26));
       fillCardRect(g, rcGlyph, S(5), COL_BG_CTRL, COL_BORDER_CARD, S(1.0f));
-      drawTxt(g, collapsedFlag ? L"+" : L"−", fonts.fBodyBold, rcGlyph, accent, Gdiplus::StringAlignmentCenter);
+      drawTxt(g, collapsedFlag ? L"+" : L"\u2212", fonts.fBodyBold, rcGlyph, accent, Gdiplus::StringAlignmentCenter);
 
       const float pillW = std::min(S(320.0f), std::max(S(165.0f), (float)pillTxt.size() * S(7.6f) + S(26.0f)));
       drawTxt(g, title, fonts.fHdr,
@@ -4215,12 +4215,12 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
     const float gap   = S(8.0f);
     const float rightTotal = vltW + expW + colW + helpW + gap * 3.0f;
 
-    drawTxt(g, L"Safe 64 KB Calibration-Only Mode — OS (0x010000) & Bootloader (0x000000) remain untouched.",
+    drawTxt(g, L"Safe 64 KB Calibration-Only Mode \u2014 OS (0x010000) & Bootloader (0x000000) remain untouched.",
             fonts.fSubBold, Gdiplus::RectF(contentX + S(4), y, contentW - rightTotal - S(12), barH), COL_EMERALD);
 
     float rx = contentX + contentW - rightTotal;
     drawBtn(g, fonts.fSubBold, Gdiplus::RectF(rx, y + S(2), vltW, S(32)),
-            vaultSum.ready ? L"OFFLINE VAULT: READY" : L"SETUP VAULT →",
+            vaultSum.ready ? L"OFFLINE VAULT: READY" : L"SETUP VAULT \u2192",
             vaultSum.ready ? COL_EMERALD_BG : COL_AMBER_BG,
             vaultSum.ready ? COL_EMERALD    : COL_AMBER,
             COL_TEXT_PRIMARY, scale, true, regHit, [this]() {
@@ -4262,7 +4262,7 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
     float by = y + S(14.0f);
 
     if (isUnplugged) {
-      drawTxt(g, L"PAUSED — USB-C UNPLUGGED (DONGLE HOLDING TCM SESSION ALIVE WITH $3E)",
+      drawTxt(g, L"PAUSED \u2014 USB-C UNPLUGGED (DONGLE HOLDING TCM SESSION ALIVE WITH $3E)",
               fonts.fHdr, Gdiplus::RectF(cx, by, cw, S(30)), COL_AMBER);
       by += S(34.0f);
       drawTxt(g, L"Do NOT turn off vehicle ignition! Gunk Dongle is autonomously transmitting $3E 00 every 2,000 ms on +12V OBD power. Plug USB-C back in to auto-reconnect.",
@@ -4276,7 +4276,7 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
                 setProgressStatus(0, L"PAUSE CANCELLED", L"Exited unplug wait state (tcm_flash.wal preserved on disk).");
               });
     } else if (isDrillWait) {
-      drawTxt(g, L"DESK UNPLUG DRILL PAUSED @ BLOCK 42 / 256 (OFFSET 0x2A00) — UNPLUG USB-C NOW!",
+      drawTxt(g, L"DESK UNPLUG DRILL PAUSED @ BLOCK 42 / 256 (OFFSET 0x2A00) \u2014 UNPLUG USB-C NOW!",
               fonts.fHdr, Gdiplus::RectF(cx, by, cw, S(30)), COL_AMBER);
       by += S(34.0f);
       drawTxt(g, L"Physically unplug & replug your Gunk Dongle USB-C cable now, OR click [SIMULATE COM DROP (1.5s)] to test C6 session-hold without touching the cable.",
@@ -4291,7 +4291,7 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
               [this]() { m_abortReq.store(true); });
     } else if (isCaseA) {
       wchar_t h1[180];
-      swprintf(h1, 180, L"DONGLE HELD TCM SESSION ALIVE ($3E ACKs: %u) — PAUSED AT OFFSET 0x%04X / BLOCK #%u",
+      swprintf(h1, 180, L"DONGLE HELD TCM SESSION ALIVE ($3E ACKs: %u) \u2014 PAUSED AT OFFSET 0x%04X / BLOCK #%u",
                (unsigned)recTpSnap, (unsigned)recOffSnap, (unsigned)recBlkSnap);
       drawTxt(g, h1, fonts.fHdr, Gdiplus::RectF(cx, by, cw, S(30)), COL_EMERALD);
       by += S(34.0f);
@@ -4305,7 +4305,7 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
               L"SAFE ABORT ($20)", COL_BG_CTRL_HOVER, COL_AMBER, COL_TEXT_PRIMARY,
               scale, dongleConnected && !busy, regHit, [this]() { actionSafeAbortRecovery(); });
     } else {
-      drawTxt(g, L"CASE B RECOVERY — ECU PROGRAMMING SESSION RESET (12V OBD POWER LOST)",
+      drawTxt(g, L"CASE B RECOVERY \u2014 ECU PROGRAMMING SESSION RESET (12V OBD POWER LOST)",
               fonts.fHdr, Gdiplus::RectF(cx, by, cw, S(30)), COL_AMBER);
       by += S(34.0f);
       drawTxt(g, L"ecu_session_held_alive == 0: The TCM S3 programming session reset while disconnected. Choose an immediate recovery action below:",
@@ -4333,7 +4333,7 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
     if (drawPass) {
       drawCardHdr(cy,
                   L"AW55-50SN 64 KB CALIBRATION ACTION BAR (0x070000..0x07FFFF)",
-                  L"Strict 64 KB Calibration-Only Read & Flash — 65,536 B (.bin) or 65,556 B Module-03 (.gbf). 384 KB OS & 64 KB Bootloader are never touched.",
+                  L"Strict 64 KB Calibration-Only Read & Flash \u2014 65,536 B (.bin) or 65,556 B Module-03 (.gbf). 384 KB OS & 64 KB Bootloader are never touched.",
                   COL_EMERALD);
     } else {
       cy += S(31.0f) + S(26.0f);
@@ -4382,7 +4382,7 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
                 if (canFlash) {
                   startFlashCalJob(false, false);
                 } else {
-                  notifyUi(L"Expanded 64KB CAL FLASHER — check pre-flight gates (USB-C, VBAT >= 11.8V, Parked, Golden Backup, Offline Vault).", COL_AMBER);
+                  notifyUi(L"Expanded 64KB CAL FLASHER \u2014 check pre-flight gates (USB-C, VBAT >= 11.8V, Parked, Golden Backup, Offline Vault).", COL_AMBER);
                 }
               });
 
@@ -4402,17 +4402,17 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
       Gdiplus::RectF rcMeta(cx, cy, cw, S(50.0f));
       fillCardRect(g, rcMeta, S(8), COL_BG_CTRL, m_calLoaded ? COL_EMERALD : COL_BORDER_CARD, S(1.1f));
       if (!m_calLoaded) {
-        drawTxt(g, L"NO 64 KB CALIBRATION LOADED  •  Click [DOWNLOAD CURRENT TCM FROM CAR (64 KB)], [OPEN 64 KB CAL...], or drop a .bin / .gbf file anywhere.",
+        drawTxt(g, L"NO 64 KB CALIBRATION LOADED  \u2022  Click [DOWNLOAD CURRENT TCM FROM CAR (64 KB)], [OPEN 64 KB CAL...], or drop a .bin / .gbf file anywhere.",
                 fonts.fSubBold, Gdiplus::RectF(cx + S(14), cy, cw - S(28), S(50)), COL_TEXT_SECONDARY);
       } else {
         uint8_t gbf20[20]{};
         tcmBuildGbfHeader20(m_calInfo, m_baseCal.data(), m_workCal.data(), gbf20);
         wchar_t l1[240], l2[240];
-        swprintf(l1, 240, L"ACTIVE 64 KB CAL: %ls   •   HW: %ls   •   OS: %ls   •   CAL: %ls%ls",
+        swprintf(l1, 240, L"ACTIVE 64 KB CAL: %ls   \u2022   HW: %ls   \u2022   OS: %ls   \u2022   CAL: %ls%ls",
                  m_loadedFileLabel.c_str(), utf8ToWide(m_calInfo.hwPn).c_str(),
                  utf8ToWide(m_calInfo.osPn).c_str(), utf8ToWide(m_calInfo.calPn).c_str(),
                  utf8ToWide(m_calInfo.alpha).c_str());
-        swprintf(l2, 240, L"PARTITION: 0x070000..0x07FFFF (65,536 B)   •   0xFFF4 CSUM: 0x%08X   •   GBF HDR: 0x%04X   •   DIFF: %u B   •   GOLDEN: %ls",
+        swprintf(l2, 240, L"PARTITION: 0x070000..0x07FFFF (65,536 B)   \u2022   0xFFF4 CSUM: 0x%08X   \u2022   GBF HDR: 0x%04X   \u2022   DIFF: %u B   \u2022   GOLDEN: %ls",
                  (unsigned)m_calInfo.workCsum0, (unsigned)tcmGetBe16(gbf20),
                  (unsigned)m_stats.modifiedBytes,
                  m_goldenOnDisk ? L"VERIFIED" : L"CLICK SEED GOLDEN");
@@ -4440,14 +4440,14 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
     if (m_calLoaded) {
       static const wchar_t *kModeTags[3] = {L"NORMAL ONLY", L"ALWAYS-ON SPORT", L"NORM+SPORT"};
       const int tm = std::clamp((int)m_params.targetMode, 0, 2);
-      edPill = utf8ToWide(m_calInfo.calPn) + utf8ToWide(m_calInfo.alpha) + L" • " + kModeTags[tm] +
-               (m_clampsOk ? L" • CLAMPS OK" : L" • CHECK CLAMPS");
+      edPill = utf8ToWide(m_calInfo.calPn) + utf8ToWide(m_calInfo.alpha) + L" \u2022 " + kModeTags[tm] +
+               (m_clampsOk ? L" \u2022 CLAMPS OK" : L" \u2022 CHECK CLAMPS");
     }
   }
 
   auto layoutCardEditor = [&](bool drawPass) -> float {
     float cy = y;
-    drawAccordionHdr(y, cy, L"MAP EDITOR & RIGID 360° 3D SURFACE", edPill,
+    drawAccordionHdr(y, cy, L"MAP EDITOR & RIGID 360\u00B0 3D SURFACE", edPill,
                      m_calLoaded ? COL_EMERALD_BG : COL_BG_CTRL,
                      m_calLoaded ? COL_EMERALD    : COL_BORDER_CARD,
                      COL_CYAN, m_collapseEditor, drawPass);
@@ -4455,14 +4455,14 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
 
     // Row 0: Drive Mode Target Selector (For 2003–2006 Saabs Without a Sport Button)
     if (drawPass) {
-      drawTxt(g, L"DRIVE MODE TARGET (FOR 2003–2006 SAAB 9-3 WITHOUT PHYSICAL SPORT BUTTON):",
+      drawTxt(g, L"DRIVE MODE TARGET (FOR 2003\u20132006 SAAB 9-3 WITHOUT PHYSICAL SPORT BUTTON):",
               fonts.fSubBold, Gdiplus::RectF(cx, cy, cw, S(18)), COL_CYAN);
     }
     cy += S(20.0f);
 
     if (drawPass) {
       drawSeg(g, fonts.fSubBold, Gdiplus::RectF(cx, cy, cw, S(36)),
-              {L"NORMAL ONLY (DEFAULT)", L"ALWAYS-ON SPORT (SPORT→D)",
+              {L"NORMAL ONLY (DEFAULT)", L"ALWAYS-ON SPORT (SPORT\u2192D)",
                L"NORMAL + SPORT BOTH"},
               std::clamp((int)m_params.targetMode, 0, 2), scale, regHit, [this](int idx) {
                 cancelInlineEdits();
@@ -4475,8 +4475,8 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
 
     if (drawPass) {
       static const wchar_t *kTargetDesc[3] = {
-        L"Normal Only (No Sport Button — Default): Presets & shift sliders adjust Normal (0x94C4 + 0x9DC4) ONLY; Sport (0xA004) stays OEM stock.",
-        L"Always-On Sport (Copy OEM Sport → Normal): Copies Aisin's sharper OEM Sport curves (0xA004) into Normal (0x94C4 + 0x9DC4) before applying deltas & all 4 safety clamps!",
+        L"Normal Only (No Sport Button \u2014 Default): Presets & shift sliders adjust Normal (0x94C4 + 0x9DC4) ONLY; Sport (0xA004) stays OEM stock.",
+        L"Always-On Sport (Copy OEM Sport \u2192 Normal): Copies Aisin's sharper OEM Sport curves (0xA004) into Normal (0x94C4 + 0x9DC4) before applying deltas & all 4 safety clamps!",
         L"Normal + Sport Both: Dual-family scaling across both Normal (0x94C4 + 0x9DC4) and all 4 Sport schedules (0xA004..0xA6C4)."
       };
       const int tm = std::clamp((int)m_params.targetMode, 0, 2);
@@ -4532,7 +4532,7 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
         const float remW    = cw - bLockW - bResetW - bGhostW - gap * 3.0f;
 
         drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx, cy, bLockW, S(34)),
-                m_lockViewStatic ? L"[✓] LOCK VIEW (STATIC)" : L"[  ] LOCK VIEW (STATIC)",
+                m_lockViewStatic ? L"[\u2713] LOCK VIEW (STATIC)" : L"[  ] LOCK VIEW (STATIC)",
                 m_lockViewStatic ? COL_EMERALD_BG : COL_AMBER_BG,
                 m_lockViewStatic ? COL_EMERALD    : COL_AMBER,
                 COL_TEXT_PRIMARY, scale, true, regHit, [this]() {
@@ -4549,7 +4549,7 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
                 });
 
         drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx + bLockW + bResetW + gap * 2.0f, cy, bGhostW, S(34)),
-                m_showStockGhost ? L"[✓] STOCK GHOST WIREFRAME" : L"[  ] STOCK GHOST WIREFRAME",
+                m_showStockGhost ? L"[\u2713] STOCK GHOST WIREFRAME" : L"[  ] STOCK GHOST WIREFRAME",
                 m_showStockGhost ? 0xFF142434 : COL_BG_CTRL,
                 m_showStockGhost ? COL_CYAN   : COL_BORDER_CARD,
                 COL_TEXT_PRIMARY, scale, true, regHit, [this]() {
@@ -4558,11 +4558,11 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
 
         if (m_family == TCM_FAM_NORMAL || m_family == TCM_FAM_SPORT || m_family == TCM_FAM_AUX) {
           drawSeg(g, fonts.fSubBold, Gdiplus::RectF(cx + cw - remW, cy, remW, S(34)),
-                  {L"3D: UPSHIFTS (1→5)", L"3D: DOWNSHIFTS (5→1)"},
+                  {L"3D: UPSHIFTS (1\u21925)", L"3D: DOWNSHIFTS (5\u21921)"},
                   m_3dSubGroup, scale, regHit, [this](int idx) { m_3dSubGroup = idx; });
         } else if (m_family == TCM_FAM_TCC) {
           drawSeg(g, fonts.fSubBold, Gdiplus::RectF(cx + cw - remW, cy, remW, S(34)),
-                  {L"3D: TCC LOCK (G3–G5)", L"3D: TCC UNLOCK (G3–G5)"},
+                  {L"3D: TCC LOCK (G3\u2013G5)", L"3D: TCC UNLOCK (G3\u2013G5)"},
                   m_3dSubGroup, scale, regHit, [this](int idx) { m_3dSubGroup = idx; });
         }
       }
@@ -4616,7 +4616,7 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
       swprintf(vTqHi, 32, L"%u Nm", (unsigned)m_params.torqueCapHighNm);
       swprintf(vSen,  32, L"%d%%", (int)m_params.sentronicFloorPct);
 
-      drawParamCell(0, cy, L"Normal Shift Delta (0–50%)", vCruise,
+      drawParamCell(0, cy, L"Normal Shift Delta (0\u201350%)", vCruise,
                     [this]() { std::lock_guard<std::mutex> lk(m_calMtx); m_params.cruiseShiftPct = (int8_t)std::clamp<int>(m_params.cruiseShiftPct - 1, -15, 25); m_params.preset = TCM_PRESET_CUSTOM; rebuildWorkingCalLocked(); },
                     [this]() { std::lock_guard<std::mutex> lk(m_calMtx); m_params.cruiseShiftPct = (int8_t)std::clamp<int>(m_params.cruiseShiftPct + 1, -15, 25); m_params.preset = TCM_PRESET_CUSTOM; rebuildWorkingCalLocked(); });
       drawParamCell(1, cy, L"Sport Table (Norm+Sport)", vSport,
@@ -4630,13 +4630,13 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
                     [this]() { std::lock_guard<std::mutex> lk(m_calMtx); m_params.maxRpmCap = (uint16_t)std::clamp<int>((int)m_params.maxRpmCap + 50, 5800, 6400); m_params.preset = TCM_PRESET_CUSTOM; rebuildWorkingCalLocked(); });
 
       const float r2Y = cy + S(58.0f);
-      drawParamCell(0, r2Y, L"TCC 3rd–5th Lock Offset", vTcc,
+      drawParamCell(0, r2Y, L"TCC 3rd\u20135th Lock Offset", vTcc,
                     [this]() { std::lock_guard<std::mutex> lk(m_calMtx); m_params.tccLockOffsetKph = (int8_t)std::clamp<int>(m_params.tccLockOffsetKph - 1, -15, 15); m_params.preset = TCM_PRESET_CUSTOM; rebuildWorkingCalLocked(); },
                     [this]() { std::lock_guard<std::mutex> lk(m_calMtx); m_params.tccLockOffsetKph = (int8_t)std::clamp<int>(m_params.tccLockOffsetKph + 1, -15, 15); m_params.preset = TCM_PRESET_CUSTOM; rebuildWorkingCalLocked(); });
-      drawParamCell(1, r2Y, L"Torque Limit 1st–2nd", vTqLo,
+      drawParamCell(1, r2Y, L"Torque Limit 1st\u20132nd", vTqLo,
                     [this]() { std::lock_guard<std::mutex> lk(m_calMtx); m_params.torqueCapLowNm = (uint16_t)std::clamp<int>((int)m_params.torqueCapLowNm - 10, 280, 420); m_params.preset = TCM_PRESET_CUSTOM; rebuildWorkingCalLocked(); },
                     [this]() { std::lock_guard<std::mutex> lk(m_calMtx); m_params.torqueCapLowNm = (uint16_t)std::clamp<int>((int)m_params.torqueCapLowNm + 10, 280, 420); m_params.preset = TCM_PRESET_CUSTOM; rebuildWorkingCalLocked(); });
-      drawParamCell(2, r2Y, L"Torque Limit 3rd–5th", vTqHi,
+      drawParamCell(2, r2Y, L"Torque Limit 3rd\u20135th", vTqHi,
                     [this]() { std::lock_guard<std::mutex> lk(m_calMtx); m_params.torqueCapHighNm = (uint16_t)std::clamp<int>((int)m_params.torqueCapHighNm - 10, 300, 420); m_params.preset = TCM_PRESET_CUSTOM; rebuildWorkingCalLocked(); },
                     [this]() { std::lock_guard<std::mutex> lk(m_calMtx); m_params.torqueCapHighNm = (uint16_t)std::clamp<int>((int)m_params.torqueCapHighNm + 10, 300, 420); m_params.preset = TCM_PRESET_CUSTOM; rebuildWorkingCalLocked(); });
       drawParamCell(3, r2Y, L"Sentronic Manual Floor", vSen,
@@ -4661,7 +4661,7 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
         const uint8_t bit = (uint8_t)(1U << m_params.selectedAuxIdx);
         const bool synced = (m_params.auxShiftSyncMask & bit) != 0U;
         drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx + selW + S(10), cy, S(240), S(34)),
-                synced ? L"[✓] SYNC WITH CRUISE %" : L"[  ] SYNC WITH CRUISE %",
+                synced ? L"[\u2713] SYNC WITH CRUISE %" : L"[  ] SYNC WITH CRUISE %",
                 synced ? COL_EMERALD_BG : COL_BG_CTRL,
                 synced ? COL_EMERALD : COL_BORDER_CARD,
                 COL_TEXT_PRIMARY, scale, m_calLoaded, regHit, [this, bit]() {
@@ -4709,7 +4709,7 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
                    m_clampsOk ? COL_EMERALD : COL_DANGER, S(1.1f));
       wchar_t cbuf[240];
       swprintf(cbuf, 240,
-               L"SAFETY CLAMPS: %ls   •   Mono: %u   •   GearSep (+3 km/h): %u   •   Redline: %u   •   Hysteresis: %u   •   0xFFF4 Csum: 0x%08X",
+               L"SAFETY CLAMPS: %ls   \u2022   Mono: %u   \u2022   GearSep (+3 km/h): %u   \u2022   Redline: %u   \u2022   Hysteresis: %u   \u2022   0xFFF4 Csum: 0x%08X",
                m_clampNote.c_str(), (unsigned)m_stats.monoClamps, (unsigned)m_stats.gearOrderClamps,
                (unsigned)m_stats.redlineClamps, (unsigned)m_stats.hysteresisClamps, (unsigned)m_stats.newCsum0);
       drawTxt(g, cbuf, fonts.fSubBold, rcClamp, COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
@@ -4738,20 +4738,29 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
                      COL_AMBER, m_collapseFlasher, drawPass);
     if (m_collapseFlasher) return cy - y;
 
+    // Step-1 Amber Caution Banner: PRE-CAR TEST BUILD (v2.4.6)
+    if (drawPass) {
+      Gdiplus::RectF rcCaut(cx, cy, cw, S(30));
+      fillCardRect(g, rcCaut, S(6), COL_AMBER_BG, COL_AMBER, S(1.2f));
+      drawTxt(g, L"\u26A0 PRE-CAR TEST BUILD (v2.4.6) \u2014 Require 12.5\u201314.2V battery maintainer, wired USB-C cable & verified 64 KB Golden Stock backup.",
+              fonts.fSubBold, Gdiplus::RectF(cx + S(12), cy, cw - S(24), S(30)), COL_AMBER);
+    }
+    cy += S(38.0f);
+
     // Row 1: 6 Pre-Flight Gate Pills (clicking Vault pill opens Local Vault & Handheld!)
     if (drawPass) {
       struct GatePill { std::wstring txt; bool ok; };
       wchar_t vbTxt[48];
       if (dongleConnected) swprintf(vbTxt, 48, L"VBAT %.2fV%ls", (double)telem.vbat_mv / 1000.0, effBench ? L" (BENCH)" : L"");
-      else wcscpy_s(vbTxt, L"VBAT — V");
+      else wcscpy_s(vbTxt, L"VBAT \u2014 V");
 
       GatePill pills[6] = {
         {dongleConnected ? L"USB-C ONLINE" : L"USB-C OFFLINE", dongleConnected},
-        {rpmGate ? L"RPM=0 • PARKED" : L"RPM/SPD GATE", rpmGate},
+        {rpmGate ? L"RPM=0 \u2022 PARKED" : L"RPM/SPD GATE", rpmGate},
         {vbTxt, vbatGate},
         {m_calLoaded && m_clampsOk ? L"64KB CLAMPS OK" : L"LOAD 64KB CAL", m_calLoaded && m_clampsOk},
         {m_goldenOnDisk ? L"GOLDEN BACKUP OK" : L"NEED GOLDEN BAK", m_goldenOnDisk},
-        {vaultSum.ready ? L"VAULT READY" : L"SETUP VAULT →", vaultSum.ready},
+        {vaultSum.ready ? L"VAULT READY" : L"SETUP VAULT \u2192", vaultSum.ready},
       };
       const float gap = S(8.0f);
       const float pw  = (cw - gap * 5.0f) / 6.0f;
@@ -4784,7 +4793,7 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
               ecmLive ? COL_AMBER : COL_TEXT_SECONDARY);
       drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx + cw - btnW, cy, btnW, S(34)),
               ecmLive ? L"BLOCKED BY LIVE ECM TRAFFIC"
-                      : (effBench ? L"[✓] BENCH HARNESS OVERRIDE ON" : L"[  ] BENCH HARNESS OVERRIDE"),
+                      : (effBench ? L"[\u2713] BENCH HARNESS OVERRIDE ON" : L"[  ] BENCH HARNESS OVERRIDE"),
               effBench ? COL_AMBER_BG : COL_BG_CTRL,
               effBench ? COL_AMBER : COL_BORDER_CARD,
               COL_TEXT_PRIMARY, scale, !ecmLive && !busy, regHit, [this]() {
@@ -4846,7 +4855,7 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
       Gdiplus::RectF rcSt(cx, cy, cw, S(46.0f));
       fillCardRect(g, rcSt, S(7), COL_BG_CTRL, COL_BORDER_SUBTLE);
       drawTxt(g, stgL1Snap, fonts.fSubBold, Gdiplus::RectF(cx + S(12), cy + S(4), cw - S(24), S(20)), COL_TEXT_PRIMARY);
-      drawTxt(g, stgL2Snap.empty() ? L"Strict 64 KB Partition (0x070000..0x07FFFF) over Hardware ISO-TP • Zero OEM data embedded." : stgL2Snap,
+      drawTxt(g, stgL2Snap.empty() ? L"Strict 64 KB Partition (0x070000..0x07FFFF) over Hardware ISO-TP \u2022 Zero OEM data embedded." : stgL2Snap,
               fonts.fSub, Gdiplus::RectF(cx + S(12), cy + S(24), cw - S(24), S(18)), COL_TEXT_SECONDARY);
     }
     cy += S(46.0f);
@@ -4863,7 +4872,7 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
   // ACCORDION 3: LIVE P-BUS TCM DIAGNOSTICS ($1A / DTCs / $AE ADAPTATIONS)
   // ==========================================================================
   std::wstring dgPill = dtcsScannedSnap
-                            ? (dtcsSnap.empty() ? L"0 DTCs • CLEAN" : (std::to_wstring(dtcsSnap.size()) + L" DTC(s) FOUND"))
+                            ? (dtcsSnap.empty() ? L"0 DTCs \u2022 CLEAN" : (std::to_wstring(dtcsSnap.size()) + L" DTC(s) FOUND"))
                             : (identSnap.valid ? (L"CAL " + identSnap.cal_pn + identSnap.alpha) : L"P-BUS $1A / DTCs");
 
   auto layoutCardDiag = [&](bool drawPass) -> float {
@@ -4900,18 +4909,18 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
       fillCardRect(g, rcLive, S(8), COL_BG_CTRL, COL_BORDER_SUBTLE);
       wchar_t idTxt[260];
       if (identSnap.valid) {
-        wchar_t atfBuf[48] = L"ATF: —";
+        wchar_t atfBuf[48] = L"ATF: \u2014";
         if (identSnap.atf_temp_valid) {
           const int tF = (int)identSnap.atf_temp_c * 9 / 5 + 32;
-          swprintf(atfBuf, 48, L"ATF: %d °C (%d °F)", (int)identSnap.atf_temp_c, tF);
+          swprintf(atfBuf, 48, L"ATF: %d \u00B0C (%d \u00B0F)", (int)identSnap.atf_temp_c, tF);
         }
-        swprintf(idTxt, 260, L"LIVE TCM (0x%03X→0x%03X)  •  %ls  •  VIN: %ls  •  HW: %ls  •  OS: %ls  •  CAL: %ls%ls",
+        swprintf(idTxt, 260, L"LIVE TCM (0x%03X\u21920x%03X)  \u2022  %ls  \u2022  VIN: %ls  \u2022  HW: %ls  \u2022  OS: %ls  \u2022  CAL: %ls%ls",
                  (unsigned)identSnap.tx_id, (unsigned)identSnap.rx_id, atfBuf,
                  identSnap.vin.c_str(), identSnap.hw_pn.c_str(),
                  identSnap.os_pn.c_str(), identSnap.cal_pn.c_str(),
                  identSnap.alpha.c_str());
       } else {
-        wcscpy_s(idTxt, L"LIVE TCM: Not queried yet — connect USB-C on P-Bus (0x7E1/0x7E9 or 0x7E2/0x7EA) and click [IDENTIFY & ATF ($1A)].");
+        wcscpy_s(idTxt, L"LIVE TCM: Not queried yet \u2014 connect USB-C on P-Bus (0x7E1/0x7E9 or 0x7E2/0x7EA) and click [IDENTIFY & ATF ($1A)].");
       }
       std::wstring dtcTxt = L"TCM DTCs: Not scanned yet.";
       if (dtcsScannedSnap) {
@@ -4921,7 +4930,7 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
           dtcTxt = L"TCM DTCs (" + std::to_wstring(dtcsSnap.size()) + L"): ";
           for (size_t i = 0; i < std::min<size_t>(dtcsSnap.size(), 3U); ++i) {
             if (i > 0) dtcTxt += L"  |  ";
-            dtcTxt += dtcsSnap[i].code + L" — " + dtcsSnap[i].desc;
+            dtcTxt += dtcsSnap[i].code + L" \u2014 " + dtcsSnap[i].desc;
           }
         }
       }

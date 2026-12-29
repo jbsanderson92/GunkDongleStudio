@@ -1229,7 +1229,7 @@ bool computeSeedKeyLocked(uint16_t seed, uint16_t algoId, uint16_t &outKey, std:
   }
   if (!g_rt.loaded) {
     if (outErrReason) {
-      *outErrReason = L"Offline Security Vault not provisioned — click [LOCATE INSTALLED TIS / TECH2WIN...].";
+      *outErrReason = L"Offline Security Vault not provisioned \u2014 click [LOCATE INSTALLED TIS / TECH2WIN...].";
     }
     return false;
   }
@@ -1263,7 +1263,7 @@ bool computeSeedKeyLocked(uint16_t seed, uint16_t algoId, uint16_t &outKey, std:
   }
 
   if (outErrReason) {
-    *outErrReason = L"Active Tech2 SAS card lacks multi-VIN step tables for this ECU challenge — locate installed TIS2000 / GlobalTIS (dllsecurity.dll or .jar).";
+    *outErrReason = L"Active Tech2 SAS card lacks multi-VIN step tables for this ECU challenge \u2014 locate installed TIS2000 / GlobalTIS (dllsecurity.dll or .jar).";
   }
   return false;
 }
@@ -1458,7 +1458,7 @@ bool exportRawPipeVaultForHandheld(std::vector<uint8_t> &outPipeBlob, std::wstri
     (void)loadCachedLocalVaultLocked();
   }
   if (!g_rt.loaded) {
-    if (outErr) *outErr = L"Offline Security Vault is not ready yet — run Auto-Scan or locate TIS / Tech2Win first.";
+    if (outErr) *outErr = L"Offline Security Vault is not ready yet \u2014 run Auto-Scan or locate TIS / Tech2Win first.";
     return false;
   }
 
@@ -1561,7 +1561,7 @@ bool unlockModule27(DongleSession &session,
       if (nrc == 0x37U && attempt < maxNrc37Retries) {
         if (onStageNote) {
           wchar_t wmsg[96];
-          swprintf(wmsg, 96, L"ECU security time-delay active (NRC 0x37) — waiting 2.0s (%u/%u)...",
+          swprintf(wmsg, 96, L"ECU security time-delay active (NRC 0x37) \u2014 waiting 2.0s (%u/%u)...",
                    (unsigned)(attempt + 1U), (unsigned)maxNrc37Retries);
           onStageNote(wmsg);
         }

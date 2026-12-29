@@ -153,29 +153,24 @@ inline GunkModOptionBlock makeUecOptionBlock(bool enableCornerFog,
   return b;
 }
 
+inline GunkModOptionBlock makeAccOptionBlock(const Acc2StageConfig &cfg) {
+  return encodeAcc2StageOptionBlock(cfg);
+}
+
 inline GunkModOptionBlock makeAccOptionBlock(bool enableAccStart,
-                                             uint8_t winOpenMode,    // 0=OFF, 1=CRACK ~10%, 2=25%
-                                             uint8_t winMask,        // bit0=FL..bit3=RR
-                                             uint8_t coolantTargetC, // default 55 C
+                                             uint8_t winOpenMode,    // 0=OFF, 1=10%, 2=25%, 3=50%, 4=100%
+                                             uint8_t winMask,        // bit0=DDM..bit3=RRDM
+                                             uint8_t coolantTargetC, // 20..95 C (default 55 C)
                                              bool parkedOnlySpeed0) {
-  if (winOpenMode > 2U) winOpenMode = 1U;
-  if (coolantTargetC < 35U || coolantTargetC > 90U) coolantTargetC = 55U;
-  const uint8_t pulseTicks = (winOpenMode == 2U) ? 9U : ((winOpenMode == 1U) ? 3U : 0U);
-  GunkModOptionBlock b{};
-  b.flags     = (uint8_t)((enableAccStart ? 0x01U : 0x00U) |
-                          ((winOpenMode != 0U) ? 0x02U : 0x00U) |
-                          (parkedOnlySpeed0 ? 0x04U : 0x00U));
-  b.param0    = (uint8_t)(coolantTargetC + 40U); // matches 0x170 b1 raw offset (+40 C)
-  b.param1    = pulseTicks;
-  b.param2    = winOpenMode;
-  b.param3    = (uint8_t)(winMask & 0x0FU);
-  b.param4    = coolantTargetC;
-  b.nv_packed = (uint8_t)(((enableAccStart || winOpenMode != 0U) ? 0x40U : 0x00U) |
-                          ((winOpenMode & 0x03U) << 2) |
-                          (parkedOnlySpeed0 ? 0x02U : 0x00U) |
-                          (enableAccStart ? 0x01U : 0x00U));
-  finalizeGunkOptionBlock(b, kGunkModIdAcc, enableAccStart || (winOpenMode != 0U));
-  return b;
+  Acc2StageConfig c{};
+  c.masterEnable      = enableAccStart || (winOpenMode != 0U);
+  c.enableStage1Cold  = enableAccStart;
+  c.enableStage2Warm  = enableAccStart || (winOpenMode != 0U);
+  c.parkedOnlyWindows = parkedOnlySpeed0;
+  c.winMode           = (winOpenMode <= 4U) ? winOpenMode : 1U;
+  c.winDoorMask       = (winMask & 0x0FU) ? static_cast<uint8_t>(winMask & 0x0FU) : 0x03U;
+  c.coolantTargetC    = (coolantTargetC >= 20U && coolantTargetC <= 95U) ? coolantTargetC : 55U;
+  return encodeAcc2StageOptionBlock(c);
 }
 
 // =============================================================================
@@ -202,7 +197,7 @@ static constexpr uint8_t kStock1a_38DB[3]  = {0x9AU, 0x58U, 0xAFU};
 static constexpr uint8_t kPatch1a_38DB[3]  = {0x9BU, 0x00U, 0xC2U}; // BR !0xC200
 
 static constexpr uint8_t kStockOut_B4D2[5] = {0xB1U, 0xB3U, 0xB5U, 0x4BU, 0x27U};
-static constexpr uint8_t kPatchOut_B4D2[5] = {0xB1U, 0xB3U, 0xB5U, 0x9AU, 0x10U}; // Wait: 3B CALL needs 2B hi -> see below
+static constexpr uint8_t kPatchOut_B4D2[5] = {0x9BU, 0x10U, 0xC3U, 0x00U, 0x00U}; // BR !0xC310; NOP; NOP (5B exact boundary before 0xB4D7 8E FB FC!)
 
 inline void appendMovMemToMem78k0(std::vector<uint8_t> &c, uint16_t src, uint16_t dst) {
   c.push_back(0x8EU); c.push_back((uint8_t)(src & 0xFFU)); c.push_back((uint8_t)(src >> 8));
@@ -263,13 +258,12 @@ inline void buildRec3bCave(const uint8_t orig6[6], std::vector<uint8_t> &c) {
   c.insert(c.end(), tail, tail + sizeof(tail));
 }
 
-inline void buildRecChmslCave(const uint8_t orig6[6], std::vector<uint8_t> &c) {
+inline void buildRecChmslCave(const uint8_t orig5[5], std::vector<uint8_t> &c) {
   c.clear();
-  // Preserve original B4D2 prologue instructions first, lazy-init SRAM 0xFBA0..0xFBAF from Flash 0xC160,
-  // apply 3-mode rear bulb type (Smart LED cold-strobe OFF w/ ~75mA warm check ON vs Full LED 0x380 !0xFBF8 clear),
-  // and modulate ONLY physical CHMSL PWM (!0xFEBD) + blank !0xFE54 (B3883) during 3x/ESS strobe OFF-gaps
-  // (NEVER altering CAN brake-switch bits -> zero P0571/C0161!).
-  c.insert(c.end(), orig6, orig6 + 6U);
+  // Preserve original 5-byte 0xB4D2..0xB4D6 prologue (B1 B3 B5 4B 27; 0xB4D7 begins 8E FB FC MOV A,!0xFCFB),
+  // lazy-init SRAM 0xFBA0..0xFBAF from Flash 0xC160, apply 3-mode rear bulb type, and modulate ONLY
+  // physical CHMSL PWM (!0xFEBD) + blank !0xFE54 (B3883) during 3x/ESS strobe OFF-gaps.
+  c.insert(c.end(), orig5, orig5 + 5U);
   c.push_back(0xB1U); // PUSH AX
   const uint8_t chkInit[] = {
     0x8EU, 0xB0U, 0xFBU, // MOV A, !0xFBB0
@@ -283,47 +277,35 @@ inline void buildRecChmslCave(const uint8_t orig6[6], std::vector<uint8_t> &c) {
   const uint8_t markInit[] = {0xA1U, 0xA5U, 0x9EU, 0xB0U, 0xFBU};
   c.insert(c.end(), markInit, markInit + sizeof(markInit));
 
-  const uint8_t logic[] = {
-    0x8EU, 0xA3U, 0xFBU,               // after_init: MOV A, !0xFBA3 (SRAM mod_id_en)
-    0x5DU, 0x80U,                      // AND A, #0x80
-    0xADU, 0x3EU,                      // BZ  +62 -> done (20 + 42 = 62)
-    // Full LED Mode (param4 == 2 or param5 == 2): clear 0x380 (!0xFBF8) bulb-out status bits
-    0x8EU, 0xA9U, 0xFBU,               // MOV A, !0xFBA9 (param4: tail/brake bulb mode)
-    0x4DU, 0x02U,                      // CMP A, #2 (Full LED?)
-    0xBDU, 0x05U,                      // BNZ +5
-    0xA1U, 0x00U,                      // clear !0xFE54 & !0xFBF8 brake bulb-out bits
-    0x9EU, 0xF8U, 0xFBU,
-    0x8EU, 0xAAU, 0xFBU,               // MOV A, !0xFBAA (param5: turn/rev bulb mode)
-    0x4DU, 0x02U,
-    0xBDU, 0x05U,
-    0xA1U, 0x00U,
-    0x9EU, 0xF8U, 0xFBU,
-    // Check 3x CHMSL strobe enable (flags bit 0x01)
-    0x8EU, 0xA4U, 0xFBU,               // MOV A, !0xFBA4 (flags)
-    0x5DU, 0x01U,
-    0xADU, 0x24U,                      // BZ  +36 -> done
-    0x8EU, 0xF2U, 0xFBU,               // MOV A, !0xFBF2 (0x380 b0 brake active bit 0x20 — READ ONLY!)
-    0x5DU, 0x20U,
-    0xBDU, 0x08U,                      // BNZ +8 -> brake_on
-    0xA1U, 0x00U,                      // brake_off: reset edge state !0xFBB1 = 0
-    0x9EU, 0xB1U, 0xFBU,
-    0xFAU, 0x15U,                      // BR  +21 -> done
-    // brake_on: during strobe burst (<30 ticks), zero CHMSL !0xFEBD & blank !0xFE54 strictly during OFF half-cycles
-    0x8EU, 0xB1U, 0xFBU,               // MOV A, !0xFBB1
-    0x4DU, 0x1EU,                      // CMP A, #30 (~300 ms burst)
-    0x8DU, 0x02U,                      // BC  +2 (A < 30; NEC 78K0 CMP sets CY=1 when A < imm!)
-    0xFAU, 0x0BU,                      // BR  +11 -> done (steady 100% CHMSL + normal B3883 check after burst!)
-    0x0DU, 0x01U,                      // ADD A, #1
-    0x9EU, 0xB1U, 0xFBU,               // MOV !0xFBB1, A
-    0x5DU, 0x04U,                      // AND A, #0x04 (strobe OFF gap)
-    0xADU, 0x08U,                      // BZ  +8 -> done
-    0xA1U, 0x00U,
-    0x9EU, 0xBDU, 0xFEU,               // blank CHMSL PWM (!0xFEBD)
-    0x9EU, 0x54U, 0xFEU,               // blank CHMSL open-load integrator (!0xFE54 -> zero B3883!)
-    0xB0U,                             // done: POP AX
-    0x9BU, 0xD8U, 0xB4U                // BR  !0xB4D8 (resume output muxer)
-  };
-  c.insert(c.end(), logic, logic + sizeof(logic));
+  std::vector<uint8_t> b;
+  auto emit = [&](std::initializer_list<uint8_t> il) { b.insert(b.end(), il.begin(), il.end()); };
+  emit({0x8EU, 0xA3U, 0xFBU, 0x5DU, 0x80U}); // MOV A, !0xFBA3; AND A, #0x80
+  const size_t bzDis = b.size(); emit({0xADU, 0x00U}); // BZ -> done
+  // Full LED Mode (param4 == 2 or param5 == 2): clear 0x380 (!0xFBF8) bulb-out status bits
+  emit({0x8EU, 0xA9U, 0xFBU, 0x4DU, 0x02U, 0xBDU, 0x05U, 0xA1U, 0x00U, 0x9EU, 0xF8U, 0xFBU});
+  emit({0x8EU, 0xAAU, 0xFBU, 0x4DU, 0x02U, 0xBDU, 0x05U, 0xA1U, 0x00U, 0x9EU, 0xF8U, 0xFBU});
+  // Check 3x CHMSL strobe enable (flags bit 0x01)
+  emit({0x8EU, 0xA4U, 0xFBU, 0x5DU, 0x01U});
+  const size_t bzNoStrobe = b.size(); emit({0xADU, 0x00U}); // BZ -> done
+  emit({0x8EU, 0xF2U, 0xFBU, 0x5DU, 0x20U});                // MOV A, !0xFBF2 (0x380 b0 brake active 0x20)
+  const size_t bnzBrakeOn = b.size(); emit({0xBDU, 0x00U}); // BNZ -> brake_on
+  emit({0xA1U, 0x00U, 0x9EU, 0xB1U, 0xFBU});                // brake_off: !0xFBB1 = 0
+  const size_t brBrakeOffDone = b.size(); emit({0xFAU, 0x00U}); // BR -> done
+  const size_t lblBrakeOn = b.size();
+  emit({0x8EU, 0xB1U, 0xFBU, 0x4DU, 0x1EU, 0x8DU, 0x02U});  // CMP A, #30; BC +2
+  const size_t brBurstDone = b.size(); emit({0xFAU, 0x00U}); // BR -> done
+  emit({0x0DU, 0x01U, 0x9EU, 0xB1U, 0xFBU, 0x5DU, 0x04U});  // ADD A,#1; MOV !0xFBB1,A; AND A,#4
+  const size_t bzOnHalf = b.size(); emit({0xADU, 0x00U});   // BZ -> done
+  emit({0xA1U, 0x00U, 0x9EU, 0xBDU, 0xFEU, 0x9EU, 0x54U, 0xFEU}); // blank !0xFEBD & !0xFE54
+  const size_t lblDone = b.size();
+  b[bzDis + 1U]          = static_cast<uint8_t>(lblDone - (bzDis + 2U));
+  b[bzNoStrobe + 1U]     = static_cast<uint8_t>(lblDone - (bzNoStrobe + 2U));
+  b[bnzBrakeOn + 1U]     = static_cast<uint8_t>(lblBrakeOn - (bnzBrakeOn + 2U));
+  b[brBrakeOffDone + 1U] = static_cast<uint8_t>(lblDone - (brBrakeOffDone + 2U));
+  b[brBurstDone + 1U]    = static_cast<uint8_t>(lblDone - (brBurstDone + 2U));
+  b[bzOnHalf + 1U]       = static_cast<uint8_t>(lblDone - (bzOnHalf + 2U));
+  emit({0xB0U, 0x9BU, 0xD7U, 0xB4U}); // done: POP AX; BR !0xB4D7 (exact 3-byte MOV A,!0xFCFB boundary!)
+  c.insert(c.end(), b.begin(), b.end());
 }
 
 } // namespace rec_78k0
@@ -353,9 +335,8 @@ inline bool buildPatchedRec12772126Ae(const std::vector<uint8_t> &inGbf,
 
   std::vector<uint8_t> stock = inGbf;
   uint8_t *srom = stock.data() + 20U;
-  // Normalize back to canonical stock if input was previously Gunk-patched
-  static constexpr uint8_t kStock3b_3E64[6]  = {0x8EU, 0x77U, 0xF0U, 0x16U, 0x52U, 0x41U};
-  static constexpr uint8_t kStockOut_B4D2_6[6] = {0xB1U, 0xB3U, 0xB5U, 0x4BU, 0x27U, 0x8EU};
+  // Normalize back to canonical stock if input was previously Gunk-patched (handles 5-byte & prior 6-byte 0xB4D2 hooks)
+  static constexpr uint8_t kStock3b_3E64[6] = {0x8EU, 0x77U, 0xF0U, 0x16U, 0x52U, 0x41U};
   if (memcmp(srom + rec_78k0::kRomOff1aHook, rec_78k0::kPatch1a_38DB, 3U) == 0) {
     memcpy(srom + rec_78k0::kRomOff1aHook, rec_78k0::kStock1a_38DB, 3U);
     if (srom[rec_78k0::kCave3bOff + 7U] != 0xFFU) {
@@ -364,9 +345,12 @@ inline bool buildPatchedRec12772126Ae(const std::vector<uint8_t> &inGbf,
       memcpy(srom + rec_78k0::kRomOff3bHook, kStock3b_3E64, 6U);
     }
     if (srom[rec_78k0::kCaveChmslOff] != 0xFFU) {
-      memcpy(srom + rec_78k0::kRomOffOutHook, srom + rec_78k0::kCaveChmslOff, 6U);
+      memcpy(srom + rec_78k0::kRomOffOutHook, srom + rec_78k0::kCaveChmslOff, 5U);
     } else {
-      memcpy(srom + rec_78k0::kRomOffOutHook, kStockOut_B4D2_6, 6U);
+      memcpy(srom + rec_78k0::kRomOffOutHook, rec_78k0::kStockOut_B4D2, 5U);
+    }
+    if (srom[rec_78k0::kRomOffOutHook + 5U] != 0x8EU) {
+      srom[rec_78k0::kRomOffOutHook + 5U] = 0x8EU; // Restore 0xB4D7 MOV A,!0xFCFB opcode if normalizing prior 6-byte buffer
     }
     memset(srom + rec_78k0::kCaveOptOff, 0xFF, rec_78k0::kCaveSpanEndOff - rec_78k0::kCaveOptOff);
     updateNec78k0InternalRomChecksum(srom);
@@ -403,10 +387,9 @@ inline bool buildPatchedRec12772126Ae(const std::vector<uint8_t> &inGbf,
   memcpy(rom + rec_78k0::kCaveChmslOff, cOut.data(), cOut.size());
 
   memcpy(rom + rec_78k0::kRomOff1aHook, rec_78k0::kPatch1a_38DB, 3U);
-  const uint8_t patch3b[6]  = {0x9BU, 0x90U, 0xC2U, 0x00U, 0x00U, 0x00U}; // BR !0xC290; NOPx3
-  const uint8_t patchOut[6] = {0x9BU, 0x10U, 0xC3U, 0x00U, 0x00U, 0x00U}; // BR !0xC310; NOPx3
+  const uint8_t patch3b[6] = {0x9BU, 0x90U, 0xC2U, 0x00U, 0x00U, 0x00U}; // BR !0xC290; NOPx3
   memcpy(rom + rec_78k0::kRomOff3bHook, patch3b, 6U);
-  memcpy(rom + rec_78k0::kRomOffOutHook, patchOut, 6U);
+  memcpy(rom + rec_78k0::kRomOffOutHook, rec_78k0::kPatchOut_B4D2, 5U);
 
   updateNec78k0InternalRomChecksum(rom);
   updateGbfDifferentialChecksum(stock.data(), outGbf.data(), outGbf.size());
@@ -672,16 +655,21 @@ inline bool buildPatchedUec12783250Be(const std::vector<uint8_t> &inGbf,
 
 // =============================================================================
 // 3. 16_ACC (12758248CA — Freescale MC9S12DG128 9-Bank PPAGE):
-//    Dongle-Free ACC Start + Warmup Window Crack (~10%) / 25% + EEPROM $1A/$3B F7
-//    Sleigh-Verified HCS12:BE:24:default Applets:
-//      - Bank 1 (0x18000): 0x9C54 DID lookup hook -> 0xBFA8 (22 B) + 0xBFC0 7B descriptor
+//    Full 2-Stage Coolant-Driven ACC Start + MSCAN0 Window Roll-Down + EEPROM $1A/$3B F7
+//    Verified HCS12 CPU12 Applets (ZERO 0xBD / 0x39 68HC11 opcodes; reads $23A3 for 0x170 coolant):
+//      - Bank 1 (0x18000): 0x9C54 DID lookup hook -> JSR 0xBFA8 (0x16 BF A8) + 0xBFC0 7B descriptor
 //        pointing directly to spare MC9S12 hardware EEPROM 0x0FE0..0x0FEF ($27-gated!)
-//      - Bank 4 (0x48000): 0x839E Auto-Seat/Start hook -> CALL 0xBE70, PPAGE 0x05 (83 B)
+//      - Bank 2 (0x28000): 0xA1DE 10 Hz periodic climate hook -> JSR 0xBFD0 -> CALL 0xBEA8, PPAGE 0x05
+//      - Bank 4 (0x48000): 0x839E 0x310 Auto-Seat getter -> CALL 0xBE80, PPAGE 0x05
+//      - Bank 5 (0x58000): 0xBE70 default GunkModOptionBlock + 0xBE80 gate + 0xBEA8 2-stage state machine
+//      - Bank 6 (0x68000): 0xBEC0 Stage-1 / Stage-2 direct ACC climate RAM writer ($32B4..$32D8, zero $AE lockout)
+//      - Bank 8 (0x79E00): 0x9E80 MSCAN0 hardware TX (0x0140..0x017F) CPID 0x01 / 0x3E / dual 02 AE 00 door driver
 // =============================================================================
 namespace acc_hcs12 {
 
-static constexpr uint8_t kStock19C54[5] = {0xCCU, 0xBCU, 0x93U, 0x6CU, 0x80U};
-static constexpr uint8_t kPatch19C54[5] = {0xBDU, 0xBFU, 0xA8U, 0xA7U, 0xA7U}; // JSR 0xBFA8; NOP; NOP
+static constexpr uint8_t kStock19C54[5]      = {0xCCU, 0xBCU, 0x93U, 0x6CU, 0x80U};
+static constexpr uint8_t kPatch19C54[5]      = {0x16U, 0xBFU, 0xA8U, 0xA7U, 0xA7U}; // HCS12 JSR $BFA8; NOP; NOP
+static constexpr uint8_t kLegacyBd19C54[5]   = {0xBDU, 0xBFU, 0xA8U, 0xA7U, 0xA7U};
 
 static constexpr uint8_t kStub1BFA8[22] = {
   0xE6U, 0x85U, 0xC1U, 0xF7U, 0x26U, 0x0AU, 0xCCU, 0xBFU,
@@ -694,25 +682,539 @@ static constexpr uint8_t kDesc1BFC0[8] = {
   0xF7U, 0x0FU, 0xE0U, 0x10U, 0x01U, 0x03U, 0x01U, 0xFFU
 };
 
+static constexpr uint8_t kStock2A1DE[3] = {0xF6U, 0x32U, 0xB4U}; // LDAB $32B4 @ Bank 2 0x2A1DD..0x2A1DF
+static constexpr uint8_t kPatch2A1DE[3] = {0x16U, 0xBFU, 0xD0U}; // JSR  $BFD0 (HCS12 0x16 JSR)
+static constexpr uint8_t kStub2BFD0[8]  = {
+  0x4AU, 0xBEU, 0xA0U, 0x05U, // CALL $BEA0, $05 (10 Hz 2-Stage ACC Start Engine in Bank 5)
+  0xF6U, 0x32U, 0xB4U,        // LDAB $32B4      (sets Z flag identically to stock 0x2A1DE)
+  0x3DU                       // RTS
+};
+// Bank 2 @ 0x2BFD8..0x2BFF5 (30 B, PPAGE 0x02): computes 8-bit signature of ACC front-panel state in B
+static constexpr uint8_t kSubPanelSig2BFD8[30] = {
+  0xF6U, 0x32U, 0xB4U, 0xFBU, 0x32U, 0xB6U, 0x58U, 0xFBU, 0x32U, 0xB8U,
+  0xFBU, 0x32U, 0xBEU, 0x58U, 0xFBU, 0x32U, 0xCDU, 0xFBU, 0x32U, 0xCFU,
+  0xFBU, 0x32U, 0xD0U, 0xFBU, 0x32U, 0xD3U, 0xFBU, 0x32U, 0xD4U, 0x0AU
+};
+
 static constexpr uint8_t kStock4839E[10] = {
   0xF6U, 0x23U, 0xB3U, 0x55U, 0x55U, 0x55U, 0xC4U, 0x01U, 0x87U, 0x3DU
 };
 static constexpr uint8_t kPatch4839E[10] = {
-  0x4AU, 0xBEU, 0x80U, 0x05U, 0x3DU, 0xA7U, 0xA7U, 0xA7U, 0xA7U, 0xA7U
+  0x4AU, 0xBEU, 0x78U, 0x05U, 0x3DU, 0xA7U, 0xA7U, 0xA7U, 0xA7U, 0xA7U
 };
 
-// Sleigh-verified 91 B cave @ 0x5BE80:
-//   - Waits for post-crank VBAT >= 12.0 V (0x239A >= 0x78) and zero active flap calibration
-//     (0x286E == 0 && 0x28F4 == 0) before ACC Start engages (zero B0228 / B0413!)
-//   - Avoids any 0x2371 / $AE / 0x320 collisions while enforcing Speed == 0 (0x239F == 0)
-static constexpr uint8_t kCave5BE80[91] = {
-  0xCEU, 0x0FU, 0xE0U, 0xE6U, 0x00U, 0xC1U, 0x47U, 0x26U, 0x06U, 0xE6U, 0x01U, 0xC1U, 0x4BU, 0x27U, 0x03U, 0xCEU,
-  0xBEU, 0x70U, 0xA6U, 0x03U, 0x2AU, 0x3BU, 0xE6U, 0x04U, 0xC5U, 0x02U, 0x27U, 0x1BU, 0xB6U, 0x23U, 0x70U, 0x26U,
-  0x16U, 0xB6U, 0x23U, 0xB7U, 0x26U, 0x0CU, 0xB6U, 0x23U, 0x9FU, 0x26U, 0x0CU, 0xB6U, 0x23U, 0xA5U, 0xA1U, 0x05U,
-  0x25U, 0x05U, 0x86U, 0x01U, 0x7AU, 0x23U, 0x70U, 0xE6U, 0x04U, 0xC5U, 0x01U, 0x27U, 0x14U, 0xB6U, 0x28U, 0x6EU,
-  0x26U, 0x0FU, 0xB6U, 0x28U, 0xF4U, 0x26U, 0x0AU, 0xB6U, 0x23U, 0x9AU, 0x81U, 0x78U, 0x25U, 0x03U, 0x87U, 0xC7U,
-  0x0AU, 0xF6U, 0x23U, 0xB3U, 0x55U, 0x55U, 0x55U, 0xC4U, 0x01U, 0x87U, 0x0AU
-};
+// Bank 5 @ 0x5BE78..0x5BE9F (40 B): suppresses stock 0x310 auto-heated-seat when Gunk ACC Start is enabled
+inline void buildAccGate5BE80(std::vector<uint8_t> &c) {
+  c.clear();
+  auto emit = [&](std::initializer_list<uint8_t> il) { c.insert(c.end(), il.begin(), il.end()); };
+  emit({0x34U});                                     // PSHX
+  emit({0xCEU, 0x0FU, 0xE0U});                       // LDX  #$0FE0
+  emit({0xE6U, 0x00U, 0xC1U, 0x47U, 0x26U, 0x06U});  // LDAB 0,X; CMPB #'G'; BNE use_be68
+  emit({0xE6U, 0x01U, 0xC1U, 0x4BU, 0x27U, 0x03U});  // LDAB 1,X; CMPB #'K'; BEQ chk_en
+  emit({0xCEU, 0xBEU, 0x68U});                       // use_be68: LDX #$BE68
+  emit({0xA6U, 0x03U});                              // chk_en: LDAA 3,X
+  const size_t bplStock = c.size(); emit({0x2AU, 0x00U});
+  emit({0xE6U, 0x04U, 0xC5U, 0x03U});                // LDAB 4,X; BITB #$03
+  const size_t beqStock = c.size(); emit({0x27U, 0x00U});
+  emit({0x30U, 0x87U, 0xC7U, 0x0AU});                // PULX; CLRA; CLRB; RTC
+  const size_t lblStock = c.size();
+  c[bplStock + 1U] = static_cast<uint8_t>(lblStock - (bplStock + 2U));
+  c[beqStock + 1U] = static_cast<uint8_t>(lblStock - (beqStock + 2U));
+  emit({0x30U, 0xF6U, 0x23U, 0xB3U, 0x55U, 0x55U, 0x55U, 0xC4U, 0x01U, 0x87U, 0x0AU}); // stock 0x4839E + RTC
+  while (c.size() < 0x28U) c.push_back(0xA7U);       // pad cleanly to 0x5BEA0 (40 B)
+}
+
+// Bank 6 @ 0x6BEC0 (PPAGE 0x06): applies Stage 1 or Stage 2 climate state from unbanked SRAM $3A58..$3A5C
+inline bool buildAccStageApplier6BEC0(std::vector<uint8_t> &c) {
+  c.clear();
+  bool ok = true;
+  auto emit = [&](std::initializer_list<uint8_t> il) { c.insert(c.end(), il.begin(), il.end()); };
+  auto patchRel = [&](size_t relBytePos, size_t targetPos) {
+    const int d = static_cast<int>(targetPos) - static_cast<int>(relBytePos + 1U);
+    if (d < -128 || d > 127) ok = false;
+    c[relBytePos] = static_cast<uint8_t>(d & 0xFF);
+  };
+
+  // Fixed lookup tables at 0x6BEC0..0x6BED5 (22 bytes), entry point at 0x6BED6:
+  //   0x6BEC0: kFanBars[8] = {0, 1, 2, 3, 4, 5, 6, 8}
+  //   0x6BEC8: kAirCd[7]   = {0, 1, 5, 4, 6, 2, 0}
+  //   0x6BECF: kAirLed[7]  = {0x00, 0x04, 0x14, 0x10, 0x18, 0x08, 0x00}
+  emit({0x00U, 0x01U, 0x02U, 0x03U, 0x04U, 0x05U, 0x06U, 0x08U});
+  emit({0x00U, 0x01U, 0x05U, 0x04U, 0x06U, 0x02U, 0x00U});
+  emit({0x00U, 0x04U, 0x14U, 0x10U, 0x18U, 0x08U, 0x00U});
+
+  // Entry @ 0x6BED6 (A = isStage2; $3A58=flags, $3A59=tempCode, $3A5A=fanAir, $3A5B=switches, preserves X)
+  emit({0x34U});                           // PSHX
+  emit({0x7AU, 0x3AU, 0x5CU});             // STAA $3A5C (isStage2)
+  emit({0xC6U, 0x01U, 0x7BU, 0x32U, 0xB4U}); // LDAB #1; STAB $32B4 (wake ACC climate loop)
+
+  // 1) Cabin Temp ($3A59: 0=Keep, 1=LO, 2..28=15.0..28.0C, 29=HI)
+  emit({0xF6U, 0x3AU, 0x59U});
+  const size_t beqSkipTemp = c.size() + 1U; emit({0x27U, 0x00U});
+  emit({0x79U, 0x3AU, 0x5DU});             // CLR $3A5D (half-deg = 0)
+  emit({0xC1U, 0x01U});
+  const size_t bneNotLo = c.size() + 1U; emit({0x26U, 0x00U});
+  emit({0xCCU, 0xFFU, 0xF9U});             // LDD #$FFF9 (-7 = LO)
+  const size_t braStoreTemp1 = c.size() + 1U; emit({0x20U, 0x00U});
+
+  patchRel(bneNotLo, c.size());
+  emit({0xC1U, 0x1DU});                    // CMPB #29 (HI?)
+  const size_t bhsIsHi = c.size() + 1U; emit({0x24U, 0x00U});
+  emit({0xB7U, 0x10U, 0x84U, 0x01U, 0x7AU, 0x3AU, 0x5DU}); // TFR B,A; ANDA #1; STAA $3A5D
+  emit({0xC0U, 0x02U, 0x54U});             // SUBB #2; LSRB (0..13)
+  emit({0xC1U, 0x0CU, 0x23U, 0x02U, 0xC6U, 0x0CU}); // clamp <= 12 (+6 max numeric before HI)
+  emit({0xC0U, 0x06U, 0xB7U, 0x14U});      // SUBB #6; SEX B,D (-6..+6)
+  const size_t braStoreTemp2 = c.size() + 1U; emit({0x20U, 0x00U});
+
+  patchRel(bhsIsHi, c.size());
+  emit({0xCCU, 0x00U, 0x07U});             // LDD #$0007 (+7 = HI)
+
+  const size_t lblStoreTemp = c.size();
+  patchRel(braStoreTemp1, lblStoreTemp);
+  patchRel(braStoreTemp2, lblStoreTemp);
+  emit({0x7CU, 0x32U, 0xB5U, 0x7CU, 0x32U, 0xB7U});
+  emit({0xF6U, 0x3AU, 0x5DU, 0x87U, 0x7CU, 0x32U, 0xC5U, 0x7CU, 0x32U, 0xC7U});
+  emit({0xCCU, 0x00U, 0xFFU, 0x7CU, 0x32U, 0xB9U, 0x7CU, 0x32U, 0xBBU}); // auto-sync °F table 0xBCD9
+  patchRel(beqSkipTemp, c.size());
+
+  // 2) Fan Speed ($3A5A & 0x0F: 0..7=manual bars, 8=Auto, >=9=Keep)
+  emit({0xF6U, 0x3AU, 0x5AU, 0xC4U, 0x0FU, 0xC1U, 0x09U});
+  const size_t bhsSkipFan = c.size() + 1U; emit({0x24U, 0x00U});
+  emit({0xC1U, 0x08U});
+  const size_t bneManFan = c.size() + 1U; emit({0x26U, 0x00U});
+  emit({0xCCU, 0x00U, 0xFFU, 0x7CU, 0x32U, 0xBDU, 0x1DU, 0x32U, 0xB2U, 0x20U});
+  const size_t braDoneFan = c.size() + 1U; emit({0x20U, 0x00U});
+
+  patchRel(bneManFan, c.size());
+  emit({0x87U, 0xB7U, 0x45U, 0xE6U, 0xE2U, 0xBEU, 0xC0U, 0x87U});
+  emit({0x7CU, 0x32U, 0xBDU, 0x7CU, 0x32U, 0xC1U, 0x1CU, 0x32U, 0xB2U, 0x20U});
+
+  patchRel(bhsSkipFan, c.size());
+  patchRel(braDoneFan, c.size());
+
+  // 3) Airflow Distribution (($3A5A >> 4) & 0x0F: 0=Keep, 1..6 -> kAirCd/kAirLed)
+  emit({0xF6U, 0x3AU, 0x5AU, 0x54U, 0x54U, 0x54U, 0x54U});
+  const size_t beqSkipAir = c.size() + 1U; emit({0x27U, 0x00U});
+  emit({0xC1U, 0x06U});
+  const size_t bhiSkipAir = c.size() + 1U; emit({0x22U, 0x00U});
+  emit({0x87U, 0xB7U, 0x45U});
+  emit({0xE6U, 0xE2U, 0xBEU, 0xC8U, 0x7BU, 0x32U, 0xCDU, 0x7BU, 0x32U, 0xCEU});
+  emit({0x1DU, 0x32U, 0xB1U, 0x1CU, 0xE6U, 0xE2U, 0xBEU, 0xCFU, 0xFAU, 0x32U, 0xB1U, 0x7BU, 0x32U, 0xB1U});
+  patchRel(beqSkipAir, c.size());
+  patchRel(bhiSkipAir, c.size());
+
+  // 4) A/C ($3A5B & 0x03: 0=OFF/ECON[$32D0=2], 1=ON[$32D0=0], 2=Keep)
+  emit({0xF6U, 0x3AU, 0x5BU, 0xC4U, 0x03U, 0xC1U, 0x02U});
+  const size_t bhsSkipAc = c.size() + 1U; emit({0x24U, 0x00U});
+  emit({0xC1U, 0x00U});
+  const size_t bneAcOn = c.size() + 1U; emit({0x26U, 0x00U});
+  emit({0xC6U, 0x02U, 0x7BU, 0x32U, 0xD0U, 0x7BU, 0x32U, 0xD1U, 0x20U, 0x06U});
+  patchRel(bneAcOn, c.size());
+  emit({0x79U, 0x32U, 0xD0U, 0x79U, 0x32U, 0xD1U});
+  patchRel(bhsSkipAc, c.size());
+
+  // 5) Recirc (($3A5B >> 2) & 0x03: 0=Fresh[$32CF=1], 1=Recirc[$32CF=2], 2=Keep)
+  emit({0xF6U, 0x3AU, 0x5BU, 0x54U, 0x54U, 0xC4U, 0x03U, 0xC1U, 0x02U});
+  const size_t bhsSkipRec = c.size() + 1U; emit({0x24U, 0x00U});
+  emit({0xC1U, 0x00U});
+  const size_t bneRecOn = c.size() + 1U; emit({0x26U, 0x00U});
+  emit({0xC6U, 0x01U, 0x7BU, 0x32U, 0xCFU, 0x1DU, 0x32U, 0xB1U, 0x20U, 0x20U, 0x09U});
+  patchRel(bneRecOn, c.size());
+  emit({0xC6U, 0x02U, 0x7BU, 0x32U, 0xCFU, 0x1CU, 0x32U, 0xB1U, 0x20U});
+  patchRel(bhsSkipRec, c.size());
+
+  // 6) Rear Defrost (Stage 1: bit4 OFF/ON; Stage 2: bits5..4 OFF/ON/Keep)
+  emit({0xF6U, 0x3AU, 0x5BU, 0x54U, 0x54U, 0x54U, 0x54U, 0xF7U, 0x3AU, 0x5CU});
+  const size_t bneRdefStg2 = c.size() + 1U; emit({0x26U, 0x00U});
+  emit({0xC4U, 0x01U, 0x20U, 0x06U});
+  patchRel(bneRdefStg2, c.size());
+  emit({0xC4U, 0x03U, 0xC1U, 0x02U});
+  const size_t bhsSkipRdef = c.size() + 1U; emit({0x24U, 0x00U});
+  emit({0xC1U, 0x00U});
+  const size_t bneRdefOn = c.size() + 1U; emit({0x26U, 0x00U});
+  emit({0x1DU, 0x32U, 0xD5U, 0x01U, 0x79U, 0x32U, 0xD8U, 0x20U, 0x09U});
+  patchRel(bneRdefOn, c.size());
+  emit({0x1CU, 0x32U, 0xD5U, 0x01U, 0xC6U, 0x01U, 0x7BU, 0x32U, 0xD8U});
+  patchRel(bhsSkipRdef, c.size());
+
+  emit({0x30U, 0x0AU}); // PULX; RTC (294 B total <= 320 B Bank 6 cave!)
+  return ok;
+}
+
+// Bank 3 @ 0x3BFA0..0x3BFFF (PPAGE 0x03, 96 B capacity):
+//   Entry @ 0x3BFA0 (CALL $BFA0, $03, A = isStage2): LHD/RHD ($23A9) + SRS 0x070 ($2393) Heated Seats
+inline bool buildAccSeats3BFA0(std::vector<uint8_t> &c) {
+  c.clear();
+  bool ok = true;
+  auto emit = [&](std::initializer_list<uint8_t> il) { c.insert(c.end(), il.begin(), il.end()); };
+  auto patchRel = [&](size_t relBytePos, size_t targetPos) {
+    const int d = static_cast<int>(targetPos) - static_cast<int>(relBytePos + 1U);
+    if (d < -128 || d > 127) ok = false;
+    c[relBytePos] = static_cast<uint8_t>(d & 0xFF);
+  };
+
+  emit({0x7AU, 0x3AU, 0x5CU}); // STAA $3A5C (isStage2)
+  emit({0xF6U, 0x3AU, 0x5BU, 0xF7U, 0x3AU, 0x5CU});
+  const size_t bneSeatStg2 = c.size() + 1U; emit({0x26U, 0x00U});
+  emit({0x54U, 0x54U, 0x54U, 0x54U, 0x54U, 0xC4U, 0x03U});
+  const size_t braApplySeat = c.size() + 1U; emit({0x20U, 0x00U});
+
+  patchRel(bneSeatStg2, c.size());
+  emit({0x54U, 0x54U, 0x54U, 0x54U, 0x54U, 0x54U, 0xC4U, 0x03U});
+  const size_t beqSkipSeat = c.size() + 1U; emit({0x27U, 0x00U});
+  emit({0x53U});
+
+  patchRel(braApplySeat, c.size());
+  emit({0x1DU, 0x32U, 0xD5U, 0x06U});
+  const size_t brsetRhdSeat = c.size() + 4U; emit({0x1EU, 0x23U, 0xA9U, 0x80U, 0x00U});
+  emit({0x7BU, 0x32U, 0xD3U});
+  const size_t brclrPassEn1  = c.size() + 4U; emit({0x1FU, 0x3AU, 0x58U, 0x20U, 0x00U});
+  const size_t brclrPassOcc1 = c.size() + 4U; emit({0x1FU, 0x23U, 0x93U, 0x20U, 0x00U});
+  emit({0x7BU, 0x32U, 0xD4U});
+  const size_t braSeatDone = c.size() + 1U; emit({0x20U, 0x00U});
+
+  patchRel(brsetRhdSeat, c.size());
+  emit({0x7BU, 0x32U, 0xD4U});
+  const size_t brclrPassEn2  = c.size() + 4U; emit({0x1FU, 0x3AU, 0x58U, 0x20U, 0x00U});
+  const size_t brclrPassOcc2 = c.size() + 4U; emit({0x1FU, 0x23U, 0x93U, 0x20U, 0x00U});
+  emit({0x7BU, 0x32U, 0xD3U});
+
+  const size_t lblSeatDone = c.size();
+  patchRel(beqSkipSeat, lblSeatDone);
+  patchRel(brclrPassEn1, lblSeatDone);
+  patchRel(brclrPassOcc1, lblSeatDone);
+  patchRel(braSeatDone, lblSeatDone);
+  patchRel(brclrPassEn2, lblSeatDone);
+  patchRel(brclrPassOcc2, lblSeatDone);
+  emit({0x0AU}); // RTC (76 B total <= 96 B Bank 3 cave!)
+  return ok;
+}
+
+// Bank 8 @ 0x79E70..0x79FFF (PPAGE 0x07, win 0x9E70, 400 B capacity):
+//   - 0x9E70..0x9E93: 9440 door CAN IDs (0x243, 0x248, 0x24A, 0x24B << 5) & CPID 0x01 / 0x3E / 02 AE 00 tables
+//   - 0x9E94..0x9EFE: local JSR $9E94 atomic MSCAN0 TX driver (0x0140..0x017F)
+//   - 0x9EFF..0x9F03: tblWinTicks[5] = {0, 3, 8, 15, 34}
+//   - Entry 1 @ 0x9F08 (CALL $9F08, $07): 10 Hz Window Roll-Down tick, speed abort & mandatory dual 02 AE 00 release
+//   - Entry 2 @ 0x9F60 (CALL $9F60, $07): Stage 2 Climate + Seats + MSCAN0 Window Roll-Down Arming
+inline bool buildAccWinTx79E70(std::vector<uint8_t> &c) {
+  c.clear();
+  bool ok = true;
+  static constexpr uint16_t kBase = 0x9E70U;
+  auto emit = [&](std::initializer_list<uint8_t> il) { c.insert(c.end(), il.begin(), il.end()); };
+  auto patchRel = [&](size_t relBytePos, size_t targetPos) {
+    const int d = static_cast<int>(targetPos) - static_cast<int>(relBytePos + 1U);
+    if (d < -128 || d > 127) ok = false;
+    c[relBytePos] = static_cast<uint8_t>(d & 0xFF);
+  };
+
+  // Fixed tables at 0x9E70..0x9E93 (36 bytes):
+  emit({0x01U, 0x02U, 0x04U, 0x08U});
+  emit({0x48U, 0x60U, 0x49U, 0x00U, 0x49U, 0x40U, 0x49U, 0x60U});
+  emit({0x02U, 0xAEU, 0x00U, 0x00U, 0x00U, 0x00U});
+  emit({0x01U, 0x3EU, 0x00U, 0x00U, 0x00U, 0x00U});
+  emit({0x06U, 0xAEU, 0x01U, 0x20U, 0x00U, 0x60U});
+  emit({0x06U, 0xAEU, 0x01U, 0x08U, 0x00U, 0x18U});
+
+  // Local subroutine subTxDoors @ 0x9E94 (JSR $9E94 within Bank 8; A = cmd 0..3, $3A57 = doorMask; ends in RTS 0x3D)
+  const uint16_t subTxAddr = static_cast<uint16_t>(kBase + c.size());
+  const size_t brsetCanSleep = c.size() + 4U; emit({0x1EU, 0x01U, 0x41U, 0x03U, 0x00U});
+  emit({0x34U, 0x35U});
+  emit({0xC6U, 0x06U, 0x12U});
+  const uint16_t payAddr = static_cast<uint16_t>(kBase + 0x0CU);
+  emit({0xC3U, static_cast<uint8_t>(payAddr >> 8U), static_cast<uint8_t>(payAddr & 0xFFU), 0xB7U, 0x46U});
+  emit({0x79U, 0x3AU, 0x5DU});
+
+  const size_t lblDoorLoop = c.size();
+  emit({0xF6U, 0x3AU, 0x5DU, 0x87U, 0xB7U, 0x45U});
+  emit({0xE6U, 0xE2U, 0x9EU, 0x70U, 0xF5U, 0x3AU, 0x57U}); // LDAB $9E70,X; BITB $3A57
+  const size_t beqNextDoor = c.size() + 1U; emit({0x27U, 0x00U});
+
+  emit({0xCEU, 0x10U, 0x00U});
+  const size_t lblWaitTx = c.size();
+  const size_t brsetGotTx = c.size() + 4U; emit({0x1EU, 0x01U, 0x46U, 0x07U, 0x00U});
+  emit({0x09U});
+  const size_t bneWaitTx = c.size() + 1U; emit({0x26U, 0x00U});
+  patchRel(bneWaitTx, lblWaitTx);
+  const size_t braTxTimeout = c.size() + 1U; emit({0x20U, 0x00U});
+
+  patchRel(brsetGotTx, c.size());
+  emit({0xB7U, 0x20U, 0x36U, 0x14U, 0x10U}); // TFR CCR,A; PSHA; ORCC #$10 (zero 0x39!)
+  emit({0xB6U, 0x01U, 0x46U, 0x84U, 0x07U});
+  const size_t beqAbortCcr = c.size() + 1U; emit({0x27U, 0x00U});
+  emit({0x7AU, 0x01U, 0x4AU, 0xB6U, 0x01U, 0x4AU, 0x36U});
+  emit({0xF6U, 0x3AU, 0x5DU, 0x58U, 0x87U, 0xB7U, 0x45U});
+  emit({0xECU, 0xE2U, 0x9EU, 0x74U, 0x7CU, 0x01U, 0x70U}); // IDR0:IDR1 = kDoorSh5Be[doorIdx]
+  emit({0x87U, 0xC7U, 0x7CU, 0x01U, 0x72U, 0x7CU, 0x01U, 0x7AU});
+  emit({0xECU, 0x40U, 0x7CU, 0x01U, 0x74U, 0xECU, 0x42U, 0x7CU, 0x01U, 0x76U, 0xECU, 0x44U, 0x7CU, 0x01U, 0x78U});
+  emit({0xCCU, 0x08U, 0x80U, 0x7CU, 0x01U, 0x7CU});
+  emit({0x32U, 0x7AU, 0x01U, 0x46U});
+
+  patchRel(beqAbortCcr, c.size());
+  emit({0x32U, 0xB7U, 0x02U});
+
+  const size_t lblNextDoor = c.size();
+  patchRel(beqNextDoor, lblNextDoor);
+  patchRel(braTxTimeout, lblNextDoor);
+  emit({0x72U, 0x3AU, 0x5DU, 0xF6U, 0x3AU, 0x5DU, 0xC1U, 0x04U});
+  const size_t bloDoorLoop = c.size() + 1U; emit({0x25U, 0x00U});
+  patchRel(bloDoorLoop, lblDoorLoop);
+  emit({0x31U, 0x30U});
+  patchRel(brsetCanSleep, c.size());
+  emit({0x3DU}); // RTS
+
+  const uint16_t wtAddr = static_cast<uint16_t>(kBase + c.size());
+  emit({0x00U, 0x03U, 0x08U, 0x0FU, 0x22U}); // tblWinTicks[5] (offset 164..168)
+  if (c.size() > 0xB0U) ok = false;
+  while (c.size() < 0xB0U) c.push_back(0xA7U); // pad to fixed 0x9F20!
+
+  // Entry 1 @ 0x9F20 (CALL $9F20, $07): 10 Hz Window Roll-Down tick & dual 02 AE 00 release
+  emit({0xF6U, 0x3AU, 0x54U});
+  const size_t beqWinIdle = c.size() + 1U; emit({0x27U, 0x00U});
+  emit({0xC1U, 0x02U});
+  const size_t bneWinRoll = c.size() + 1U; emit({0x26U, 0x00U});
+  emit({0x87U, 0x16U, static_cast<uint8_t>(subTxAddr >> 8U), static_cast<uint8_t>(subTxAddr & 0xFFU)}); // 2nd 02 AE 00!
+  emit({0x79U, 0x3AU, 0x54U, 0x0AU});
+
+  patchRel(bneWinRoll, c.size());
+  emit({0xFCU, 0x23U, 0x9DU, 0x26U, 0x05U});
+  const size_t brclrIgnOffAbort = c.size() + 4U; emit({0x1FU, 0x23U, 0x91U, 0x0CU, 0x00U});
+  emit({0xF6U, 0x3AU, 0x58U, 0xC5U, 0x04U});
+  const size_t beqUnder15 = c.size() + 1U; emit({0x27U, 0x00U});
+  emit({0xFCU, 0x23U, 0x9FU});
+  const size_t bneAbortWin1 = c.size() + 1U; emit({0x26U, 0x00U});
+  const size_t braChkWinTick = c.size() + 1U; emit({0x20U, 0x00U});
+  patchRel(beqUnder15, c.size());
+  emit({0xFCU, 0x23U, 0x9FU, 0x8CU, 0x00U, 0xF1U});
+  const size_t bhsAbortWin2 = c.size() + 1U; emit({0x24U, 0x00U});
+
+  patchRel(braChkWinTick, c.size());
+  emit({0x73U, 0x3AU, 0x55U});
+  const size_t beqRelWin = c.size() + 1U; emit({0x27U, 0x00U});
+  emit({0x72U, 0x3AU, 0x56U, 0xF6U, 0x3AU, 0x56U, 0xC4U, 0x03U});
+  const size_t bneWinDone2 = c.size() + 1U; emit({0x26U, 0x00U});
+  emit({0x86U, 0x01U, 0x16U, static_cast<uint8_t>(subTxAddr >> 8U), static_cast<uint8_t>(subTxAddr & 0xFFU)}); // 01 3E 00
+  emit({0x0AU});
+
+  const size_t lblAbortOrRelWin = c.size();
+  patchRel(brclrIgnOffAbort, lblAbortOrRelWin);
+  patchRel(bneAbortWin1, lblAbortOrRelWin);
+  patchRel(bhsAbortWin2, lblAbortOrRelWin);
+  patchRel(beqRelWin, lblAbortOrRelWin);
+  emit({0x87U, 0x16U, static_cast<uint8_t>(subTxAddr >> 8U), static_cast<uint8_t>(subTxAddr & 0xFFU)}); // 1st 02 AE 00!
+  emit({0xC6U, 0x02U, 0x7BU, 0x3AU, 0x54U});
+
+  const size_t lblWinTickRet = c.size();
+  patchRel(beqWinIdle, lblWinTickRet);
+  patchRel(bneWinDone2, lblWinTickRet);
+  emit({0x0AU});
+
+  if (c.size() > 0x108U) ok = false;
+  while (c.size() < 0x108U) c.push_back(0xA7U); // pad to fixed 0x9F78!
+
+  // Entry 2 @ 0x9F78 (CALL $9F78, $07): Apply Stage 2 ($3A59..$3A5B) + Arm MSCAN0 Window Roll-Down ($3A5E)
+  emit({0x34U});                                     // PSHX
+  emit({0x86U, 0x01U, 0x4AU, 0xBEU, 0xD6U, 0x06U});   // LDAA #1; CALL $BED6, $06 (Temp/Fan/Air/AC/Recirc/RDef)
+  emit({0x86U, 0x01U, 0x4AU, 0xBFU, 0xA0U, 0x03U});   // LDAA #1; CALL $BFA0, $03 (Stage 2 Heated Seats)
+
+  emit({0xF6U, 0x3AU, 0x5EU, 0x54U, 0x54U, 0x54U, 0xC4U, 0x0FU}); // doorMask
+  const size_t beqNoWin = c.size() + 1U; emit({0x27U, 0x00U});
+  emit({0x7BU, 0x3AU, 0x5DU});
+  emit({0xF6U, 0x3AU, 0x5EU, 0xC4U, 0x07U});                      // winMode
+  const size_t beqWinMode0 = c.size() + 1U; emit({0x27U, 0x00U});
+  emit({0xC1U, 0x04U});
+  const size_t bhiWinModeBad = c.size() + 1U; emit({0x22U, 0x00U});
+  emit({0xB6U, 0x3AU, 0x58U, 0x85U, 0x04U});                      // parkedOnlyWindows?
+  const size_t beqStartUnder15 = c.size() + 1U; emit({0x27U, 0x00U});
+  emit({0x37U, 0xFCU, 0x23U, 0x9FU, 0x33U});
+  const size_t bneSkipWinSpd1 = c.size() + 1U; emit({0x26U, 0x00U});
+  const size_t braSpdOkWin = c.size() + 1U; emit({0x20U, 0x00U});
+  patchRel(beqStartUnder15, c.size());
+  emit({0x37U, 0xFCU, 0x23U, 0x9FU, 0x8CU, 0x00U, 0xF1U, 0x33U});
+  const size_t bhsSkipWinSpd2 = c.size() + 1U; emit({0x24U, 0x00U});
+
+  patchRel(braSpdOkWin, c.size());
+  emit({0x87U, 0xB7U, 0x45U});
+  emit({0xE6U, 0xE2U, static_cast<uint8_t>(wtAddr >> 8U), static_cast<uint8_t>(wtAddr & 0xFFU), 0x7BU, 0x3AU, 0x55U});
+  emit({0x18U, 0x0CU, 0x3AU, 0x5DU, 0x3AU, 0x57U});
+  emit({0x79U, 0x3AU, 0x56U, 0xC6U, 0x01U, 0x7BU, 0x3AU, 0x54U});
+  emit({0x86U, 0x02U});
+  const size_t brclrLhdWin = c.size() + 4U; emit({0x1FU, 0x23U, 0xA9U, 0x80U, 0x00U});
+  emit({0x86U, 0x03U});
+  patchRel(brclrLhdWin, c.size());
+  emit({0x16U, static_cast<uint8_t>(subTxAddr >> 8U), static_cast<uint8_t>(subTxAddr & 0xFFU)});
+
+  const size_t lblStg2Done = c.size();
+  patchRel(beqNoWin, lblStg2Done);
+  patchRel(beqWinMode0, lblStg2Done);
+  patchRel(bhiWinModeBad, lblStg2Done);
+  patchRel(bneSkipWinSpd1, lblStg2Done);
+  patchRel(bhsSkipWinSpd2, lblStg2Done);
+  emit({0x4AU, 0xBFU, 0xD8U, 0x02U, 0x7BU, 0x3AU, 0x53U}); // snapshot panelSig
+  emit({0x79U, 0x3AU, 0x52U, 0xC6U, 0x03U, 0x7BU, 0x3AU, 0x51U});
+  emit({0x30U, 0x0AU}); // PULX; RTC (~332 B total <= 400 B Bank 8 cave!)
+  return ok;
+}
+
+// Bank 5 @ 0x5BEA0..0x5BFFF (PPAGE 0x05, 352 B capacity):
+//   10 Hz 2-Stage Coolant-Driven ($23A3) ACC Start State Machine (343 B <= 352 B!)
+inline bool buildAccEngine5BEA8(std::vector<uint8_t> &c) {
+  c.clear();
+  bool ok = true;
+  auto emit = [&](std::initializer_list<uint8_t> il) { c.insert(c.end(), il.begin(), il.end()); };
+  auto patchRel = [&](size_t relBytePos, size_t targetPos) {
+    const int d = static_cast<int>(targetPos) - static_cast<int>(relBytePos + 1U);
+    if (d < -128 || d > 127) ok = false;
+    c[relBytePos] = static_cast<uint8_t>(d & 0xFF);
+  };
+  auto patchRel16 = [&](size_t hiPos, size_t targetPos) {
+    const int16_t d = static_cast<int16_t>(static_cast<int>(targetPos) - static_cast<int>(hiPos + 2U));
+    c[hiPos]     = static_cast<uint8_t>((static_cast<uint16_t>(d) >> 8U) & 0xFFU);
+    c[hiPos + 1] = static_cast<uint8_t>(static_cast<uint16_t>(d) & 0xFFU);
+  };
+
+  emit({0x34U, 0x35U}); // PSHX; PSHY
+
+  // 1) Lazy-init zero-ref SRAM $3A50..$3A56
+  emit({0xF6U, 0x3AU, 0x50U, 0xC1U, 0xA6U});
+  const size_t beqInited = c.size() + 1U; emit({0x27U, 0x00U});
+  emit({0x87U, 0xC7U, 0x7CU, 0x3AU, 0x51U, 0x7CU, 0x3AU, 0x53U, 0x7CU, 0x3AU, 0x55U});
+  emit({0xC6U, 0xA6U, 0x7BU, 0x3AU, 0x50U});
+  patchRel(beqInited, c.size());
+
+  // 2) Point X to EEPROM $0FE0 if valid 'GK', else Bank 5 Flash $BE68
+  emit({0xCEU, 0x0FU, 0xE0U, 0xE6U, 0x00U, 0xC1U, 0x47U, 0x26U, 0x06U, 0xE6U, 0x01U, 0xC1U, 0x4BU, 0x27U, 0x03U,
+        0xCEU, 0xBEU, 0x68U});
+
+  // 3) Mirror flags (4,X -> $3A58) & param7 (12,X -> $3A5E) and service active Window Roll-Down
+  emit({0x18U, 0x0DU, 0x04U, 0x3AU, 0x58U,
+        0x18U, 0x0DU, 0x0CU, 0x3AU, 0x5EU,
+        0x4AU, 0x9FU, 0x20U, 0x07U}); // CALL $9F20, $07
+
+  // 4) Master Enable & RPM==0 / Key-OFF Reset
+  emit({0xA6U, 0x03U});
+  const size_t bplResetExit = c.size() + 1U; emit({0x2AU, 0x00U});
+  emit({0xE6U, 0x04U, 0xC5U, 0x03U});
+  const size_t beqResetExit = c.size() + 1U; emit({0x27U, 0x00U});
+
+  emit({0xFCU, 0x23U, 0x9DU});
+  const size_t bneRpmRunning = c.size() + 1U; emit({0x26U, 0x00U});
+  const size_t brclrIgnReset = c.size() + 4U; emit({0x1FU, 0x23U, 0x91U, 0x0CU, 0x00U});
+  emit({0xF6U, 0x3AU, 0x51U, 0xC1U, 0x01U});
+  const size_t blsResetNow = c.size() + 1U; emit({0x23U, 0x00U});
+  emit({0x72U, 0x3AU, 0x52U, 0xF6U, 0x3AU, 0x52U, 0xC1U, 0x0AU});
+  const size_t bloWaitTen = c.size() + 1U; emit({0x25U, 0x00U});
+
+  const size_t lblResetState = c.size();
+  patchRel(bplResetExit, lblResetState);
+  patchRel(beqResetExit, lblResetState);
+  patchRel(brclrIgnReset, lblResetState);
+  patchRel(blsResetNow, lblResetState);
+  emit({0x87U, 0xC7U, 0x7CU, 0x3AU, 0x51U});
+
+  const size_t lblRetTop = c.size();
+  patchRel(bloWaitTen, lblRetTop);
+  emit({0x31U, 0x30U, 0x0AU}); // shared early return: PULY; PULX; RTC
+
+  // 5) Engine Running
+  patchRel(bneRpmRunning, c.size());
+  emit({0xF6U, 0x3AU, 0x51U});
+  const size_t bneNotPhase0 = c.size() + 1U; emit({0x26U, 0x00U});
+  emit({0xFCU, 0x23U, 0x9DU, 0x8CU, 0x03U, 0x84U}); // RPM > 900?
+  emit({0x23U, 0x00U}); patchRel(c.size() - 1U, lblRetTop); // BLS -> lblRetTop
+  emit({0x4AU, 0xBFU, 0xD8U, 0x02U, 0x7BU, 0x3AU, 0x53U});
+  emit({0x79U, 0x3AU, 0x52U, 0xC6U, 0x01U, 0x7BU, 0x3AU, 0x51U});
+  emit({0x20U, 0x00U}); patchRel(c.size() - 1U, lblRetTop); // BRA -> lblRetTop
+
+  patchRel(bneNotPhase0, c.size());
+  emit({0xC1U, 0x03U});
+  const size_t bloNotPhase3 = c.size() + 1U; emit({0x25U, 0x00U});
+  emit({0x79U, 0x3AU, 0x52U});
+  emit({0x20U, 0x00U}); patchRel(c.size() - 1U, lblRetTop);
+  patchRel(bloNotPhase3, c.size());
+
+  // Front-panel Touch-to-Cancel (flags bit 0x08)
+  emit({0xE6U, 0x04U, 0xC5U, 0x08U});
+  const size_t beqNoTouchChk = c.size() + 1U; emit({0x27U, 0x00U});
+  emit({0x4AU, 0xBFU, 0xD8U, 0x02U, 0xF1U, 0x3AU, 0x53U});
+  const size_t beqNoTouch = c.size() + 1U; emit({0x27U, 0x00U});
+  emit({0xC6U, 0x03U, 0x7BU, 0x3AU, 0x51U});
+  emit({0x20U, 0x00U}); patchRel(c.size() - 1U, lblRetTop);
+
+  patchRel(beqNoTouchChk, c.size());
+  patchRel(beqNoTouch, c.size());
+
+  emit({0xF6U, 0x3AU, 0x51U, 0xC1U, 0x01U});
+  const size_t lbnePhase2 = c.size() + 2U; emit({0x18U, 0x26U, 0x00U, 0x00U});
+
+  // Phase 1: RPM > 900 for param8 ticks + VBAT>=12.0V + Flaps Idle
+  emit({0xFCU, 0x23U, 0x9DU, 0x8CU, 0x03U, 0x84U});
+  const size_t bhiRpmOkP1 = c.size() + 1U; emit({0x22U, 0x00U});
+  emit({0x79U, 0x3AU, 0x52U});
+  emit({0x20U, 0x00U}); patchRel(c.size() - 1U, lblRetTop);
+
+  patchRel(bhiRpmOkP1, c.size());
+  emit({0xE6U, 0x0DU, 0x26U, 0x02U, 0xC6U, 0x1EU});
+  emit({0xB6U, 0x3AU, 0x52U, 0x18U, 0x11U});
+  const size_t bhsDelayDone = c.size() + 1U; emit({0x24U, 0x00U});
+  emit({0x72U, 0x3AU, 0x52U});
+  emit({0x20U, 0x00U}); patchRel(c.size() - 1U, lblRetTop);
+
+  patchRel(bhsDelayDone, c.size());
+  emit({0xF6U, 0x23U, 0x9AU, 0xC1U, 0x78U});
+  emit({0x25U, 0x00U}); patchRel(c.size() - 1U, lblRetTop); // BLO -> lblRetTop
+  emit({0xF6U, 0x28U, 0x6EU, 0xFAU, 0x28U, 0xF4U});
+  emit({0x26U, 0x00U}); patchRel(c.size() - 1U, lblRetTop); // BNE -> lblRetTop
+
+  // Skip Stage 1 if coolant ($23A3) is already >= param0
+  emit({0xE6U, 0x04U, 0xC4U, 0x12U, 0xC1U, 0x12U});
+  const size_t bneDoStage1 = c.size() + 1U; emit({0x26U, 0x00U});
+  const size_t brsetCltInv1 = c.size() + 4U; emit({0x1EU, 0x23U, 0xA2U, 0x04U, 0x00U});
+  emit({0xF6U, 0x23U, 0xA3U});
+  const size_t beqCltZero1 = c.size() + 1U; emit({0x27U, 0x00U});
+  emit({0xC1U, 0xFFU});
+  const size_t beqCltFf1 = c.size() + 1U; emit({0x27U, 0x00U});
+  emit({0xE1U, 0x05U});
+  const size_t lbhsJumpStage2 = c.size() + 2U; emit({0x18U, 0x24U, 0x00U, 0x00U});
+
+  const size_t lblDoStage1 = c.size();
+  patchRel(bneDoStage1, lblDoStage1);
+  patchRel(brsetCltInv1, lblDoStage1);
+  patchRel(beqCltZero1, lblDoStage1);
+  patchRel(beqCltFf1, lblDoStage1);
+  emit({0xE6U, 0x04U, 0xC5U, 0x01U});
+  const size_t beqSkipStg1Call = c.size() + 1U; emit({0x27U, 0x00U});
+  emit({0xECU, 0x06U, 0x7CU, 0x3AU, 0x59U, 0xE6U, 0x08U, 0x7BU, 0x3AU, 0x5BU});
+  emit({0x87U, 0x4AU, 0xBEU, 0xD6U, 0x06U});
+  emit({0x87U, 0x4AU, 0xBFU, 0xA0U, 0x03U});
+  patchRel(beqSkipStg1Call, c.size());
+  emit({0x4AU, 0xBFU, 0xD8U, 0x02U, 0x7BU, 0x3AU, 0x53U});
+  emit({0x79U, 0x3AU, 0x52U});
+  emit({0xC6U, 0x02U, 0xA6U, 0x04U, 0x85U, 0x02U, 0x26U, 0x02U, 0xC6U, 0x03U, 0x7BU, 0x3AU, 0x51U});
+  const size_t lblMidRet = c.size();
+  emit({0x31U, 0x30U, 0x0AU});
+
+  // Phase 2: Wait for $23A3 (0x170 Coolant_C + 40) >= param0 (5,X)
+  patchRel16(lbnePhase2, c.size());
+  emit({0x79U, 0x3AU, 0x52U});
+  emit({0xF6U, 0x23U, 0x9AU, 0xC1U, 0x78U});
+  emit({0x25U, 0x00U}); patchRel(c.size() - 1U, lblMidRet);
+  emit({0xF6U, 0x28U, 0x6EU, 0xFAU, 0x28U, 0xF4U});
+  emit({0x26U, 0x00U}); patchRel(c.size() - 1U, lblMidRet);
+  emit({0x1EU, 0x23U, 0xA2U, 0x04U, 0x00U}); patchRel(c.size() - 1U, lblMidRet);
+  emit({0xF6U, 0x23U, 0xA3U});
+  emit({0x27U, 0x00U}); patchRel(c.size() - 1U, lblMidRet);
+  emit({0xC1U, 0xFFU});
+  emit({0x27U, 0x00U}); patchRel(c.size() - 1U, lblMidRet);
+  emit({0xE1U, 0x05U});
+  emit({0x25U, 0x00U}); patchRel(c.size() - 1U, lblMidRet);
+
+  // Trigger Stage 2 + Optional MSCAN0 Window Roll-Down via Bank 8 $9F78!
+  patchRel16(lbhsJumpStage2, c.size());
+  emit({0xECU, 0x09U, 0x7CU, 0x3AU, 0x59U, 0xE6U, 0x0BU, 0x7BU, 0x3AU, 0x5BU});
+  emit({0x4AU, 0x9FU, 0x78U, 0x07U}); // CALL $9F78, $07
+  emit({0x31U, 0x30U, 0x0AU});
+  return ok;
+}
 
 } // namespace acc_hcs12
 
@@ -739,36 +1241,53 @@ inline bool buildPatchedAcc12758248Ca(const std::vector<uint8_t> &inGbf,
     }
   }
 
-  // Locate 0x200-aligned file offsets of Bank 1 (0x18000), Bank 4 (0x48000), and Bank 5 (0x58000)
+  // Locate 0x200-aligned file offsets of Bank 1, Bank 2, Bank 3, Bank 4, Bank 5, Bank 6, and Bank 8
   size_t fOff = 84U;
-  size_t b1Off = 0U, b4Off = 0U, b5Off = 0U;
+  size_t b1Off = 0U, b2Off = 0U, b3Off = 0U, b4Off = 0U, b5Off = 0U, b6Off = 0U, b8Off = 0U;
   for (int r = 0; r < 9; ++r) {
     const uint32_t addr = rdBe32(&inGbf[12 + r * 8]);
     const uint32_t sz   = rdBe32(&inGbf[16 + r * 8]);
     const size_t al     = ((size_t)sz + 511U) / 512U * 512U;
     if (addr == 0x18000UL) b1Off = fOff;
+    if (addr == 0x28000UL) b2Off = fOff;
+    if (addr == 0x38000UL) b3Off = fOff;
     if (addr == 0x48000UL) b4Off = fOff;
     if (addr == 0x58000UL) b5Off = fOff;
+    if (addr == 0x68000UL) b6Off = fOff;
+    if (addr == 0x79E00UL) b8Off = fOff;
     fOff += al;
   }
-  if (!b1Off || !b4Off || !b5Off || fOff != kAcc12758248CaGbfBytes) {
+  if (!b1Off || !b2Off || !b3Off || !b4Off || !b5Off || !b6Off || !b8Off || fOff != kAcc12758248CaGbfBytes) {
     outErr = L"Fail-Closed Bank Layout Mismatch in 12758248CA GBF.";
     return false;
   }
 
   std::vector<uint8_t> stock = inGbf;
-  if (memcmp(stock.data() + b1Off + 0x1C54U, acc_hcs12::kPatch19C54, 5U) == 0) {
+  if (memcmp(stock.data() + b1Off + 0x1C54U, acc_hcs12::kPatch19C54, 5U) == 0 ||
+      memcmp(stock.data() + b1Off + 0x1C54U, acc_hcs12::kLegacyBd19C54, 5U) == 0) {
     memcpy(stock.data() + b1Off + 0x1C54U, acc_hcs12::kStock19C54, 5U);
     memset(stock.data() + b1Off + 0x3FA4U, 0xFF, 0x4000U - 0x3FA4U);
+    memcpy(stock.data() + b2Off + 0x21DDU, acc_hcs12::kStock2A1DE, 3U);
+    memset(stock.data() + b2Off + 0x3FC5U, 0xFF, 0x4000U - 0x3FC5U);
+    memset(stock.data() + b3Off + 0x3F94U, 0xFF, 0x4000U - 0x3F94U);
     memcpy(stock.data() + b4Off + 0x039EU, acc_hcs12::kStock4839E, 10U);
     memset(stock.data() + b5Off + 0x3E65U, 0xFF, 0x4000U - 0x3E65U);
+    memset(stock.data() + b6Off + 0x3EB8U, 0xFF, 0x4000U - 0x3EB8U);
+    memset(stock.data() + b8Off + 0x006CU, 0xFF, 0x0200U - 0x006CU);
     wrBe32(&stock[16 + 1 * 8], 0x00003FA4UL);
+    wrBe32(&stock[16 + 2 * 8], 0x00003FC5UL);
+    wrBe32(&stock[16 + 3 * 8], 0x00003F94UL);
     wrBe32(&stock[16 + 5 * 8], 0x00003E65UL);
+    wrBe32(&stock[16 + 6 * 8], 0x00003EB8UL);
+    wrBe32(&stock[16 + 8 * 8], 0x0000006CUL);
     wrBe16(stock.data(), 0x852CU);
   }
 
-  if (gunkdong_crc32_ieee(stock.data(), (uint32_t)stock.size()) != kAcc12758248CaStockCrc32) {
-    outErr = L"Fail-Closed CRC32 Mismatch: Input file is not a genuine 12758248CA image!";
+  if (gunkdong_crc32_ieee(stock.data(), (uint32_t)stock.size()) != kAcc12758248CaStockCrc32 ||
+      memcmp(stock.data() + b1Off + 0x1C54U, acc_hcs12::kStock19C54, 5U) != 0 ||
+      memcmp(stock.data() + b2Off + 0x21DDU, acc_hcs12::kStock2A1DE, 3U) != 0 ||
+      memcmp(stock.data() + b4Off + 0x039EU, acc_hcs12::kStock4839E, 10U) != 0) {
+    outErr = L"Fail-Closed CRC32/Hook Mismatch: Input file is not a genuine 12758248CA image!";
     return false;
   }
 
@@ -778,23 +1297,65 @@ inline bool buildPatchedAcc12758248Ca(const std::vector<uint8_t> &inGbf,
   }
 
   outGbf = stock;
-  // Verify Bank 1 (0x3FA8..0x3FFF) & Bank 5 (0x3E60..0x3FFF) caves are clean 0xFF
   for (size_t i = 0x3FA8U; i < 0x4000U; ++i) {
     if (outGbf[b1Off + i] != 0xFFU) { outErr = L"Bank 1 cave 0x1BFA8 not clean 0xFF."; return false; }
   }
+  for (size_t i = 0x3FC5U; i < 0x4000U; ++i) {
+    if (outGbf[b2Off + i] != 0xFFU) { outErr = L"Bank 2 cave 0x2BFC5 not clean 0xFF."; return false; }
+  }
+  for (size_t i = 0x3F94U; i < 0x4000U; ++i) {
+    if (outGbf[b3Off + i] != 0xFFU) { outErr = L"Bank 3 cave 0x3BF94 not clean 0xFF."; return false; }
+  }
   for (size_t i = 0x3E65U; i < 0x4000U; ++i) {
     if (outGbf[b5Off + i] != 0xFFU) { outErr = L"Bank 5 cave 0x5BE65 not clean 0xFF."; return false; }
+  }
+  for (size_t i = 0x3EB8U; i < 0x4000U; ++i) {
+    if (outGbf[b6Off + i] != 0xFFU) { outErr = L"Bank 6 cave 0x6BEB8 not clean 0xFF."; return false; }
+  }
+  for (size_t i = 0x006CU; i < 0x0200U; ++i) {
+    if (outGbf[b8Off + i] != 0xFFU) { outErr = L"Bank 8 cave 0x79E6C not clean 0xFF."; return false; }
+  }
+
+  std::vector<uint8_t> cSeats3, cGate5, cEng5, cStg6, cWin8;
+  const bool okSeats3 = acc_hcs12::buildAccSeats3BFA0(cSeats3);
+  acc_hcs12::buildAccGate5BE80(cGate5);
+  const bool okEng5   = acc_hcs12::buildAccEngine5BEA8(cEng5);
+  const bool okStg6   = acc_hcs12::buildAccStageApplier6BEC0(cStg6);
+  const bool okWin8   = acc_hcs12::buildAccWinTx79E70(cWin8);
+  if (!okSeats3 || !okEng5 || !okStg6 || !okWin8 ||
+      (0x3FA0U + cSeats3.size()) > 0x4000U ||
+      (0x3EA0U + cEng5.size()) > 0x4000U ||
+      (0x3EC0U + cStg6.size()) > 0x4000U ||
+      (0x0070U + cWin8.size()) > 0x0200U) {
+    outErr = L"Internal Cave Bounds / Branch Overflow in 16_ACC HCS12 builder!";
+    return false;
   }
 
   memcpy(outGbf.data() + b1Off + 0x1C54U, acc_hcs12::kPatch19C54, 5U);
   memcpy(outGbf.data() + b1Off + 0x3FA8U, acc_hcs12::kStub1BFA8, sizeof(acc_hcs12::kStub1BFA8));
   memcpy(outGbf.data() + b1Off + 0x3FC0U, acc_hcs12::kDesc1BFC0, sizeof(acc_hcs12::kDesc1BFC0));
-  wrBe32(&outGbf[16 + 1 * 8], 0x00003FD0UL); // Extend Bank 1 unpadded length across 0x1BFC8 (still 0x4000 aligned!)
+  wrBe32(&outGbf[16 + 1 * 8], 0x00003FD0UL);
+
+  memcpy(outGbf.data() + b2Off + 0x21DDU, acc_hcs12::kPatch2A1DE, 3U);
+  memcpy(outGbf.data() + b2Off + 0x3FD0U, acc_hcs12::kStub2BFD0, sizeof(acc_hcs12::kStub2BFD0));
+  memcpy(outGbf.data() + b2Off + 0x3FD8U, acc_hcs12::kSubPanelSig2BFD8, sizeof(acc_hcs12::kSubPanelSig2BFD8));
+  wrBe32(&outGbf[16 + 2 * 8], 0x00003FF6UL);
+
+  memcpy(outGbf.data() + b3Off + 0x3FA0U, cSeats3.data(), cSeats3.size());
+  wrBe32(&outGbf[16 + 3 * 8], static_cast<uint32_t>(0x3FA0U + cSeats3.size()));
 
   memcpy(outGbf.data() + b4Off + 0x039EU, acc_hcs12::kPatch4839E, 10U);
-  memcpy(outGbf.data() + b5Off + 0x3E70U, &opt, sizeof(opt)); // 0xBE70 default GunkModOptionBlock (clean 0xFF cave >= 0x3E65)
-  memcpy(outGbf.data() + b5Off + 0x3E80U, acc_hcs12::kCave5BE80, sizeof(acc_hcs12::kCave5BE80));
-  wrBe32(&outGbf[16 + 5 * 8], 0x00003EE0UL); // Extend Bank 5 unpadded length across 0x5BED3 (still 0x4000 aligned!)
+
+  memcpy(outGbf.data() + b5Off + 0x3E68U, &opt, sizeof(opt));
+  memcpy(outGbf.data() + b5Off + 0x3E78U, cGate5.data(), cGate5.size());
+  memcpy(outGbf.data() + b5Off + 0x3EA0U, cEng5.data(), cEng5.size());
+  wrBe32(&outGbf[16 + 5 * 8], static_cast<uint32_t>(0x3EA0U + cEng5.size()));
+
+  memcpy(outGbf.data() + b6Off + 0x3EC0U, cStg6.data(), cStg6.size());
+  wrBe32(&outGbf[16 + 6 * 8], static_cast<uint32_t>(0x3EC0U + cStg6.size()));
+
+  memcpy(outGbf.data() + b8Off + 0x0070U, cWin8.data(), cWin8.size());
+  wrBe32(&outGbf[16 + 8 * 8], static_cast<uint32_t>(0x0070U + cWin8.size()));
 
   updateGbfDifferentialChecksum(stock.data(), outGbf.data(), outGbf.size());
   {

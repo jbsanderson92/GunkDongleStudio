@@ -711,7 +711,7 @@ bool extractAllSaab1998To2011FromGlobalTis(const std::wstring &globalTisRootOrEm
     return false;
   }
 
-  if (onProgress) onProgress(3, L"Passively caching GlobalTIS SAS/SPS 1998–2011 security step tables...");
+  if (onProgress) onProgress(3, L"Passively caching GlobalTIS SAS/SPS 1998\u20132011 security step tables...");
   (void)sec_local::ingestLocalSourcePath(gtRoot + L"\\tomcat\\webapps\\tis2web\\sas\\client\\sas-nativelibs.jar", nullptr);
   (void)sec_local::ingestLocalSourcePath(gtRoot + L"\\tomcat\\webapps\\tis2web\\sps\\download\\sps-nativelibs.jar", nullptr);
   (void)sec_local::ensureLocalVaultReady(true, nullptr);
@@ -789,7 +789,7 @@ bool extractAllSaab1998To2011FromGlobalTis(const std::wstring &globalTisRootOrEm
   deleteDirectoryTreeTemp(tmpDir);
 
   if (!ranOk || runExit != 0 || !gotDone || donePkgs == 0U) {
-    outMessage = L"GlobalTIS Transbase query returned 0 packages — verify GLOBALTISTB Windows service (localhost:5024) is running. "
+    outMessage = L"GlobalTIS Transbase query returned 0 packages \u2014 verify GLOBALTISTB Windows service (localhost:5024) is running. "
                + utf8ToWideLocal(lastErrLine);
     return false;
   }
@@ -800,10 +800,10 @@ bool extractAllSaab1998To2011FromGlobalTis(const std::wstring &globalTisRootOrEm
     outSummary = g_catSum;
   }
 
-  if (onProgress) onProgress(100, L"GlobalTIS 1998–2011 Extraction Complete!");
+  if (onProgress) onProgress(100, L"GlobalTIS 1998\u20132011 Extraction Complete!");
   wchar_t msg[260];
   swprintf(msg, 260,
-           L"Extracted %u Saab 1998–2011 SPS .zip packages (%u HW supersessions, %u blobs) + cached offline $27 vault!",
+           L"Extracted %u Saab 1998\u20132011 SPS .zip packages (%u HW supersessions, %u blobs) + cached offline $27 vault!",
            (unsigned)donePkgs, (unsigned)doneHws, (unsigned)doneBlobs);
   outMessage = msg;
   return true;
@@ -932,12 +932,12 @@ SpsGateDecision evaluateLatestOemSpsGate(HWND hwnd,
 
   if (canOnePassGunkMod) {
     prompt += L"Choose how to proceed:\n"
-              L"  • [YES] = 1-Pass Upgrade to Latest Local SPS + Apply Gunk Mod in RAM\n"
-              L"  • [NO]  = Update to Latest Stock SPS Firmware Only\n"
-              L"  • [CANCEL] = Abort Flash";
+              L"  \u2022 [YES] = 1-Pass Upgrade to Latest Local SPS + Apply Gunk Mod in RAM\n"
+              L"  \u2022 [NO]  = Update to Latest Stock SPS Firmware Only\n"
+              L"  \u2022 [CANCEL] = Abort Flash";
     if (modalGuard) modalGuard(true);
     const int ans = MessageBoxW(hwnd, prompt.c_str(),
-                                L"Outdated Factory Firmware Detected — Latest OEM SPS Gate",
+                                L"Outdated Factory Firmware Detected \u2014 Latest OEM SPS Gate",
                                 MB_ICONWARNING | MB_YESNOCANCEL | MB_DEFBUTTON1);
     if (modalGuard) modalGuard(false);
     if (ans == IDYES) return SpsGateDecision::UPGRADE_LATEST_WITH_GUNKMOD;
@@ -946,11 +946,11 @@ SpsGateDecision evaluateLatestOemSpsGate(HWND hwnd,
   } else {
     prompt += L"Gunk binary mods are fail-closed to exact verified stock revisions.\n"
               L"Would you like to update this module to Latest Stock OEM SPS Firmware first?\n\n"
-              L"  • [YES] = Update to Latest Stock SPS Only\n"
-              L"  • [NO]  = Abort Flash";
+              L"  \u2022 [YES] = Update to Latest Stock SPS Only\n"
+              L"  \u2022 [NO]  = Abort Flash";
     if (modalGuard) modalGuard(true);
     const int ans = MessageBoxW(hwnd, prompt.c_str(),
-                                L"Outdated Factory Firmware Detected — Latest OEM SPS Gate",
+                                L"Outdated Factory Firmware Detected \u2014 Latest OEM SPS Gate",
                                 MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON1);
     if (modalGuard) modalGuard(false);
     if (ans == IDYES) return SpsGateDecision::UPGRADE_LATEST_STOCK_ONLY;

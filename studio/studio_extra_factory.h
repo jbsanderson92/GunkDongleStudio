@@ -75,6 +75,8 @@ private:
   void launchTask(std::function<void()> fn);
   void notify(const std::wstring &msg, Gdiplus::ARGB col);
   bool isSelectedModuleUnlocked() const;
+  bool isAutoDetectedOgPin8() const;
+  bool isEffectiveOgPin8Platform() const;
 
   void openModuleDropdownMenu(int screenX, int screenY);
   void openWheelButtonDropdownMenu(bool isShiftUp, int screenX, int screenY);
@@ -104,7 +106,7 @@ private:
   std::atomic<bool>                m_busy{false};
   std::atomic<bool>                m_bindingWheel{false};
   int                              m_selModule = EX_MOD_CIM;
-  std::wstring                     m_lastNote  = L"Select [Module: CIM ▾ | REC | UEC | ACC | BCM & Doors] — Gunked modules write in <1 sec via $3B F7!";
+  std::wstring                     m_lastNote  = L"Select [Module: CIM \u25BE | REC | UEC | ACC | BCM & Doors] \u2014 Gunked modules write in <1 sec via $3B F7!";
 
   // Module 0: CIM (<1s $3B F7: Steering-Wheel MAUTO Shifter Remap + TCM Sport/Winter + Comfort + No-ICM)
   uint8_t                          m_cimMautoUpBtn   = CIM_WBTN_SEEK_UP;
@@ -115,6 +117,7 @@ private:
   uint8_t                          m_cimTapMode      = 0;
   bool                             m_cimOppCancel    = true;
   bool                             m_cimNoIcm        = false;
+  bool                             m_cimUnpluggedScl = true;
   uint8_t                          m_cimTcmBtnMode   = CIM_TCM_BTN_OFF;
   bool                             m_cimDriveChime   = true;
 
@@ -139,14 +142,13 @@ private:
   uint8_t                          m_fmhTimerSec     = 30;
   bool                             m_headlampWasherTear = true;
 
-  // Module 3: ACC (<1s $3B F7)
-  bool                             m_accStartEn      = true;
-  uint8_t                          m_accWinMode      = 1;
-  uint8_t                          m_accWinMask      = 0x03;
-  uint8_t                          m_accCoolantC     = 55;
-  bool                             m_accParkedOnly   = true;
+  // Module 3: ACC (2-Stage Coolant-Driven ACC Start + °F/°C Sync + Window Roll-Down, <1s $3B F7)
+  Acc2StageConfig                  m_accBase{};
+  Acc2StageConfig                  m_accCfg{};
+  bool                             m_accUseFahrenheit = true;
 
-  // Module 4: BCM & Doors + OG 9-5 Pin 8
+  // Module 4: BCM & Doors (Platform-Filtered: 03-11 9440 GMLAN vs 98-02 OG 9-3 / 98-10 OG 9-5 Pin-8)
+  uint8_t                          m_bcmPlatMode        = 0U; // 0=Auto, 1=03-11 9-3 (9440), 2=OG 9-3 / OG 9-5 Pin-8
   bool                             m_collapse93BcmDoors = false;
   bool                             m_collapseOg95Pin8   = true;
   bool                             m_euFobComfortClose  = true;

@@ -86,13 +86,13 @@ struct TcmLiveIdent {
   bool         valid          = false;
   uint16_t     tx_id          = 0x7E1U;
   uint16_t     rx_id          = 0x7E9U;
-  std::wstring vin            = L"—";
-  std::wstring hw_pn          = L"—";
-  std::wstring os_pn          = L"—";
-  std::wstring cal_pn         = L"—";
-  std::wstring alpha          = L"—";
-  std::wstring ecu_addr_b0    = L"—";
-  std::wstring prog_date      = L"—";
+  std::wstring vin            = L"\u2014";
+  std::wstring hw_pn          = L"\u2014";
+  std::wstring os_pn          = L"\u2014";
+  std::wstring cal_pn         = L"\u2014";
+  std::wstring alpha          = L"\u2014";
+  std::wstring ecu_addr_b0    = L"\u2014";
+  std::wstring prog_date      = L"\u2014";
   bool         atf_temp_valid = false;
   int16_t      atf_temp_c     = 0;
 };
@@ -247,7 +247,7 @@ private:
   std::thread                 m_workerThread;
   int                         m_progressPct       = 0;
   std::wstring                m_stageTitle        = L"IDLE";
-  std::wstring                m_stageLine1        = L"Ready — open a calibration file or read live 64 KB TCM over USB-C.";
+  std::wstring                m_stageLine1        = L"Ready \u2014 open a calibration file or read live 64 KB TCM over USB-C.";
   std::wstring                m_stageLine2        = L"";
   std::wstring                m_unplugPortHint;
 

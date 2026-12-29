@@ -62,7 +62,7 @@ struct SdmSquibChannel {
   bool           equipped = false;
   bool           valid    = false;
   SdmSquibHealth health   = SDM_OHM_UNKNOWN;
-  std::wstring   status_txt = L"—";
+  std::wstring   status_txt = L"\u2014";
 };
 
 inline SdmSquibHealth classifySdmSquibOhms(float ohms, bool equipped = true) {
@@ -88,7 +88,7 @@ inline bool canClearSdmNonCrashDtcs(uint16_t rpm,
       if (outCrashLatched) *outCrashLatched = true;
       if (outReason) {
         *outReason = L"BLOCKED: B0051 (Deployment Commanded) Crash Event Latched! "
-                     L"Gunk NEVER wipes crash EEPROM — replace deployed SRS components & SDM module.";
+                     L"Gunk NEVER wipes crash EEPROM \u2014 replace deployed SRS components & SDM module.";
       }
       return false;
     }
@@ -117,10 +117,10 @@ struct EcuScanRow {
   bool         gunk_fw   = false;
   uint32_t     hw_pn_num = 0;
   uint32_t     sw_pn_num = 0;
-  std::wstring hw_pn     = L"—";
-  std::wstring sw_pn     = L"—";
-  std::wstring alpha     = L"—";
-  std::wstring pkg_badge = L"—";
+  std::wstring hw_pn     = L"\u2014";
+  std::wstring sw_pn     = L"\u2014";
+  std::wstring alpha     = L"\u2014";
+  std::wstring pkg_badge = L"\u2014";
   uint32_t     dtc_count = 0;
 };
 
@@ -233,7 +233,7 @@ private:
   bool                       m_collapseSdmAirbag  = true;
   bool                       m_collapseSpsFlasher = true;
 
-  std::wstring               m_scannedVin         = L"—";
+  std::wstring               m_scannedVin         = L"\u2014";
   uint32_t                   m_onlineEcuCount     = 0;
   std::vector<EcuScanRow>    m_ecus;
   std::vector<DtcEntry>      m_dtcs;
@@ -241,9 +241,9 @@ private:
   // SDM (0x250 on 33.3k I-Bus) Airbag Squib Ohms & Non-Crash SRS Clear state
   bool                       m_sdmOnline          = false;
   uint16_t                   m_sdmActiveTx        = 0x250U;
-  std::wstring               m_sdmHwSwInfo        = L"Not read yet — click [Read SDM Squib Ohms & SRS DTCs]";
-  std::wstring               m_sdmBuckleStatus    = L"Driver Buckle: —   •   Pass. Buckle: —   •   PPS Occupant: —";
-  std::wstring               m_sdmBannerNote      = L"Wakes 33.3k I-Bus (12V HVWU), reads SDM 0x250 $1A ID, $A9 81 DTCs & live squib resistances (Ω).";
+  std::wstring               m_sdmHwSwInfo        = L"Not read yet \u2014 click [Read SDM Squib Ohms & SRS DTCs]";
+  std::wstring               m_sdmBuckleStatus    = L"Driver Buckle: \u2014   \u2022   Pass. Buckle: \u2014   \u2022   PPS Occupant: \u2014";
+  std::wstring               m_sdmBannerNote      = L"Wakes 33.3k I-Bus (12V HVWU), reads SDM 0x250 $1A ID, $A9 81 DTCs & live squib resistances (\u03A9).";
   bool                       m_sdmCrashB0051      = false;
   std::vector<SdmSquibChannel> m_sdmSquibs;
   std::vector<DtcEntry>      m_sdmDtcs;

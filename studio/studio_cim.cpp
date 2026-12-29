@@ -276,7 +276,7 @@ void drawCheckbox(Gdiplus::Graphics &g, Gdiplus::Font *font, const Gdiplus::Rect
                checked ? COL_EMERALD_DARK : COL_BG_CTRL,
                checked ? COL_EMERALD : COL_BORDER_CARD, 1.3f * scale);
   if (checked) {
-    drawTxt(g, L"✓", font, box, COL_TEXT_PRIMARY,
+    drawTxt(g, L"\u2713", font, box, COL_TEXT_PRIMARY,
             Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
   }
   Gdiplus::RectF lblRc(rc.X + boxSz + 8.0f * scale, rc.Y, rc.Width - boxSz - 8.0f * scale, rc.Height);
@@ -337,10 +337,10 @@ std::wstring formatNowIso() {
 }
 
 std::wstring formatGmPartNum(const uint8_t *b, size_t n) {
-  if (!b || n < 4U) return L"—";
+  if (!b || n < 4U) return L"\u2014";
   const uint32_t pn = ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) |
                       ((uint32_t)b[2] << 8) | (uint32_t)b[3];
-  if (pn == 0U || pn == 0xFFFFFFFFUL) return L"—";
+  if (pn == 0U || pn == 0xFFFFFFFFUL) return L"\u2014";
   wchar_t buf[32];
   swprintf(buf, 32, L"%u", pn);
   return buf;
@@ -407,7 +407,7 @@ void CimSuiteController::init(HWND hwnd,
   std::wstring walGolden;
   if (loadCimWal(walLdr, walApp, walCrc, walGolden)) {
     m_recoveryMode = CIM_REC_CASE_B_COLD;
-    m_fwFlashNote  = L"Unfinished CIM firmware flash WAL detected on disk — connect GunkDong to resume.";
+    m_fwFlashNote  = L"Unfinished CIM firmware flash WAL detected on disk \u2014 connect GunkDong to resume.";
   }
 }
 
@@ -518,7 +518,7 @@ void CimSuiteController::syncDecodedNvmLocked() {
 bool CimSuiteController::loadEepromFile(const std::wstring &path) {
   std::vector<uint8_t> buf;
   if (!readBinFile(path, buf) || (buf.size() != 512U && buf.size() != 544U)) {
-    notifyStatus(L"Invalid CIM EEPROM file size — expected 512 B (93LC66A) or 544 B (512B + 32B XOR).", COL_DANGER);
+    notifyStatus(L"Invalid CIM EEPROM file size \u2014 expected 512 B (93LC66A) or 544 B (512B + 32B XOR).", COL_DANGER);
     return false;
   }
 
@@ -584,7 +584,7 @@ bool CimSuiteController::runLiveKeyGateInWorker(bool requireUnlock27, std::wstri
 
   std::wstring vaultMsg;
   if (!sec_local::ensureLocalVaultReady(true, &vaultMsg)) {
-    snap.summary = L"GATE BLOCKED: Local Security Vault not initialized — open [Local Vault & Handheld] first.";
+    snap.summary = L"GATE BLOCKED: Local Security Vault not initialized \u2014 open [Local Vault & Handheld] first.";
     outErr       = snap.summary;
     std::lock_guard<std::mutex> lk(m_mtx);
     m_gate = snap;
@@ -638,7 +638,7 @@ bool CimSuiteController::runLiveKeyGateInWorker(bool requireUnlock27, std::wstri
 
   if (sawReject40.load()) {
     snap.ism_no_reject = false;
-    snap.summary = L"GATE BLOCKED: ISM 0x090 reported 0x40 Key Reject bit — insert an authenticated car key!";
+    snap.summary = L"GATE BLOCKED: ISM 0x090 reported 0x40 Key Reject bit \u2014 insert an authenticated car key!";
     outErr       = snap.summary;
     std::lock_guard<std::mutex> lk(m_mtx);
     m_gate = snap;
@@ -679,17 +679,21 @@ bool CimSuiteController::runLiveKeyGateInWorker(bool requireUnlock27, std::wstri
   const uint8_t req10[2] = {0x10U, 0x02U};
   (void)m_session->transceiveHwIsotp(cimBus, cimTx, cimRx, req10, 2U, rx, 800U);
 
-  // Check $1A 10 (Immobilizer Status) / $1A 54 (Transponder Slot Status) + $23 coil IDE vs rec_08 UIDs
+  // Check $1A 10 (Immobilizer Status) / $1A 54 (Transponder Slot Status) + $23 10xxxx coil IDE vs rec_08 UIDs
   uint8_t liveIde[4] = {};
   bool gotIde = false;
-  const uint8_t req23Ide[6] = {0x23U, 0x00U, 0x09U, 0x09U, 0x00U, 0x04U};
+  const uint8_t req23Ide[6] = {0x23U, 0x10U, 0x09U, 0x09U, 0x00U, 0x04U};
   if (m_session->transceiveHwIsotp(cimBus, cimTx, cimRx, req23Ide, 6U, rx, 800U) &&
       rx.size() >= 8U && rx[0] == 0x63U) {
-    memcpy(liveIde, &rx[4], 4U);
+    // M16C 0x0909..0x090C stores Page 0 IDE little-endian ([0x090C..0x0909] matches big-endian rec_08 0x1352..0x1355)
+    liveIde[0] = rx[7];
+    liveIde[1] = rx[6];
+    liveIde[2] = rx[5];
+    liveIde[3] = rx[4];
     gotIde = isUidNonBlank(liveIde);
   }
 
-  const uint8_t req23Rec08[6] = {0x23U, 0x00U, 0x13U, 0x52U, 0x00U, 0x15U};
+  const uint8_t req23Rec08[6] = {0x23U, 0x10U, 0x13U, 0x52U, 0x00U, 0x15U};
   if (m_session->transceiveHwIsotp(cimBus, cimTx, cimRx, req23Rec08, 6U, rx, 900U) &&
       rx.size() >= 25U && rx[0] == 0x63U) {
     const uint8_t keyCnt = std::min<uint8_t>(5U, rx[24]);
@@ -744,7 +748,7 @@ bool CimSuiteController::runLiveKeyGateInWorker(bool requireUnlock27, std::wstri
   snap.passed = true;
   wchar_t okBuf[220];
   swprintf(okBuf, 220,
-           L"GATE VERIFIED — Key #%u Authenticated in ISM • VIN %ls • VBAT %.2f V • Offline $27 Ready",
+           L"GATE VERIFIED \u2014 Key #%u Authenticated in ISM \u2022 VIN %ls \u2022 VBAT %.2f V \u2022 Offline $27 Ready",
            (unsigned)snap.matched_slot,
            snap.vin.c_str(),
            snap.vbat_mv ? ((double)snap.vbat_mv / 1000.0) : 12.60);
@@ -763,7 +767,7 @@ bool CimSuiteController::readLive93Lc66InWorker(bool autoGoldenSave, std::wstrin
     GunkHelloInfoRsp hChk{};
     GunkDongTelemetryRsp tChk{};
     if (m_session->pollTelemetry(&hChk, &tChk) && tChk.active_mode == GD_PROTO_COBS_BLE) {
-      outMsg = L"WIRED USB-C CABLE REQUIRED FOR 93LC66A EEPROM ACCESS — Bluetooth is for Diagnostics, Gauges & <1s Option Toggles only.";
+      outMsg = L"WIRED USB-C CABLE REQUIRED FOR 93LC66A EEPROM ACCESS \u2014 Bluetooth is for Diagnostics, Gauges & <1s Option Toggles only.";
       return false;
     }
   }
@@ -1127,7 +1131,7 @@ bool CimSuiteController::readLive93Lc66InWorker(bool autoGoldenSave, std::wstrin
     swprintf(okBuf, 220, L"93LC66A 512B Read OK (%u/16 healthy slots, %u/24 MCRF4XX CRCs)%ls",
              (unsigned)m_nvmVal.healthy_slots,
              (unsigned)m_nvmVal.valid_crc_copies,
-             autoGoldenSave ? L" — Golden Backup locked." : L"");
+             autoGoldenSave ? L" \u2014 Golden Backup locked." : L"");
     outMsg = okBuf;
   }
   return true;
@@ -1138,7 +1142,7 @@ bool CimSuiteController::writeLive93Lc66InWorker(const uint8_t targetRaw512[512]
     GunkHelloInfoRsp hChk{};
     GunkDongTelemetryRsp tChk{};
     if (m_session && m_session->pollTelemetry(&hChk, &tChk) && tChk.active_mode == GD_PROTO_COBS_BLE) {
-      outMsg = L"WIRED USB-C CABLE REQUIRED FOR FLASHING / 93LC66A WRITES — Bluetooth is for Diagnostics, Gauges & <1s Option Toggles only.";
+      outMsg = L"WIRED USB-C CABLE REQUIRED FOR FLASHING / 93LC66A WRITES \u2014 Bluetooth is for Diagnostics, Gauges & <1s Option Toggles only.";
       return false;
     }
   }
@@ -1493,7 +1497,7 @@ void CimSuiteController::actionRestoreBufferToCim() {
   if (!confirmFlashDurationAndBatteryTenderGate(
           m_hwnd,
           L"CIM 512B 93LC66A EEPROM Write / Restore (Autonomous C6 BLKX)",
-          L"~8 – 12 seconds (Autonomous C6 Commit-Point Protected)",
+          L"~8 \u2013 12 seconds (Autonomous C6 Commit-Point Protected)",
           vbatMv,
           m_modalGuard)) {
     return;
@@ -1596,7 +1600,7 @@ void CimSuiteController::actionStartKeyMarriage() {
   if (!confirmFlashDurationAndBatteryTenderGate(
           m_hwnd,
           L"CIM Guided 125 kHz ISM Key Marriage (Auto-512B Backup + Hitag2 Learn)",
-          L"~1 – 3 minutes (Interactive Per-Key Coil Marriage)",
+          L"~1 \u2013 3 minutes (Interactive Per-Key Coil Marriage)",
           vbatMv,
           m_modalGuard)) {
     return;
@@ -1811,17 +1815,27 @@ void CimSuiteController::actionProbeMysteryKeyReadOnly() {
 
     const uint8_t req10[2] = {0x10U, 0x02U};
     (void)m_session->transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U, req10, 2U, rx, 800U);
+    {
+      std::wstring secErr;
+      (void)sec_local::unlockModule27(*m_session, GD_BUS_PBUS_500K, 0x245U, 0x645U,
+                                      sec_local::kAlgoCim, 0x01U, 2U, &m_abortFlag, nullptr, secErr);
+    }
 
-    // Read live coil Page 0 IDE @ 0x0909..0x090C (4 B)
+    // Read live coil Page 0 IDE @ virtual SRAM 0x100909..0x10090C (4 B, little-endian -> big-endian)
     uint8_t ide[4] = {};
-    const uint8_t rIde[6] = {0x23U, 0x00U, 0x09U, 0x09U, 0x00U, 0x04U};
+    const uint8_t rIde[6] = {0x23U, 0x10U, 0x09U, 0x09U, 0x00U, 0x04U};
     const bool okIde = m_session->transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U, rIde, 6U, rx, 900U) &&
                        rx.size() >= 8U && rx[0] == 0x63U;
-    if (okIde) memcpy(ide, &rx[4], 4U);
+    if (okIde) {
+      ide[0] = rx[7];
+      ide[1] = rx[6];
+      ide[2] = rx[5];
+      ide[3] = rx[4];
+    }
 
-    // Read active auth key buffer @ 0x0919..0x091E (6 B) to check factory virgin "MIKRON" (4D494B52 4F4E)
+    // Read active auth key buffer @ virtual SRAM 0x100919..0x10091E (6 B) to check factory virgin "MIKRON" (4D494B52 4F4E)
     bool sawMikron = false;
-    const uint8_t rKeyBuf[6] = {0x23U, 0x00U, 0x09U, 0x19U, 0x00U, 0x06U};
+    const uint8_t rKeyBuf[6] = {0x23U, 0x10U, 0x09U, 0x19U, 0x00U, 0x06U};
     if (m_session->transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U, rKeyBuf, 6U, rx, 900U) &&
         rx.size() >= 10U && rx[0] == 0x63U) {
       static constexpr uint8_t kMikron[6] = {0x4DU, 0x49U, 0x4BU, 0x52U, 0x4FU, 0x4EU};
@@ -1829,10 +1843,10 @@ void CimSuiteController::actionProbeMysteryKeyReadOnly() {
       SecureZeroMemory(rx.data(), rx.size());
     }
 
-    // Read married rec_08 UIDs (0x1352..0x1366) + active slot index (0x11DF) + $1A 10 Immobilizer Status
+    // Read married rec_08 UIDs (0x101352..0x101366) + $1A 10 Immobilizer Status
     uint8_t marriedUids[5][4]{};
     uint8_t keyCnt = 0U;
-    const uint8_t rRec08[6] = {0x23U, 0x00U, 0x13U, 0x52U, 0x00U, 0x15U};
+    const uint8_t rRec08[6] = {0x23U, 0x10U, 0x13U, 0x52U, 0x00U, 0x15U};
     if (m_session->transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U, rRec08, 6U, rx, 900U) &&
         rx.size() >= 25U && rx[0] == 0x63U) {
       memcpy(marriedUids, &rx[4], 20U);
@@ -1868,7 +1882,7 @@ void CimSuiteController::actionProbeMysteryKeyReadOnly() {
         ent.slot_note = sbuf;
       } else if (sawMikron || ((immoSt1 & 0x20U) != 0U)) {
         ent.classification = L"VIRGIN";
-        ent.slot_note      = L"Factory Virgin Hitag2 (MIKRON) — Ready to Marry";
+        ent.slot_note      = L"Factory Virgin Hitag2 (MIKRON) \u2014 Ready to Marry";
       } else if ((immoSt0 & 0x01U) != 0U) {
         ent.classification = L"ORPHANED SAME-CAR";
         ent.slot_note      = L"Authenticates with Car ISK (Unlisted / Removed Spare)";
@@ -1904,7 +1918,7 @@ void CimSuiteController::actionProbeMysteryKeyReadOnly() {
       CloseHandle(hf);
     }
 
-    notifyStatus(L"Mystery Key Inspector: [" + ent.classification + L"] IDE " + ent.ide_hex + L" — " + ent.slot_note,
+    notifyStatus(L"Mystery Key Inspector: [" + ent.classification + L"] IDE " + ent.ide_hex + L" \u2014 " + ent.slot_note,
                  (ent.classification == L"ACTIVE" || ent.classification == L"VIRGIN" || ent.classification == L"ORPHANED SAME-CAR")
                      ? COL_EMERALD : COL_AMBER);
   });
@@ -1917,7 +1931,7 @@ void CimSuiteController::actionExportMysteryKeyCsv() {
     copy = m_keyProbes;
   }
   if (copy.empty()) {
-    notifyStatus(L"No probed keys in session table yet — click [Probe Seated Key (Read-Only)] first.", COL_AMBER);
+    notifyStatus(L"No probed keys in session table yet \u2014 click [Probe Seated Key (Read-Only)] first.", COL_AMBER);
     return;
   }
   wchar_t fileBuf[MAX_PATH] = L"mystery_keys_log.csv";
@@ -2021,7 +2035,7 @@ bool CimSuiteController::locateLocalCimSpsFiles(std::vector<uint8_t> &outLoader8
   }
 
   if (outStockApp179k.empty()) {
-    outErr = L"Could not locate local 01_MOD6186_12842079AA.gbf — index your SPS folder in [Local Vault] or click [Browse Local .gbf...].";
+    outErr = L"Could not locate local 01_MOD6186_12842079AA.gbf \u2014 index your SPS folder in [Local Vault] or click [Browse Local .gbf...].";
     return false;
   }
   if (outLoader867.empty()) {
@@ -2107,6 +2121,22 @@ void CimSuiteController::actionImportDonorIskForSlot(int slotIdx2To5) {
     std::lock_guard<std::mutex> lk(m_mtx);
     SharedSlotDonorInfo &slot = m_sharedSlots[slotIdx2To5 - 2];
     slot.populated            = true;
+    // Prefer most recently probed foreign seated key IDE if non-blank; otherwise Donor Key #1 IDE
+    bool setFromProbe = false;
+    for (const auto &kp : m_keyProbes) {
+      if (kp.classification == L"FOREIGN LOCKED") {
+        unsigned b0 = 0, b1 = 0, b2 = 0, b3 = 0;
+        if (swscanf_s(kp.ide_hex.c_str(), L"%02X %02X %02X %02X", &b0, &b1, &b2, &b3) == 4) {
+          slot.ide4[0] = (uint8_t)b0; slot.ide4[1] = (uint8_t)b1;
+          slot.ide4[2] = (uint8_t)b2; slot.ide4[3] = (uint8_t)b3;
+          setFromProbe = true;
+          break;
+        }
+      }
+    }
+    if (!setFromProbe && isUidNonBlank(keys[0])) {
+      memcpy(slot.ide4, keys[0], 4U);
+    }
     memcpy(slot.isk6, isk6, 6U);
     slot.key_count            = keyCnt;
     slot.donor_vin            = vin[0] ? utf8ToWide(vin, 17U) : L"Donor CIM";
@@ -2126,10 +2156,11 @@ void CimSuiteController::actionClearDonorIskForSlot(int slotIdx2To5) {
   std::lock_guard<std::mutex> lk(m_mtx);
   SharedSlotDonorInfo &slot = m_sharedSlots[slotIdx2To5 - 2];
   SecureZeroMemory(slot.isk6, sizeof(slot.isk6));
+  memset(slot.ide4, 0xFF, 4U);
   memset(slot.isk6, 0xFF, 6U);
   slot.populated = false;
   slot.key_count = 0;
-  slot.donor_vin = L"Native Car ISK (0xFF Fallback)";
+  slot.donor_vin = L"Empty Secondary Slot (0xFF \u2014 Unused)";
   slot.file_name.clear();
   notifyStatus(L"Reset shared key slot back to native car 93LC66A ISK fallback.", COL_CYAN);
 }
@@ -2166,7 +2197,7 @@ void CimSuiteController::actionApplyComfortOptFast() {
         rx.size() >= 2U && rx[0] == 0x7BU && rx[1] == kGunkOptDid) {
       notifyStatus(L"Updated Native CIM Comfort Blinker options in <1 sec via $3B F7 (persisted to 93LC66A 0x01FF)!", COL_EMERALD);
     } else {
-      notifyStatus(L"CIM rejected $3B F7 — flash Gunk CIM Firmware (Wizard 3) once first to install $1A/$3B F7!", COL_AMBER);
+      notifyStatus(L"CIM rejected $3B F7 \u2014 flash Gunk CIM Firmware (Wizard 3) once first to install $1A/$3B F7!", COL_AMBER);
     }
   });
 }
@@ -2243,8 +2274,8 @@ bool CimSuiteController::runOnePassGunkCimBatchSync(bool restoreStockOnly, std::
     outSummary = L"03_CIM skipped: " + locErr;
     return false;
   }
-  uint8_t customIsk[4][6];
-  memset(customIsk, 0xFF, sizeof(customIsk));
+  Cim5IskSlot customSlots[4];
+  initEmptyCim5IskSlots(customSlots);
   bool enNoIcm = false, enTelem5Hz = false;
   uint8_t flashes = 3U, tapMode = 0U;
   bool oppCancel = true;
@@ -2256,17 +2287,20 @@ bool CimSuiteController::runOnePassGunkCimBatchSync(bool restoreStockOnly, std::
     enNoIcm    = m_patchNoIcmDelete;
     enTelem5Hz = m_patchNoIcmDelete && m_patchTelemetry5Hz;
     for (int i = 0; i < 4; ++i) {
-      if (m_sharedSlots[i].populated) memcpy(customIsk[i], m_sharedSlots[i].isk6, 6U);
+      if (m_sharedSlots[i].populated) {
+        memcpy(customSlots[i].ide, m_sharedSlots[i].ide4, 4U);
+        memcpy(customSlots[i].isk, m_sharedSlots[i].isk6, 6U);
+      }
     }
   }
   uint16_t bankCrcs[3]{};
   std::wstring buildErr;
-  const bool builtOk = cim_patches::buildPatchedCim12842079(
+  const bool builtOk = cim_patches::buildPatchedCim12842079Slots(
       stockApp.data(), stockApp.size(),
       !restoreStockOnly, !restoreStockOnly, flashes, tapMode, oppCancel,
-      !restoreStockOnly, customIsk, targetApp179k, bankCrcs, buildErr,
+      !restoreStockOnly, customSlots, targetApp179k, bankCrcs, buildErr,
       enNoIcm, enTelem5Hz);
-  SecureZeroMemory(customIsk, sizeof(customIsk));
+  SecureZeroMemory(customSlots, sizeof(customSlots));
   if (!builtOk) {
     outSummary = L"03_CIM build failed: " + buildErr;
     return false;
@@ -2319,7 +2353,7 @@ void CimSuiteController::actionStartCimFirmwareFlash(bool restoreStockOnly, bool
         globaltis_import::SpsHwSupersessionEntry latestEnt{};
         std::wstring latestZip;
         const auto dec = globaltis_import::evaluateLatestOemSpsGate(
-            m_hwnd, L"03_CIM — Column Integration Module", liveHw, liveSw,
+            m_hwnd, L"03_CIM \u2014 Column Integration Module", liveHw, liveSw,
             true, m_modalGuard, latestEnt, latestZip);
         if (dec == globaltis_import::SpsGateDecision::CANCELLED) {
           notifyStatus(L"CIM flash cancelled at Latest OEM SPS Firmware Gate.", COL_AMBER);
@@ -2344,8 +2378,8 @@ void CimSuiteController::actionStartCimFirmwareFlash(bool restoreStockOnly, bool
       return;
     }
 
-    uint8_t customIsk[4][6];
-    memset(customIsk, 0xFF, sizeof(customIsk));
+    Cim5IskSlot customSlots[4];
+    initEmptyCim5IskSlots(customSlots);
     bool enScl = false, enComfort = false, en5Isk = false, oppCancel = true;
     bool enNoIcm = false, enTelem5Hz = false;
     uint8_t flashes = 3U, tapMode = 0U;
@@ -2361,19 +2395,22 @@ void CimSuiteController::actionStartCimFirmwareFlash(bool restoreStockOnly, bool
         enNoIcm    = m_patchNoIcmDelete;
         enTelem5Hz = m_patchNoIcmDelete && m_patchTelemetry5Hz;
         for (int i = 0; i < 4; ++i) {
-          if (m_sharedSlots[i].populated) memcpy(customIsk[i], m_sharedSlots[i].isk6, 6U);
+          if (m_sharedSlots[i].populated) {
+            memcpy(customSlots[i].ide, m_sharedSlots[i].ide4, 4U);
+            memcpy(customSlots[i].isk, m_sharedSlots[i].isk6, 6U);
+          }
         }
       }
     }
 
     uint16_t bankCrcs[3]{};
     std::wstring buildErr;
-    const bool builtOk = cim_patches::buildPatchedCim12842079(
+    const bool builtOk = cim_patches::buildPatchedCim12842079Slots(
         stockApp.data(), stockApp.size(),
         enScl, enComfort, flashes, tapMode, oppCancel,
-        en5Isk, customIsk, targetApp179k, bankCrcs, buildErr,
+        en5Isk, customSlots, targetApp179k, bankCrcs, buildErr,
         enNoIcm, enTelem5Hz);
-    SecureZeroMemory(customIsk, sizeof(customIsk));
+    SecureZeroMemory(customSlots, sizeof(customSlots));
     if (!builtOk) {
       notifyStatus(buildErr, COL_DANGER);
       return;
@@ -2400,9 +2437,9 @@ void CimSuiteController::actionStartCimFirmwareFlash(bool restoreStockOnly, bool
     if (!confirmFlashDurationAndBatteryTenderGate(
             m_hwnd,
             restoreStockOnly
-                ? L"Restore Stock CIM Firmware (12842079AA — 179,712 B @ 0x0D0000)"
-                : L"Flash Gunk CIM Firmware (12842079AA — 3-Bank MCRF4XX Verified)",
-            L"~45 – 65 seconds (702 x 256 B blocks + Unplug $3E Hold-Alive Protection)",
+                ? L"Restore Stock CIM Firmware (12842079AA \u2014 179,712 B @ 0x0D0000)"
+                : L"Flash Gunk CIM Firmware (12842079AA \u2014 3-Bank MCRF4XX Verified)",
+            L"~45 \u2013 65 seconds (702 x 256 B blocks + Unplug $3E Hold-Alive Protection)",
             vbatMv,
             m_modalGuard)) {
       return;
@@ -2655,9 +2692,9 @@ void CimSuiteController::executeCimFirmwareFlashInWorker(std::vector<uint8_t> lo
           std::lock_guard<std::mutex> lk(m_mtx);
           m_recoveryMode   = CIM_REC_CASE_A_HELD;
           m_recoveryOffset = curOff;
-          m_progressStage  = L"USB-C Unplugged! GunkDong C6 is holding CIM session alive via $3E — replug USB-C to auto-resume!";
+          m_progressStage  = L"USB-C Unplugged! GunkDong C6 is holding CIM session alive via $3E \u2014 replug USB-C to auto-resume!";
         }
-        notifyStatus(L"USB-C Unplugged mid-flash! C6 holding CIM session via 2s $3E — replug USB-C to resume.", COL_AMBER);
+        notifyStatus(L"USB-C Unplugged mid-flash! C6 holding CIM session via 2s $3E \u2014 replug USB-C to resume.", COL_AMBER);
         return;
       }
       wchar_t ebuf[140];
@@ -2715,7 +2752,7 @@ void CimSuiteController::executeCimFirmwareFlashInWorker(std::vector<uint8_t> lo
   {
     std::lock_guard<std::mutex> lk(m_mtx);
     m_recoveryMode  = CIM_REC_NONE;
-    m_progressStage = L"Complete — CIM 12842079AA Verified & Zero-DTC Swept!";
+    m_progressStage = L"Complete \u2014 CIM 12842079AA Verified & Zero-DTC Swept!";
     m_fwFlashNote   = L"CIM 12842079AA flash completed cleanly (702/702 blocks, 3-bank MCRF4XX verified). " + sweepNote;
   }
   notifyStatus(L"CIM 12842079AA Firmware Flash Complete & Zero-DTC Verified! " + sweepNote, COL_EMERALD);
@@ -2803,7 +2840,7 @@ void CimSuiteController::actionReadAndBackupAllDoors() {
         d.pinch_active = ok62 ? calNonZero : ((okA2 && (d.didA2[0] & 0x01U) != 0U));
         d.backed_up    = true;
         wchar_t sbuf[96];
-        swprintf(sbuf, 96, L"0x%03X • PN %ls • $1A 62=[%02X%02X%02X%02X]",
+        swprintf(sbuf, 96, L"0x%03X \u2022 PN %ls \u2022 $1A 62=[%02X%02X%02X%02X]",
                  (unsigned)d.active_tx, d.part_num.c_str(),
                  d.did62[0], d.did62[1], d.did62[2], d.did62[3]);
         d.status_note = sbuf;
@@ -2861,9 +2898,9 @@ void CimSuiteController::actionToggleDoorAntiPinch(int doorIdx, bool enablePinch
   }
   if (!confirmFlashDurationAndBatteryTenderGate(
           m_hwnd,
-          d.label + (enablePinch ? L" — Enable Window Anti-Pinch ($27 + $3B)"
-                                 : L" — Disable Window Anti-Pinch ($27 + $3B, Obstruction Warning!)"),
-          L"~3 – 5 seconds (No-Flash GMLAN Service $3B Configuration Write)",
+          d.label + (enablePinch ? L" \u2014 Enable Window Anti-Pinch ($27 + $3B)"
+                                 : L" \u2014 Disable Window Anti-Pinch ($27 + $3B, Obstruction Warning!)"),
+          L"~3 \u2013 5 seconds (No-Flash GMLAN Service $3B Configuration Write)",
           vbatMv,
           m_modalGuard)) {
     return;
@@ -2934,7 +2971,7 @@ void CimSuiteController::actionToggleDoorAntiPinch(int doorIdx, bool enablePinch
       m_doors[doorIdx].pinch_active = enablePinch;
       memcpy(m_doors[doorIdx].did62, target62, 4U);
       notifyStatus(d.label + (enablePinch ? L": Anti-Pinch RESTORED ON ($3B Verified)."
-                                          : L": Anti-Pinch set OFF ($3B Verified — keep window opening clear!)."),
+                                          : L": Anti-Pinch set OFF ($3B Verified \u2014 keep window opening clear!)."),
                    enablePinch ? COL_EMERALD : COL_AMBER);
     } else {
       notifyStatus(d.label + L": Door module rejected $3B anti-pinch DID write.", COL_DANGER);
@@ -2962,7 +2999,7 @@ void CimSuiteController::actionRestoreAllDoorsStockBackup() {
   if (!confirmFlashDurationAndBatteryTenderGate(
           m_hwnd,
           L"Restore Factory Anti-Pinch & BCM Comfort Backup Across All Doors",
-          L"~8 – 12 seconds (33.3k I-Bus $27 + $3B Restore)",
+          L"~8 \u2013 12 seconds (33.3k I-Bus $27 + $3B Restore)",
           vbatMv,
           m_modalGuard)) {
     return;
@@ -3044,15 +3081,15 @@ void CimSuiteController::actionReadLiveSasAngle() {
     if (!got1C0.load()) {
       std::lock_guard<std::mutex> lk(m_mtx);
       m_sasAngleValid = false;
-      m_sasStatusNote = L"No P-Bus 0x1C0 / CIM $21 04 SAS frame received — turn Key ON (500k P-Bus awake).";
+      m_sasStatusNote = L"No P-Bus 0x1C0 / CIM $21 04 SAS frame received \u2014 turn Key ON (500k P-Bus awake).";
       notifyStatus(m_sasStatusNote, COL_AMBER);
       return;
     }
 
     const float deg = static_cast<float>(raw16.load()) * 0.0625f;
     wchar_t buf[180];
-    swprintf(buf, 180, L"Live CIM SAS Steering Angle: %+.2f° (0x1C0 / 0.0625° LSB) — %ls",
-             (double)deg, (deg >= -2.5f && deg <= 2.5f) ? L"Centered & ready for 0.0° calibration" : L"Center wheel straight ahead before calibrating");
+    swprintf(buf, 180, L"Live CIM SAS Steering Angle: %+.2f\u00B0 (0x1C0 / 0.0625\u00B0 LSB) \u2014 %ls",
+             (double)deg, (deg >= -2.5f && deg <= 2.5f) ? L"Centered & ready for 0.0\u00B0 calibration" : L"Center wheel straight ahead before calibrating");
     {
       std::lock_guard<std::mutex> lk(m_mtx);
       m_sasAngleValid = true;
@@ -3066,13 +3103,13 @@ void CimSuiteController::actionReadLiveSasAngle() {
 void CimSuiteController::actionCalibrateSasZeroPoint() {
   launchWorker([this]() {
     if (!m_session || !m_session->isConnected()) {
-      notifyStatus(L"Connect Gunk Dongle via USB-C first to calibrate SAS 0.0°.", COL_AMBER);
+      notifyStatus(L"Connect Gunk Dongle via USB-C first to calibrate SAS 0.0\u00B0.", COL_AMBER);
       return;
     }
     GunkHelloInfoRsp h{};
     GunkDongTelemetryRsp t{};
     if (m_session->pollTelemetry(&h, &t) && t.speed_kph10 > 0U) {
-      notifyStatus(L"SAS 0.0° Calibration blocked: Vehicle must be stationary (Speed == 0) with wheels straight ahead.", COL_DANGER);
+      notifyStatus(L"SAS 0.0\u00B0 Calibration blocked: Vehicle must be stationary (Speed == 0) with wheels straight ahead.", COL_DANGER);
       return;
     }
     (void)m_session->configureCanBus(GD_BUS_PBUS_500K, 500000UL, true, false, true);
@@ -3083,7 +3120,7 @@ void CimSuiteController::actionCalibrateSasZeroPoint() {
     std::wstring secErr;
     if (!sec_local::unlockModule27(*m_session, GD_BUS_PBUS_500K, 0x245U, 0x645U,
                                    sec_local::kAlgoCim, 0x01U, 3U, &m_abortFlag, nullptr, secErr)) {
-      notifyStatus(L"03_CIM $27 security unlock failed before SAS 0.0° calibration: " + secErr, COL_DANGER);
+      notifyStatus(L"03_CIM $27 security unlock failed before SAS 0.0\u00B0 calibration: " + secErr, COL_DANGER);
       return;
     }
 
@@ -3101,7 +3138,7 @@ void CimSuiteController::actionCalibrateSasZeroPoint() {
 
     if (!ok) {
       std::lock_guard<std::mutex> lk(m_mtx);
-      m_sasStatusNote = L"03_CIM rejected SAS 0.0° zero-point routine — verify Key ON, wheels straight ahead within ±5°, and valid VIN.";
+      m_sasStatusNote = L"03_CIM rejected SAS 0.0\u00B0 zero-point routine \u2014 verify Key ON, wheels straight ahead within \u00B15\u00B0, and valid VIN.";
       notifyStatus(m_sasStatusNote, COL_DANGER);
       return;
     }
@@ -3114,9 +3151,9 @@ void CimSuiteController::actionCalibrateSasZeroPoint() {
       std::lock_guard<std::mutex> lk(m_mtx);
       m_sasAngleValid = true;
       m_sasAngleDeg   = 0.0f;
-      m_sasStatusNote = L"SAS 0.0° Zero-Point Calibrated on 03_CIM (0x245) & synced with ESP (0x243) — C0460 cleared!";
+      m_sasStatusNote = L"SAS 0.0\u00B0 Zero-Point Calibrated on 03_CIM (0x245) & synced with ESP (0x243) \u2014 C0460 cleared!";
     }
-    notifyStatus(L"CIM Steering Angle Sensor calibrated to 0.0° cleanly!", COL_EMERALD);
+    notifyStatus(L"CIM Steering Angle Sensor calibrated to 0.0\u00B0 cleanly!", COL_EMERALD);
   });
 }
 
@@ -3145,13 +3182,13 @@ float CimSuiteController::renderTab(Gdiplus::Graphics &g,
     Gdiplus::RectF banRc(contentX, curY, contentW, banH);
     fillCardRect(g, banRc, 10.0f * scale, COL_AMBER_BG, COL_AMBER, 1.5f * scale);
     std::wstring rTitle = (m_recoveryMode == CIM_REC_CASE_A_HELD)
-                              ? L"UNPLUG RECOVERY READY (CASE A — C6 HELD CIM SESSION ALIVE VIA $3E)"
-                              : L"UNFINISHED CIM FLASH WAL DETECTED (CASE B — COLD RESTART RECOVERY)";
+                              ? L"UNPLUG RECOVERY READY (CASE A \u2014 C6 HELD CIM SESSION ALIVE VIA $3E)"
+                              : L"UNFINISHED CIM FLASH WAL DETECTED (CASE B \u2014 COLD RESTART RECOVERY)";
     drawTxt(g, rTitle, fonts.fBodyBold,
             Gdiplus::RectF(contentX + pad, curY + 8.0f * scale, contentW - 260.0f * scale, 22.0f * scale),
             COL_AMBER);
     wchar_t rSub[160];
-    swprintf(rSub, 160, L"Checkpoint offset: 0x%06X / 0x02BE00 • Click [RESUME CIM FLASH] when ready.",
+    swprintf(rSub, 160, L"Checkpoint offset: 0x%06X / 0x02BE00 \u2022 Click [RESUME CIM FLASH] when ready.",
              (unsigned)m_recoveryOffset);
     drawTxt(g, rSub, fonts.fSub,
             Gdiplus::RectF(contentX + pad, curY + 32.0f * scale, contentW - 260.0f * scale, 20.0f * scale),
@@ -3171,7 +3208,7 @@ float CimSuiteController::renderTab(Gdiplus::Graphics &g,
   fillCardRect(g, heroRc, 10.0f * scale, COL_BG_CARD,
                m_gate.passed ? COL_EMERALD : COL_BORDER_CARD, 1.4f * scale);
 
-  drawTxt(g, L"CIM & BODY SUITE  •  LIVE AUTHENTICATED KEY-IN-IGNITION GATE",
+  drawTxt(g, L"CIM & BODY SUITE  \u2022  LIVE AUTHENTICATED KEY-IN-IGNITION GATE",
           fonts.fHdr, Gdiplus::RectF(contentX + pad, curY + 10.0f * scale, contentW * 0.62f, 24.0f * scale),
           COL_TEXT_PRIMARY);
 
@@ -3204,7 +3241,7 @@ float CimSuiteController::renderTab(Gdiplus::Graphics &g,
   wchar_t vbatTxt[64];
   const uint16_t liveMv = telem.vbat_mv ? telem.vbat_mv : m_gate.vbat_mv;
   if (liveMv > 0U) swprintf(vbatTxt, 64, L"VBAT %.2f V", (double)liveMv / 1000.0);
-  else wcscpy_s(vbatTxt, L"VBAT —");
+  else wcscpy_s(vbatTxt, L"VBAT \u2014");
   std::wstring gateBadges = std::wstring(dongleConnected ? L"[USB-C OK]  " : L"[USB-C OFFLINE]  ") +
                             ((telem.rpm == 0 && telem.speed_kph10 == 0) ? L"[RPM=0 / SPD=0]  " : L"[ENGINE RUNNING!]  ") +
                             L"[" + vbatTxt + L"]  " +
@@ -3260,9 +3297,9 @@ float CimSuiteController::renderTab(Gdiplus::Graphics &g,
   {
     std::wstring b1 = m_nvmLoaded
                           ? (L"512B LOADED (" + std::to_wstring(m_nvmVal.valid_crc_copies) + L"/24 CRCs)")
-                          : L"AUTONOMOUS C6 BLKX • GOLDEN BACKUP";
+                          : L"AUTONOMOUS C6 BLKX \u2022 GOLDEN BACKUP";
     Gdiplus::RectF body = drawCollapsibleHdr(
-        L"Wizard 1 — 512B 93LC66A EEPROM Backup & Restore",
+        L"Wizard 1 \u2014 512B 93LC66A EEPROM Backup & Restore",
         b1, m_nvmLoaded ? COL_EMERALD : COL_TEXT_SECONDARY,
         m_collapseWiz1Backup, 108.0f * scale);
     if (!m_collapseWiz1Backup) {
@@ -3284,7 +3321,7 @@ float CimSuiteController::renderTab(Gdiplus::Graphics &g,
               dongleConnected && m_nvmLoaded && m_hasXor32 && !busy, regHit, [this]() { actionRestoreBufferToCim(); });
 
       std::wstring srcInfo = L"Active Buffer: " + m_nvmSourceLabel +
-                             (m_goldenEepromPath.empty() ? L"" : (L"   •   Golden Backup: " + std::wstring(PathFindFileNameW(m_goldenEepromPath.c_str()))));
+                             (m_goldenEepromPath.empty() ? L"" : (L"   \u2022   Golden Backup: " + std::wstring(PathFindFileNameW(m_goldenEepromPath.c_str()))));
       drawTxt(g, srcInfo, fonts.fSub, Gdiplus::RectF(body.X, by + 42.0f * scale, body.Width, 22.0f * scale), COL_CYAN);
     }
   }
@@ -3294,22 +3331,22 @@ float CimSuiteController::renderTab(Gdiplus::Graphics &g,
   // =========================================================================
   {
     std::wstring bCard = m_nvmLoaded
-                             ? (L"SLOTS " + std::to_wstring(m_nvmVal.healthy_slots) + L"/16 • CRCs " +
+                             ? (L"SLOTS " + std::to_wstring(m_nvmVal.healthy_slots) + L"/16 \u2022 CRCs " +
                                 std::to_wstring(m_nvmVal.valid_crc_copies) + L"/24")
                              : L"KEY #1 PERMANENTLY LOCKED";
     Gdiplus::RectF body = drawCollapsibleHdr(
-        L"Card — 93LC66A XOR Viewer & Spare Key Table",
+        L"Card \u2014 93LC66A XOR Viewer & Spare Key Table",
         bCard, m_nvmLoaded ? COL_CYAN : COL_TEXT_SECONDARY,
         m_collapseCardNvmTable, 250.0f * scale);
     if (!m_collapseCardNvmTable) {
       if (!m_nvmLoaded) {
-        drawTxt(g, L"No 512B 93LC66A image loaded yet — run Wizard 1 [Read & Golden Backup] or drop a 512B .bin file.",
+        drawTxt(g, L"No 512B 93LC66A image loaded yet \u2014 run Wizard 1 [Read & Golden Backup] or drop a 512B .bin file.",
                 fonts.fBody, Gdiplus::RectF(body.X, body.Y + 18.0f * scale, body.Width, 30.0f * scale), COL_TEXT_MUTED);
       } else {
         wchar_t meta[256];
         swprintf(meta, 256,
-                 L"VIN: %ls   •   Dual-Bank Healthy Slots: %u / 16   •   MCRF4XX CRCs: %u / 24   •   Encoding: %ls   •   Active Keys: %u",
-                 m_nvmReport.vin[0] ? utf8ToWide(m_nvmReport.vin, 17U).c_str() : L"—",
+                 L"VIN: %ls   \u2022   Dual-Bank Healthy Slots: %u / 16   \u2022   MCRF4XX CRCs: %u / 24   \u2022   Encoding: %ls   \u2022   Active Keys: %u",
+                 m_nvmReport.vin[0] ? utf8ToWide(m_nvmReport.vin, 17U).c_str() : L"\u2014",
                  (unsigned)m_nvmVal.healthy_slots,
                  (unsigned)m_nvmVal.valid_crc_copies,
                  m_hasXor32 ? L"0x0FC004 32-Byte XOR Masked" : L"Canonical x8 Plaintext",
@@ -3334,7 +3371,7 @@ float CimSuiteController::renderTab(Gdiplus::Graphics &g,
           const uint8_t *uid = &rec08[6 + s * 4];
           const bool present = isUidNonBlank(uid);
           wchar_t slotLbl[128];
-          swprintf(slotLbl, 128, L"Key #%d   •   Hitag2 Page 0 IDE: %ls   •   %ls",
+          swprintf(slotLbl, 128, L"Key #%d   \u2022   Hitag2 Page 0 IDE: %ls   \u2022   %ls",
                    s + 1,
                    present ? formatUidHex4(uid).c_str() : L"(Empty Slot)",
                    (s == 0) ? L"Master Vehicle Immobilizer Slot" : (present ? L"Married Spare Transponder" : L"Unassigned"));
@@ -3345,7 +3382,7 @@ float CimSuiteController::renderTab(Gdiplus::Graphics &g,
           if (s == 0) {
             Gdiplus::RectF lockBadge(rRc.X + rRc.Width - 260.0f * scale, rRc.Y + 4.0f * scale, 250.0f * scale, rRc.Height - 8.0f * scale);
             fillCardRect(g, lockBadge, 5.0f * scale, COL_EMERALD_BG, COL_EMERALD, 1.0f * scale);
-            drawTxt(g, L"[KEY #1 — PERMANENT / READ-ONLY]", fonts.fSubBold, lockBadge, COL_EMERALD,
+            drawTxt(g, L"[KEY #1 \u2014 PERMANENT / READ-ONLY]", fonts.fSubBold, lockBadge, COL_EMERALD,
                     Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
           } else {
             const int slot1B = s + 1;
@@ -3372,7 +3409,7 @@ float CimSuiteController::renderTab(Gdiplus::Graphics &g,
     std::wstring b2 = m_keyProbes.empty() ? L"125 kHz COIL MARRIAGE + CSV INSPECTOR"
                                           : (L"LAST PROBE: " + m_keyProbes.front().classification);
     Gdiplus::RectF body = drawCollapsibleHdr(
-        L"Wizard 2 — Add Spare Key & Mystery Key Inspector",
+        L"Wizard 2 \u2014 Add Spare Key & Mystery Key Inspector",
         b2, COL_CYAN, m_collapseWiz2KeyLearn, 218.0f * scale);
     if (!m_collapseWiz2KeyLearn) {
       drawTxt(g, m_keyWizPrompt, fonts.fSubBold,
@@ -3411,12 +3448,12 @@ float CimSuiteController::renderTab(Gdiplus::Graphics &g,
       float py = iy + 36.0f * scale;
       const size_t maxShow = std::min<size_t>(3U, m_keyProbes.size());
       if (maxShow == 0U) {
-        drawTxt(g, L"Seat any unknown Saab 9-3 fob in ISM and click [Probe Seated Key] -> classifies ACTIVE • ORPHANED SAME-CAR • VIRGIN • FOREIGN LOCKED • NO COIL.",
+        drawTxt(g, L"Seat any unknown Saab 9-3 fob in ISM and click [Probe Seated Key] -> classifies ACTIVE \u2022 ORPHANED SAME-CAR \u2022 VIRGIN \u2022 FOREIGN LOCKED \u2022 NO COIL.",
                 fonts.fSub, Gdiplus::RectF(body.X, py + 8.0f * scale, body.Width, 24.0f * scale), COL_TEXT_MUTED);
       } else {
         for (size_t i = 0; i < maxShow; ++i) {
           const auto &kp = m_keyProbes[i];
-          std::wstring row = kp.timestamp + L"   •   IDE: " + kp.ide_hex + L"   •   [" + kp.classification + L"]   —   " + kp.slot_note;
+          std::wstring row = kp.timestamp + L"   \u2022   IDE: " + kp.ide_hex + L"   \u2022   [" + kp.classification + L"]   \u2014   " + kp.slot_note;
           drawTxt(g, row, fonts.fSub, Gdiplus::RectF(body.X, py, body.Width, 28.0f * scale),
                   (kp.classification == L"ACTIVE" || kp.classification == L"VIRGIN") ? COL_EMERALD : COL_AMBER);
           py += 28.0f * scale;
@@ -3430,13 +3467,13 @@ float CimSuiteController::renderTab(Gdiplus::Graphics &g,
   // =========================================================================
   {
     Gdiplus::RectF body = drawCollapsibleHdr(
-        L"Wizard 3 — Gunk CIM Firmware Flasher (12842079AA)",
-        L"UNPLUGGED-SCL • COMFORT BLINK • 5-ISK • NO-ICM BRIDGE",
+        L"Wizard 3 \u2014 Gunk CIM Firmware Flasher (12842079AA)",
+        L"UNPLUGGED-SCL \u2022 COMFORT BLINK \u2022 5-ISK \u2022 NO-ICM BRIDGE",
         COL_EMERALD, m_collapseWiz3FwFlasher, 392.0f * scale);
     if (!m_collapseWiz3FwFlasher) {
       float fy = body.Y + 4.0f * scale;
       drawCheckbox(g, fonts.fBodyBold, Gdiplus::RectF(body.X, fy, body.Width - 220.0f * scale, 26.0f * scale),
-                   L"Failed SCL Malfunction Repair (Unplugged-SCL Ready — Cold-Boot 1st-Insert Pin-2 Solenoid Release)",
+                   L"Failed SCL Malfunction Repair (Unplugged-SCL Ready \u2014 Cold-Boot 1st-Insert Pin-2 Solenoid Release)",
                    m_patchSclRepair, scale, !busy, regHit, [this]() {
                      m_patchSclRepair = !m_patchSclRepair;
                      requestUiRefresh();
@@ -3485,7 +3522,7 @@ float CimSuiteController::renderTab(Gdiplus::Graphics &g,
 
       // v2.4 Optional No-ICM Clean Delete & 5 Hz P-Bus -> I-Bus Telemetry Bridge
       drawCheckbox(g, fonts.fBodyBold, Gdiplus::RectF(body.X, fy, body.Width * 0.68f, 26.0f * scale),
-                   L"No-ICM Clean Delete (2003–2006 0x045 Marriage Spoof + Missing-ICM U2100/B1368/U2000 Mute)",
+                   L"No-ICM Clean Delete (2003\u20132006 0x045 Marriage Spoof + Missing-ICM U2100/B1368/U2000 Mute)",
                    m_patchNoIcmDelete, scale, !busy, regHit, [this]() {
                      m_patchNoIcmDelete = !m_patchNoIcmDelete;
                      if (m_patchNoIcmDelete && !m_patchTelemetry5Hz) m_patchTelemetry5Hz = true;
@@ -3507,10 +3544,10 @@ float CimSuiteController::renderTab(Gdiplus::Graphics &g,
         fillCardRect(g, sRc, 6.0f * scale, (i % 2 == 0) ? COL_BG_ROW_ALT : COL_BG_CTRL, COL_BORDER_SUBTLE, 1.0f * scale);
         wchar_t slbl[200];
         if (sd.populated) {
-          swprintf(slbl, 200, L"Slot #%d  •  SHARED 48-BIT ISK LOADED  •  Donor VIN: %ls (%u keys in %ls)",
+          swprintf(slbl, 200, L"Slot #%d  \u2022  SHARED 48-BIT ISK LOADED  \u2022  Donor VIN: %ls (%u keys in %ls)",
                    slotNum, sd.donor_vin.c_str(), (unsigned)sd.key_count, sd.file_name.c_str());
         } else {
-          swprintf(slbl, 200, L"Slot #%d  •  0xFF Fallback -> Uses This Car's Native 93LC66A ISK", slotNum);
+          swprintf(slbl, 200, L"Slot #%d  \u2022  0xFF Fallback -> Uses This Car's Native 93LC66A ISK", slotNum);
         }
         drawTxt(g, slbl, fonts.fSub,
                 Gdiplus::RectF(sRc.X + 10.0f * scale, sRc.Y, sRc.Width - 360.0f * scale, sRc.Height),
@@ -3545,8 +3582,8 @@ float CimSuiteController::renderTab(Gdiplus::Graphics &g,
   // =========================================================================
   {
     Gdiplus::RectF body = drawCollapsibleHdr(
-        L"Wizard 4 — No-Flash Window Anti-Pinch Toggle (Saab 9-3 9440 Service DID)",
-        L"33.3k I-BUS 12V HVWU • DDM / PDM / RLDM / RRDM",
+        L"Wizard 4 \u2014 No-Flash Window Anti-Pinch Toggle (Saab 9-3 9440 Service DID)",
+        L"33.3k I-BUS 12V HVWU \u2022 DDM / PDM / RLDM / RRDM",
         COL_AMBER, m_collapseWiz4AntiPinch, 232.0f * scale);
     if (!m_collapseWiz4AntiPinch) {
       drawTxt(g, L"Reads & backs up $1A configuration DIDs across all 4 Door Modules (+ BCM) over 33.3k I-Bus and toggles pinch protection via $27 + $3B without modifying door firmware.",
@@ -3566,7 +3603,7 @@ float CimSuiteController::renderTab(Gdiplus::Graphics &g,
         const auto &d = m_doors[i];
         Gdiplus::RectF dRc(body.X, dy, body.Width, 34.0f * scale);
         fillCardRect(g, dRc, 6.0f * scale, (i % 2 == 0) ? COL_BG_ROW_ALT : COL_BG_CTRL, COL_BORDER_SUBTLE, 1.0f * scale);
-        drawTxt(g, d.label + L"   •   " + d.status_note, fonts.fSub,
+        drawTxt(g, d.label + L"   \u2022   " + d.status_note, fonts.fSub,
                 Gdiplus::RectF(dRc.X + 10.0f * scale, dRc.Y, dRc.Width - 260.0f * scale, dRc.Height),
                 d.online ? COL_TEXT_PRIMARY : COL_TEXT_MUTED);
 
@@ -3591,12 +3628,12 @@ float CimSuiteController::renderTab(Gdiplus::Graphics &g,
   // WIZARD 5 — SAS 0.0° Steering Angle Sensor Calibration (P-Bus 0x245 / 0x1C0)
   // =========================================================================
   {
-    wchar_t sasPill[64] = L"P-BUS 0x245 • SAS 0.0°";
+    wchar_t sasPill[64] = L"P-BUS 0x245 \u2022 SAS 0.0\u00B0";
     if (m_sasAngleValid) {
-      swprintf(sasPill, 64, L"LIVE SAS: %+.2f°", (double)m_sasAngleDeg);
+      swprintf(sasPill, 64, L"LIVE SAS: %+.2f\u00B0", (double)m_sasAngleDeg);
     }
     Gdiplus::RectF body = drawCollapsibleHdr(
-        L"Wizard 5 — SAS 0.0° Steering Angle Calibration (CIM & ESP Zero-Point)",
+        L"Wizard 5 \u2014 SAS 0.0\u00B0 Steering Angle Calibration (CIM & ESP Zero-Point)",
         sasPill, COL_CYAN, m_collapseWiz5SasCal, 114.0f * scale);
     if (!m_collapseWiz5SasCal) {
       drawTxt(g, m_sasStatusNote, fonts.fSub,
@@ -3608,7 +3645,7 @@ float CimSuiteController::renderTab(Gdiplus::Graphics &g,
               L"READ LIVE SAS ANGLE (0x1C0)", COL_BG_CTRL, COL_CYAN, COL_TEXT_PRIMARY, scale,
               dongleConnected && !busy, regHit, [this]() { actionReadLiveSasAngle(); });
       drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(body.X + bw + 12.0f * scale, by, bw, 34.0f * scale),
-              L"CALIBRATE SAS 0.0° ZERO-POINT ($27)", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale,
+              L"CALIBRATE SAS 0.0\u00B0 ZERO-POINT ($27)", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale,
               dongleConnected && !busy, regHit, [this]() { actionCalibrateSasZeroPoint(); });
     }
   }

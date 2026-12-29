@@ -287,7 +287,7 @@ void drawChk(Gdiplus::Graphics &g, Gdiplus::Font *f, const Gdiplus::RectF &r,
   Gdiplus::RectF b(r.X, r.Y + (r.Height - bs) * 0.5f, bs, bs);
   fillCard(g, b, 4.0f * scale, checked ? COL_EMERALD_DARK : COL_BG_CTRL,
            checked ? COL_EMERALD : COL_BORDER_CARD, 1.2f * scale);
-  if (checked) drawTxt(g, L"✓", f, b, COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
+  if (checked) drawTxt(g, L"\u2713", f, b, COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
   drawTxt(g, lbl, f, Gdiplus::RectF(r.X + bs + 8.0f * scale, r.Y, r.Width - bs - 8.0f * scale, r.Height),
           en ? COL_TEXT_PRIMARY : COL_TEXT_MUTED);
   if (en && regHit && fn) regHit(r, std::move(fn));
@@ -532,7 +532,7 @@ bool SidCustomController::loadT7BinFromPath(const std::wstring &path) {
     m_collapseT7OpenSid = false;
   }
   const wchar_t *bn = PathFindFileNameW(path.c_str());
-  notify(L"Loaded 512 KB Trionic 7 binary (" + std::wstring(bn ? bn : L"T7.bin") + L") — 3-layer checksums inspected.", COL_EMERALD);
+  notify(L"Loaded 512 KB Trionic 7 binary (" + std::wstring(bn ? bn : L"T7.bin") + L") \u2014 3-layer checksums inspected.", COL_EMERALD);
   return true;
 }
 
@@ -637,7 +637,7 @@ void SidCustomController::actionSend0711MiuPreview() {
   const uint8_t d[8] = {'G', 'S', mask, (uint8_t)(m_miuMetricUnits ? 1U : 0U),
                         (uint8_t)m_miuGreetingPreset, 0x00U, 0x00U, 0x01U};
   const bool ok = m_session->sendRawCan(GD_BUS_IBUS_33K3, 0x710U, d, 8U, false);
-  notify(ok ? L"Sent 2007–2011 08_MIU Custom SID telemetry page & greeting configuration over 33.3k I-Bus!"
+  notify(ok ? L"Sent 2007\u20132011 08_MIU Custom SID telemetry page & greeting configuration over 33.3k I-Bus!"
             : L"Failed transmitting 0x710 SID configuration frame on I-Bus.",
          ok ? COL_EMERALD : COL_AMBER);
 }
@@ -652,7 +652,7 @@ void SidCustomController::actionApply0306BridgeConfig() {
     };
     m_garage->saveOriginalCodingHex("SID_0306_LAYOUT", cfg, true);
   }
-  notify(L"Saved 2003–2006 CIM 0x710 (5 Hz) + 115.2k SID-HPD page layout for active Garage vehicle!", COL_EMERALD);
+  notify(L"Saved 2003\u20132006 CIM 0x710 (5 Hz) + 115.2k SID-HPD page layout for active Garage vehicle!", COL_EMERALD);
 }
 
 float SidCustomController::renderTab(Gdiplus::Graphics &g,
@@ -669,9 +669,9 @@ float SidCustomController::renderTab(Gdiplus::Graphics &g,
   // Header Card
   {
     fillCard(g, Gdiplus::RectF(contentX, y, contentW, S(68)), S(10), COL_BG_CARD, COL_BORDER_CARD, S(1.3f));
-    drawTxt(g, L"MULTI-ERA CUSTOM SID CONFIGURATOR — 07–11 MIU • 03–06 SID-HPD/NO-ICM • 98–10 T7 OPENSID",
+    drawTxt(g, L"MULTI-ERA CUSTOM SID CONFIGURATOR \u2014 07\u201311 MIU \u2022 03\u201306 SID-HPD/NO-ICM \u2022 98\u201310 T7 OPENSID",
             fonts.fHdr, Gdiplus::RectF(contentX + S(16), y + S(8), contentW - S(260), S(26)), COL_TEXT_PRIMARY);
-    drawTxt(g, L"Configure live Boost, Coolant, AW55 ATF Temp, Volts, Torque & OpenSID symbols across every 1998–2011 Saab platform.",
+    drawTxt(g, L"Configure live Boost, Coolant, AW55 ATF Temp, Volts, Torque & OpenSID symbols across every 1998\u20132011 Saab platform.",
             fonts.fSub, Gdiplus::RectF(contentX + S(16), y + S(36), contentW - S(260), S(22)), COL_TEXT_SECONDARY);
     drawBtn(g, fonts.fSubBold, Gdiplus::RectF(contentX + contentW - S(236), y + S(18), S(106), S(30)),
             L"EXPAND ALL", COL_BG_CTRL_HOVER, COL_BORDER_CARD, COL_TEXT_PRIMARY, scale, true, regHit,
@@ -690,7 +690,7 @@ float SidCustomController::renderTab(Gdiplus::Graphics &g,
     fillCard(g, Gdiplus::RectF(contentX + S(14), y + S(12), S(4.5f), S(24)), S(2), accent);
     Gdiplus::RectF gl(contentX + S(26), y + S(11), S(26), S(26));
     fillCard(g, gl, S(5), COL_BG_CTRL, COL_BORDER_CARD);
-    drawTxt(g, collapsed ? L"+" : L"−", fonts.fBodyBold, gl, accent, Gdiplus::StringAlignmentCenter);
+    drawTxt(g, collapsed ? L"+" : L"\u2212", fonts.fBodyBold, gl, accent, Gdiplus::StringAlignmentCenter);
     drawTxt(g, title, fonts.fHdr, Gdiplus::RectF(contentX + S(60), y + S(9), contentW - S(290), S(30)), COL_TEXT_PRIMARY);
     Gdiplus::RectF rp(contentX + contentW - S(220), y + S(10), S(204), S(28));
     fillCard(g, rp, S(14), COL_BG_CTRL, accent, S(1.1f));
@@ -704,8 +704,8 @@ float SidCustomController::renderTab(Gdiplus::Graphics &g,
   // 1. 2007-2011 Saab 9-3 (08_MIU Cluster I-Bus SID)
   {
     Gdiplus::RectF b = drawAccordion(
-        L"2007–2011 Saab 9-3 Facelift — 08_MIU Cluster I-Bus Custom Telemetry & Greeting",
-        L"08_MIU • 33.3k I-BUS", COL_CYAN, m_collapse0711Miu, S(156.0f));
+        L"2007\u20132011 Saab 9-3 Facelift \u2014 08_MIU Cluster I-Bus Custom Telemetry & Greeting",
+        L"08_MIU \u2022 33.3k I-BUS", COL_CYAN, m_collapse0711Miu, S(156.0f));
     if (!m_collapse0711Miu) {
       float cy = b.Y;
       const wchar_t *kFld[6] = {L"Boost (PSI/Bar)", L"Coolant Temp", L"AW55 ATF Temp", L"Battery Volts", L"Torque / HP", L"Ethanol E85 %"};
@@ -721,7 +721,7 @@ float SidCustomController::renderTab(Gdiplus::Graphics &g,
               kGreets[m_miuGreetingPreset % 3], COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY,
               scale, true, regHit, [this]() { m_miuGreetingPreset = (m_miuGreetingPreset + 1) % 3; });
       drawBtn(g, fonts.fSubBold, Gdiplus::RectF(b.X + S(254), cy, S(186), S(32)),
-              m_miuMetricUnits ? L"Units: METRIC (Bar / °C)" : L"Units: US (PSI / °F)",
+              m_miuMetricUnits ? L"Units: METRIC (Bar / \u00B0C)" : L"Units: US (PSI / \u00B0F)",
               COL_BG_CTRL_HOVER, COL_TEAL, COL_TEXT_PRIMARY, scale, true, regHit,
               [this]() { m_miuMetricUnits = !m_miuMetricUnits; });
       drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(b.X + S(448), cy, b.Width - S(448), S(32)),
@@ -734,7 +734,7 @@ float SidCustomController::renderTab(Gdiplus::Graphics &g,
   // 2. 2003-2006 Saab 9-3 (ICM1/2 & No-ICM SID-HPD + CIM 0x710 5 Hz Bridge)
   {
     Gdiplus::RectF b = drawAccordion(
-        L"2003–2006 Saab 9-3 — CIM 5 Hz I-Bus Bridge (0x710) & 115.2k SID-HPD Layout",
+        L"2003\u20132006 Saab 9-3 \u2014 CIM 5 Hz I-Bus Bridge (0x710) & 115.2k SID-HPD Layout",
         L"ICM1/2 & NO-ICM HPD", COL_EMERALD, m_collapse0306Hpd, S(132.0f));
     if (!m_collapse0306Hpd) {
       float cy = b.Y;
@@ -746,14 +746,14 @@ float SidCustomController::renderTab(Gdiplus::Graphics &g,
               m_hpdShowBoostPsi, scale, true, regHit, [this]() { m_hpdShowBoostPsi = !m_hpdShowBoostPsi; });
       cy += S(30.0f);
       drawChk(g, fonts.fSubBold, Gdiplus::RectF(b.X, cy, b.Width * 0.48f, S(26)),
-              L"Row 2: Coolant °C/°F + AW55 ATF Temp + Sport Flag",
+              L"Row 2: Coolant \u00B0C/\u00B0F + AW55 ATF Temp + Sport Flag",
               m_hpdShowAtfTemp, scale, true, regHit, [this]() { m_hpdShowAtfTemp = !m_hpdShowAtfTemp; });
       drawChk(g, fonts.fSubBold, Gdiplus::RectF(b.X + b.Width * 0.50f, cy, b.Width * 0.50f, S(26)),
               L"Row 3: Battery Voltage + Live RPM (0x710 b2..b4)",
               m_hpdShowVoltsRpm, scale, true, regHit, [this]() { m_hpdShowVoltsRpm = !m_hpdShowVoltsRpm; });
       cy += S(34.0f);
       drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(b.X, cy, b.Width, S(34)),
-              L"SAVE 2003–2006 SID-HPD & CIM 0x710 TELEMETRY PROFILE",
+              L"SAVE 2003\u20132006 SID-HPD & CIM 0x710 TELEMETRY PROFILE",
               COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale, true, regHit,
               [this]() { actionApply0306BridgeConfig(); });
     }
@@ -769,10 +769,10 @@ float SidCustomController::renderTab(Gdiplus::Graphics &g,
       snap   = m_t7Info;
     }
     const std::wstring t7Pill = hasBin
-                                    ? (snap.opensid_enabled ? L"OPENSID ON • 3-CRC OK" : L"STOCK T7 • 3-CRC OK")
+                                    ? (snap.opensid_enabled ? L"OPENSID ON \u2022 3-CRC OK" : L"STOCK T7 \u2022 3-CRC OK")
                                     : L"512 KB TRIONIC 7 .BIN";
     Gdiplus::RectF b = drawAccordion(
-        L"1998–2010 OG 9-5 & 98–02 OG 9-3 — Trionic 7 OpenSID Enabler & Checksum Engine",
+        L"1998\u20132010 OG 9-5 & 98\u201302 OG 9-3 \u2014 Trionic 7 OpenSID Enabler & Checksum Engine",
         t7Pill, COL_TEAL, m_collapseT7OpenSid, S(186.0f));
     if (!m_collapseT7OpenSid) {
       float cy = b.Y;
@@ -793,7 +793,7 @@ float SidCustomController::renderTab(Gdiplus::Graphics &g,
       if (hasBin) {
         wchar_t infoLn[240];
         swprintf(infoLn, 240,
-                 L"SW: %ls  •  PN: %ls  •  VIN: %ls  •  FW CRC: 0x%08X (%ls)  •  FB: 0x%08X (%ls)  •  F2: 0x%08X (%ls)",
+                 L"SW: %ls  \u2022  PN: %ls  \u2022  VIN: %ls  \u2022  FW CRC: 0x%08X (%ls)  \u2022  FB: 0x%08X (%ls)  \u2022  F2: 0x%08X (%ls)",
                  utf8ToWide(snap.sw_version.c_str()).c_str(),
                  utf8ToWide(snap.part_number.c_str()).c_str(),
                  utf8ToWide(snap.vin.c_str()).c_str(),

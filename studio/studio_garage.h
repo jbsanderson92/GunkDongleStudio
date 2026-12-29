@@ -41,7 +41,7 @@ struct GarageVehicleRecord {
   uint16_t                       model_year   = 2006;
   GaragePlatform                 platform     = PLAT_93_03_06;
   std::string                    model_label  = "9-3 (9440)";
-  std::string                    trim_engine  = "2.0T B207 • MCP 1.0";
+  std::string                    trim_engine  = "2.0T B207 \u2022 MCP 1.0";
   std::string                    gearbox      = "AW55-50SN 5-Speed Auto";
   bool                           icm_present  = true;
   bool                           is_template  = false;

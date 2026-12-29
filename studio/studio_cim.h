@@ -80,9 +80,9 @@ struct CimGateSnapshot {
   bool         sec27_unlocked   = false;
   uint8_t      matched_slot     = 0;    // 1..5
   uint16_t     vbat_mv          = 0;
-  std::wstring vin              = L"—";
-  std::wstring cim_pn           = L"—";
-  std::wstring summary          = L"Gate not yet verified — insert valid key into ISM and click [VERIFY LIVE KEY GATE].";
+  std::wstring vin              = L"\u2014";
+  std::wstring cim_pn           = L"\u2014";
+  std::wstring summary          = L"Gate not yet verified \u2014 insert valid key into ISM and click [VERIFY LIVE KEY GATE].";
 };
 
 struct MysteryKeyProbeEntry {
@@ -95,9 +95,10 @@ struct MysteryKeyProbeEntry {
 
 struct SharedSlotDonorInfo {
   bool         populated = false;
+  uint8_t      ide4[4]   = {0xFF, 0xFF, 0xFF, 0xFF};
   uint8_t      isk6[6]   = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
   uint8_t      key_count = 0;
-  std::wstring donor_vin = L"Native Car ISK (0xFF Fallback)";
+  std::wstring donor_vin = L"Empty Secondary Slot (0xFF \u2014 Unused)";
   std::wstring file_name;
 };
 
@@ -109,7 +110,7 @@ struct DoorPinchState {
   bool         online       = false;
   bool         backed_up    = false;
   bool         pinch_active = true;
-  std::wstring part_num     = L"—";
+  std::wstring part_num     = L"\u2014";
   std::wstring status_note  = L"Not read";
   uint8_t      did01[2]     = {};
   uint8_t      did62[4]     = {};
@@ -279,13 +280,13 @@ private:
   uint8_t                    m_comfortFlashes       = 3;
   uint8_t                    m_comfortTapMode       = 0; // 0=350ms, 1=250ms, 2=450ms
   bool                       m_comfortOppCancel     = true;
-  bool                       m_patch5Isk            = false;
+  bool                       m_patch5Isk            = true;
   bool                       m_patchNoIcmDelete     = false;
   bool                       m_patchTelemetry5Hz    = false;
   SharedSlotDonorInfo        m_sharedSlots[4];      // Slots #2..#5 (idx 0..3)
   std::wstring               m_manualCimGbfPath;
   std::wstring               m_manualMod749Path;
-  std::wstring               m_fwFlashNote          = L"Ready — auto-discovers user-local 03_CIM 12842079AA package from Local Vault / SPS folder.";
+  std::wstring               m_fwFlashNote          = L"Ready \u2014 auto-discovers user-local 03_CIM 12842079AA package from Local Vault / SPS folder.";
   CimRecoveryBannerMode      m_recoveryMode         = CIM_REC_NONE;
   uint32_t                   m_recoveryOffset       = 0;
   std::atomic<bool>          m_waitingReplugResume{false};
@@ -300,7 +301,7 @@ private:
   // Wizard 5: SAS 0.0 deg Steering Angle Calibration
   bool                       m_sasAngleValid        = false;
   float                      m_sasAngleDeg          = 0.0f;
-  std::wstring               m_sasStatusNote        = L"Center steering wheel straight ahead (RPM == 0, Key ON) and click [READ LIVE SAS ANGLE] or [CALIBRATE SAS 0.0°].";
+  std::wstring               m_sasStatusNote        = L"Center steering wheel straight ahead (RPM == 0, Key ON) and click [READ LIVE SAS ANGLE] or [CALIBRATE SAS 0.0\u00B0].";
 };
 
 } // namespace cim_suite

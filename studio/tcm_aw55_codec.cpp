@@ -218,7 +218,7 @@ bool sampleActiveCurveAtX(const TcmDecodedCurve& src, uint16_t targetXQ88, uint1
 }
 
 void rebuildShiftFamily(const uint8_t* baseCal64k, uint8_t* workCal64k, uint32_t famOff,
-                        uint32_t srcBaseFamOff, bool winterLowPedalBlend,
+                        uint32_t srcBaseFamOff,
                         int lowWindowPctMax, int shiftScalePct, uint16_t wotRpmTarget,
                         uint16_t effMaxRpmCap, const uint16_t ratiosX1000[5],
                         const int16_t (*optCurveDeltas)[TCM_CURVE_MAX_PTS],
@@ -256,18 +256,7 @@ void rebuildShiftFamily(const uint8_t* baseCal64k, uint8_t* workCal64k, uint32_t
             uint16_t effBaseY = up[g].yNout[pt];
             if (copyCrossFamily) {
                 uint16_t sampledY = 0U;
-                const bool haveSrc = sampleActiveCurveAtX(srcUp, up[g].xQ88[pt], sampledY);
-                if (winterLowPedalBlend) {
-                    // Winter / Snow Mode: apply 0x9944 low-pedal schedule (<=55%), smoothly blend 55..75%, preserve >=75% WOT kickdown
-                    const uint8_t pct = up[g].pedalPct[pt];
-                    if (pct < 75U) {
-                        const float wWinter = (pct <= 55U) ? 1.0f : (static_cast<float>(75U - pct) / 20.0f);
-                        const float winterTarget = haveSrc ? static_cast<float>(sampledY)
-                                                           : (static_cast<float>(effBaseY) * 0.92f);
-                        const float blended = winterTarget * wWinter + static_cast<float>(effBaseY) * (1.0f - wWinter);
-                        effBaseY = static_cast<uint16_t>(clampInt(static_cast<int>(lroundf(blended)), 60, static_cast<int>(TCM_AW55_ACTIVE_Y_CAP)));
-                    }
-                } else if (haveSrc) {
+                if (sampleActiveCurveAtX(srcUp, up[g].xQ88[pt], sampledY)) {
                     effBaseY = sampledY;
                 }
             }
@@ -282,17 +271,7 @@ void rebuildShiftFamily(const uint8_t* baseCal64k, uint8_t* workCal64k, uint32_t
             uint16_t effBaseY = dn[g].yNout[pt];
             if (copyCrossFamily) {
                 uint16_t sampledY = 0U;
-                const bool haveSrc = sampleActiveCurveAtX(srcDn, dn[g].xQ88[pt], sampledY);
-                if (winterLowPedalBlend) {
-                    const uint8_t pct = dn[g].pedalPct[pt];
-                    if (pct < 75U) {
-                        const float wWinter = (pct <= 55U) ? 1.0f : (static_cast<float>(75U - pct) / 20.0f);
-                        const float winterTarget = haveSrc ? static_cast<float>(sampledY)
-                                                           : (static_cast<float>(effBaseY) * 0.90f);
-                        const float blended = winterTarget * wWinter + static_cast<float>(effBaseY) * (1.0f - wWinter);
-                        effBaseY = static_cast<uint16_t>(clampInt(static_cast<int>(lroundf(blended)), 60, static_cast<int>(TCM_AW55_ACTIVE_Y_CAP)));
-                    }
-                } else if (haveSrc) {
+                if (sampleActiveCurveAtX(srcDn, dn[g].xQ88[pt], sampledY)) {
                     effBaseY = sampledY;
                 }
             }
@@ -950,7 +929,6 @@ bool tcmRebuildWorkCalibration(const uint8_t* baseCal64k, uint8_t* workCal64k,
     //      - TCM_TARGET_NORMAL_ONLY:      Normal (0x94C4 + 0x9DC4) ONLY; Sport untouched unless manual sportOv
     //      - TCM_TARGET_ALWAYS_ON_SPORT:  Copy OEM Sport (0xA004) -> Normal (0x94C4 + 0x9DC4) baseline + deltas + clamps
     //      - TCM_TARGET_NORMAL_AND_SPORT: Dual-family scaling on both Normal and Sport
-    //      - TCM_TARGET_WINTER_MODE:      Copy Winter (0x9944) low-pedal schedule -> Normal (preserving kickdown & clamps)
     const int16_t (*normOv)[TCM_CURVE_MAX_PTS]  = optOverrides ? optOverrides->normDelta  : nullptr;
     const int16_t (*sportOv)[TCM_CURVE_MAX_PTS] = optOverrides ? optOverrides->sportDelta : nullptr;
     const int16_t (*tccOv)[TCM_CURVE_MAX_PTS]   = optOverrides ? optOverrides->tccDelta   : nullptr;
@@ -963,11 +941,11 @@ bool tcmRebuildWorkCalibration(const uint8_t* baseCal64k, uint8_t* workCal64k,
     }
 
     rebuildShiftFamily(baseCal64k, workCal64k, TCM_OFF_SHIFT_NORM_A,
-                       normSrcFamOff, false,
+                       normSrcFamOff,
                        normLowWinPct, params.cruiseShiftPct, params.wotShiftRpm,
                        effMaxRpm, info.gearRatioX1000, normOv, outStats);
     rebuildShiftFamily(baseCal64k, workCal64k, TCM_OFF_SHIFT_NORM_B,
-                       normSrcFamOff, false,
+                       normSrcFamOff,
                        normLowWinPct, params.cruiseShiftPct, params.wotShiftRpm,
                        effMaxRpm, info.gearRatioX1000, normOv, outStats);
 
@@ -978,7 +956,7 @@ bool tcmRebuildWorkCalibration(const uint8_t* baseCal64k, uint8_t* workCal64k,
     const uint16_t effSportWot = (params.targetMode == TCM_TARGET_NORMAL_AND_SPORT) ? params.wotShiftRpm : 0U;
     for (uint8_t s = 0U; s < 4U; s++) {
         rebuildShiftFamily(baseCal64k, workCal64k, kSportFamilyOffsets[s],
-                           0UL, false,
+                           0UL,
                            60, effSportPct, effSportWot,
                            effMaxRpm, info.gearRatioX1000, sportOv, outStats);
     }
@@ -987,7 +965,7 @@ bool tcmRebuildWorkCalibration(const uint8_t* baseCal64k, uint8_t* workCal64k,
     for (uint8_t a = 0U; a < TCM_AUX_SHIFT_COUNT; a++) {
         if ((params.auxShiftSyncMask & static_cast<uint8_t>(1U << a)) != 0U) {
             rebuildShiftFamily(baseCal64k, workCal64k, kAuxShiftOffsets[a],
-                               0UL, false,
+                               0UL,
                                50, params.cruiseShiftPct, params.wotShiftRpm,
                                effMaxRpm, info.gearRatioX1000, nullptr, outStats);
         }

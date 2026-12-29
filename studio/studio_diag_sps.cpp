@@ -120,7 +120,7 @@ void drawCheckbox(Gdiplus::Graphics &g, Gdiplus::Font *font, const Gdiplus::Rect
                checked ? COL_EMERALD_DARK : COL_BG_CTRL,
                checked ? COL_EMERALD : COL_BORDER_CARD, 1.3f * scale);
   if (checked) {
-    drawTxt(g, L"✓", font, box, COL_TEXT_PRIMARY,
+    drawTxt(g, L"\u2713", font, box, COL_TEXT_PRIMARY,
             Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
   }
   drawTxt(g, label, font, Gdiplus::RectF(rc.X + boxSz + 8.0f * scale, rc.Y, rc.Width - boxSz - 8.0f * scale, rc.Height),
@@ -638,7 +638,7 @@ void DiagSpsController::actionRunFull18EcuScan() {
     }
 
     uint32_t onlineTotal = 0;
-    std::wstring bestVin = L"—";
+    std::wstring bestVin = L"\u2014";
 
     for (size_t idx = 0; idx < rows.size(); ++idx) {
       if (m_abortFlag.load()) break;
@@ -646,10 +646,10 @@ void DiagSpsController::actionRunFull18EcuScan() {
       r.online    = false;
       r.gunk_fw   = false;
       r.dtc_count = 0;
-      r.hw_pn     = L"—";
-      r.sw_pn     = L"—";
-      r.alpha     = L"—";
-      r.pkg_badge = L"—";
+      r.hw_pn     = L"\u2014";
+      r.sw_pn     = L"\u2014";
+      r.alpha     = L"\u2014";
+      r.pkg_badge = L"\u2014";
 
       m_progressPct.store((int)(((idx + 1U) * 95ULL) / rows.size()));
       {
@@ -713,7 +713,7 @@ void DiagSpsController::actionRunFull18EcuScan() {
         }
 
         // $1A 90 VIN (first valid 17-char VIN)
-        if (bestVin == L"—") {
+        if (bestVin == L"\u2014") {
           const uint8_t req90[2] = {0x1AU, 0x90U};
           if (m_session->transceiveHwIsotp(r.bus, activeTx, activeRx, req90, 2U, rx, 320U) &&
               rx.size() >= 19U && rx[0] == 0x5AU && rx[2] >= 'A' && rx[2] <= 'Z') {
@@ -793,7 +793,7 @@ void DiagSpsController::actionRunFull18EcuScan() {
         std::lock_guard<std::mutex> lk(m_mtx);
         m_ecus[idx]      = r;
         m_onlineEcuCount = onlineTotal;
-        if (bestVin != L"—") m_scannedVin = bestVin;
+        if (bestVin != L"\u2014") m_scannedVin = bestVin;
       }
     }
 
@@ -824,7 +824,7 @@ void DiagSpsController::actionRunFull18EcuScan() {
     }
 
     wchar_t msg[180];
-    swprintf(msg, 180, L"18-ECU Saab Scan Complete: %u Module(s) Online • %u GMW3110/OBD DTC(s) Decoded • VIN %ls",
+    swprintf(msg, 180, L"18-ECU Saab Scan Complete: %u Module(s) Online \u2022 %u GMW3110/OBD DTC(s) Decoded \u2022 VIN %ls",
              (unsigned)onlineTotal, (unsigned)snapCnt, bestVin.c_str());
     notifyStatus(msg, snapCnt == 0 ? COL_EMERALD : COL_AMBER);
   }, DSPS_WK_SCANNING);
@@ -912,8 +912,8 @@ void DiagSpsController::actionRunOg95Pin7And8Scan() {
       r.bus       = 2U;
       r.tx_id     = orw.kwp_addr ? orw.kwp_addr : orw.kw82_addr;
       r.online    = orw.online;
-      r.hw_pn     = orw.hw_pn.empty() ? L"—" : utf8ToWide(orw.hw_pn.c_str());
-      r.sw_pn     = orw.sw_pn.empty() ? L"—" : utf8ToWide(orw.sw_pn.c_str());
+      r.hw_pn     = orw.hw_pn.empty() ? L"\u2014" : utf8ToWide(orw.hw_pn.c_str());
+      r.sw_pn     = orw.sw_pn.empty() ? L"\u2014" : utf8ToWide(orw.sw_pn.c_str());
       r.pkg_badge = orw.online ? (orw.obd_pin == 8U ? L"PIN 8 ONLINE" : L"PIN 7 ONLINE") : L"OFFLINE";
       r.dtc_count = (uint32_t)orw.dtcs.size();
       if (orw.online) onCnt++;
@@ -1091,7 +1091,7 @@ void DiagSpsController::actionStartSpsZipFlash(bool isResume) {
     {
       std::lock_guard<std::mutex> lk(m_mtx);
       if (m_packages.empty()) {
-        notifyStatus(L"No SPS .zip packages indexed yet — drop a .zip onto Studio or index your SPS folder in [Local Vault].", COL_AMBER);
+        notifyStatus(L"No SPS .zip packages indexed yet \u2014 drop a .zip onto Studio or index your SPS folder in [Local Vault].", COL_AMBER);
         return;
       }
       pkg = m_packages[(size_t)std::clamp(m_selPkgIdx, 0, (int)m_packages.size() - 1)];
@@ -1117,8 +1117,8 @@ void DiagSpsController::actionStartSpsZipFlash(bool isResume) {
       if (m_session->pollTelemetry(&h, &t)) vbatMv = t.vbat_mv;
     }
     const std::wstring dur = (pkg.bus == GD_BUS_PBUS_500K)
-                                 ? L"~45 – 90 seconds (500 kbps P-Bus Hardware ISO-TP + Unplug $3E Hold-Alive)"
-                                 : L"~1.5 – 3.5 minutes (33.3 kbps I-Bus 12V HVWU GBF Stream + Unplug $3E Hold-Alive)";
+                                 ? L"~45 \u2013 90 seconds (500 kbps P-Bus Hardware ISO-TP + Unplug $3E Hold-Alive)"
+                                 : L"~1.5 \u2013 3.5 minutes (33.3 kbps I-Bus 12V HVWU GBF Stream + Unplug $3E Hold-Alive)";
     if (!confirmFlashDurationAndBatteryTenderGate(
             m_hwnd,
             L"All-Module SPS .zip Flash: " + pkg.display_name + L" -> " + pkg.target_tag,
@@ -1148,7 +1148,7 @@ void DiagSpsController::executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isRe
     return;
   }
   if (telem.vbat_mv > 0U && telem.vbat_mv < 11800U) {
-    notifyStatus(L"ABORTED: Live VBAT below 11.80 V hard floor — connect 12V battery tender!", COL_DANGER);
+    notifyStatus(L"ABORTED: Live VBAT below 11.80 V hard floor \u2014 connect 12V battery tender!", COL_DANGER);
     return;
   }
 
@@ -1190,7 +1190,7 @@ void DiagSpsController::executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isRe
         liveC1 = rdBe32(&rx[2]);
       }
       if (liveCb == 0U && liveC1 == 0U) {
-        notifyStatus(L"HARDWARE MATCH GATE ($1A CB): Target ECU did not respond on bus — flash aborted safely.", COL_DANGER);
+        notifyStatus(L"HARDWARE MATCH GATE ($1A CB): Target ECU did not respond on bus \u2014 flash aborted safely.", COL_DANGER);
         return;
       }
       if (pkg.app_pn != 0U && liveC1 != 0U && (pkg.app_pn / 10000UL) != (liveC1 / 10000UL) &&
@@ -1407,7 +1407,7 @@ void DiagSpsController::executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isRe
         std::lock_guard<std::mutex> lk(m_mtx);
         m_hasRecoveryWal = true;
         m_recoveryOff    = off;
-        m_progressStage  = L"USB-C Unplugged! GunkDong C6 holding ECU session via $3E — replug USB-C to auto-resume!";
+        m_progressStage  = L"USB-C Unplugged! GunkDong C6 holding ECU session via $3E \u2014 replug USB-C to auto-resume!";
         notifyStatus(m_progressStage, COL_AMBER);
         return;
       }
@@ -1469,7 +1469,7 @@ void DiagSpsController::executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isRe
     m_hasRecoveryWal = false;
     m_progressStage  = L"SPS .zip Flash Complete & Zero-DTC Swept!";
   }
-  notifyStatus(L"SPS .zip Package Flash Complete & Verified: " + pkg.display_name + L" — " + sweepNote, COL_EMERALD);
+  notifyStatus(L"SPS .zip Package Flash Complete & Verified: " + pkg.display_name + L" \u2014 " + sweepNote, COL_EMERALD);
 }
 
 // =============================================================================
@@ -1531,7 +1531,7 @@ bool DiagSpsController::probeAndReadSdmInWorker(bool doClearNonCrash) {
   (void)m_session->transceiveHwIsotp(GD_BUS_IBUS_33K3, sdmTx, sdmRx, s10, 2U, rx, 280U);
 
   uint32_t hwPn = 0, swPn = 0;
-  std::wstring alpha = L"—", vin = L"—";
+  std::wstring alpha = L"\u2014", vin = L"\u2014";
   const uint8_t rCb[2] = {0x1AU, 0xCBU};
   if (m_session->transceiveHwIsotp(GD_BUS_IBUS_33K3, sdmTx, sdmRx, rCb, 2U, rx, 300U) &&
       rx.size() >= 6U && rx[0] == 0x5AU) hwPn = rdBe32(&rx[2]);
@@ -1627,30 +1627,30 @@ bool DiagSpsController::probeAndReadSdmInWorker(bool doClearNonCrash) {
         ch.equipped   = true;
         ch.ohms       = 25.5f;
         ch.health     = SDM_OHM_OPEN;
-        ch.status_txt = L"> 25.0 Ω  [OPEN PLUG / CLOCKSPRING]";
+        ch.status_txt = L"> 25.0 \u03A9  [OPEN PLUG / CLOCKSPRING]";
       } else if (ch.equipped) {
         ch.ohms   = (float)rawByte * 0.1f;
         ch.health = classifySdmSquibOhms(ch.ohms, true);
         wchar_t obuf[96];
-        const wchar_t *tag = (ch.health == SDM_OHM_NOMINAL)  ? L"NOMINAL (1.8–3.6 Ω)"
-                           : (ch.health == SDM_OHM_OPEN)     ? L"OPEN PLUG / CLOCKSPRING (>4.5 Ω)"
-                           : (ch.health == SDM_OHM_SHORT)    ? L"SHORT / SHUNT BAR (<1.3 Ω)"
-                                                             : L"MARGINAL CONTACT Ω";
-        swprintf(obuf, 96, L"%.2f Ω   [%ls]", (double)ch.ohms, tag);
+        const wchar_t *tag = (ch.health == SDM_OHM_NOMINAL)  ? L"NOMINAL (1.8\u20133.6 \u03A9)"
+                           : (ch.health == SDM_OHM_OPEN)     ? L"OPEN PLUG / CLOCKSPRING (>4.5 \u03A9)"
+                           : (ch.health == SDM_OHM_SHORT)    ? L"SHORT / SHUNT BAR (<1.3 \u03A9)"
+                                                             : L"MARGINAL CONTACT \u03A9";
+        swprintf(obuf, 96, L"%.2f \u03A9   [%ls]", (double)ch.ohms, tag);
         ch.status_txt = obuf;
       }
     }
   }
 
   // Buckle & Passenger Presence ($22 00 30 / $1A 22)
-  std::wstring buckleStr = L"Driver Buckle: OK   •   Pass. Buckle: OK   •   PPS Occupant Sensor: Ready";
+  std::wstring buckleStr = L"Driver Buckle: OK   \u2022   Pass. Buckle: OK   \u2022   PPS Occupant Sensor: Ready";
   {
     const uint8_t p30[3] = {0x22U, 0x00U, 0x30U};
     if (m_session->transceiveHwIsotp(GD_BUS_IBUS_33K3, sdmTx, sdmRx, p30, 3U, rx, 200U) &&
         rx.size() >= 4U && rx[0] == 0x62U) {
       const uint8_t b = rx[3];
       wchar_t bb[140];
-      swprintf(bb, 140, L"Driver Buckle: %ls   •   Pass. Buckle: %ls   •   PPS Occupant: %ls",
+      swprintf(bb, 140, L"Driver Buckle: %ls   \u2022   Pass. Buckle: %ls   \u2022   PPS Occupant: %ls",
                (b & 0x01U) ? L"BUCKLED" : L"UNBUCKLED",
                (b & 0x02U) ? L"BUCKLED" : L"UNBUCKLED",
                (b & 0x04U) ? L"OCCUPIED (ENABLED)" : L"EMPTY / SUPPRESSED");
@@ -1681,7 +1681,7 @@ bool DiagSpsController::probeAndReadSdmInWorker(bool doClearNonCrash) {
           noteCol = COL_EMERALD;
         } else {
           wchar_t rbuf[160];
-          swprintf(rbuf, 160, L"Sent $14 Clear, %u active hardware fault(s) remain — check Red/Amber squib Ω plugs above.",
+          swprintf(rbuf, 160, L"Sent $14 Clear, %u active hardware fault(s) remain \u2014 check Red/Amber squib \u03A9 plugs above.",
                    (unsigned)sdmDtcs.size());
           banner  = rbuf;
           noteCol = COL_AMBER;
@@ -1694,7 +1694,7 @@ bool DiagSpsController::probeAndReadSdmInWorker(bool doClearNonCrash) {
   }
 
   wchar_t idBuf[180];
-  swprintf(idBuf, 180, L"SDM 0x%03X->0x%03X  •  HW: %u  •  SW: %u%ls  •  VIN: %ls  •  %u SRS DTC(s)",
+  swprintf(idBuf, 180, L"SDM 0x%03X->0x%03X  \u2022  HW: %u  \u2022  SW: %u%ls  \u2022  VIN: %ls  \u2022  %u SRS DTC(s)",
            (unsigned)sdmTx, (unsigned)sdmRx, (unsigned)hwPn, (unsigned)swPn,
            alpha.c_str(), vin.c_str(), (unsigned)sdmDtcs.size());
 
@@ -1757,7 +1757,7 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
   if (m_hasRecoveryWal) {
     const float banH = 58.0f * scale;
     fillCardRect(g, Gdiplus::RectF(contentX, curY, contentW, banH), 10.0f * scale, COL_AMBER_BG, COL_AMBER, 1.5f * scale);
-    drawTxt(g, L"SPS .ZIP UNPLUG RECOVERY READY — GunkDong C6 $3E Session Hold + WAL Checkpoint",
+    drawTxt(g, L"SPS .ZIP UNPLUG RECOVERY READY \u2014 GunkDong C6 $3E Session Hold + WAL Checkpoint",
             fonts.fBodyBold, Gdiplus::RectF(contentX + pad, curY + 8.0f * scale, contentW - 230.0f * scale, 22.0f * scale), COL_AMBER);
     drawTxt(g, L"Replug USB-C and click [RESUME SPS FLASH] to continue from last acknowledged block.",
             fonts.fSub, Gdiplus::RectF(contentX + pad, curY + 30.0f * scale, contentW - 230.0f * scale, 20.0f * scale), COL_TEXT_PRIMARY);
@@ -1833,7 +1833,7 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
   // =========================================================================
   {
     wchar_t b1[96];
-    swprintf(b1, 96, L"%u / 18 ONLINE • VIN %ls", (unsigned)m_onlineEcuCount, m_scannedVin.c_str());
+    swprintf(b1, 96, L"%u / 18 ONLINE \u2022 VIN %ls", (unsigned)m_onlineEcuCount, m_scannedVin.c_str());
     const float rowH  = 28.0f * scale;
     const float bodyH = (float)(m_ecus.size() + 1U) * rowH + 12.0f * scale;
     Gdiplus::RectF body = drawCardHdr(
@@ -1886,7 +1886,7 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
         for (size_t i = 0; i < std::min<size_t>(16U, m_dtcs.size()); ++i) {
           const auto &d = m_dtcs[i];
           wchar_t dline[256];
-          swprintf(dline, 256, L"[%ls]  %ls-%02X  (%ls)   •   %ls — %ls",
+          swprintf(dline, 256, L"[%ls]  %ls-%02X  (%ls)   \u2022   %ls \u2014 %ls",
                    utf8ToWide(d.ecu_tag).c_str(),
                    utf8ToWide(d.code).c_str(),
                    (unsigned)d.failure_type,
@@ -1906,18 +1906,18 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
   {
     wchar_t bSdm[96];
     if (m_sdmCrashB0051) {
-      wcscpy_s(bSdm, L"B0051 CRASH LATCHED — CLEAR BLOCKED");
+      wcscpy_s(bSdm, L"B0051 CRASH LATCHED \u2014 CLEAR BLOCKED");
     } else if (!m_sdmOnline) {
-      wcscpy_s(bSdm, L"33.3k I-BUS 12V HVWU • 10 SQUIB LOOPS (Ω)");
+      wcscpy_s(bSdm, L"33.3k I-BUS 12V HVWU \u2022 10 SQUIB LOOPS (\u03A9)");
     } else {
-      swprintf(bSdm, 96, L"SDM 0x%03X ONLINE • %u SRS DTC(s)", (unsigned)m_sdmActiveTx, (unsigned)m_sdmDtcs.size());
+      swprintf(bSdm, 96, L"SDM 0x%03X ONLINE \u2022 %u SRS DTC(s)", (unsigned)m_sdmActiveTx, (unsigned)m_sdmDtcs.size());
     }
     const Gdiplus::ARGB sdmBadgeCol = m_sdmCrashB0051 ? COL_DANGER
                                     : (!m_sdmOnline ? COL_CYAN : (m_sdmDtcs.empty() ? COL_EMERALD : COL_AMBER));
     const size_t dtcRows = std::min<size_t>(5U, m_sdmDtcs.size());
     const float bodyH = 132.0f * scale + 5.0f * 30.0f * scale + (float)dtcRows * 26.0f * scale;
     Gdiplus::RectF body = drawCardHdr(
-        L"Airbag / SRS (SDM 0x250) Squib Resistance (Ω) & Non-Crash SRS Light Clear",
+        L"Airbag / SRS (SDM 0x250) Squib Resistance (\u03A9) & Non-Crash SRS Light Clear",
         bSdm, sdmBadgeCol, m_collapseSdmAirbag, bodyH);
     if (!m_collapseSdmAirbag) {
       float sy = body.Y + 4.0f * scale;
@@ -1972,7 +1972,7 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
         const auto &d = m_sdmDtcs[i];
         const bool isCrash = (d.dtc_raw == 0x8051U || d.dtc_raw == 0x8052U || d.dtc_raw == 0x8053U);
         wchar_t dline[240];
-        swprintf(dline, 240, L"[SDM 0x%03X]  %ls-%02X (%ls)  •  %ls — %ls",
+        swprintf(dline, 240, L"[SDM 0x%03X]  %ls-%02X (%ls)  \u2022  %ls \u2014 %ls",
                  (unsigned)m_sdmActiveTx, utf8ToWide(d.code).c_str(), (unsigned)d.failure_type,
                  utf8ToWide(d.stateStr).c_str(), utf8ToWide(d.desc).c_str(), utf8ToWide(d.symptom).c_str());
         drawTxt(g, dline, fonts.fSubBold, Gdiplus::RectF(body.X + 4.0f * scale, sy, body.Width - 8.0f * scale, 24.0f * scale),
@@ -1989,26 +1989,32 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
     wchar_t b3[96];
     swprintf(b3, 96, L"%u INDEXED .ZIP PACKAGE(s)", (unsigned)m_packages.size());
     const size_t listRows = std::max<size_t>(1U, std::min<size_t>(6U, m_packages.size()));
-    const float bodyH     = (float)listRows * 34.0f * scale + 104.0f * scale;
+    const float bodyH     = (float)listRows * 34.0f * scale + 136.0f * scale;
     Gdiplus::RectF body   = drawCardHdr(
         L"All-Module SPS .zip Package Flasher ($1A CB Hardware Match + .wal Unplug Recovery)",
         b3, COL_CYAN, m_collapseSpsFlasher, bodyH);
     if (!m_collapseSpsFlasher) {
-      drawCheckbox(g, fonts.fBodyBold, Gdiplus::RectF(body.X, body.Y + 4.0f * scale, body.Width * 0.72f, 26.0f * scale),
+      Gdiplus::RectF rcCaut(body.X, body.Y + 2.0f * scale, body.Width, 26.0f * scale);
+      fillCardRect(g, rcCaut, 5.0f * scale, COL_AMBER_BG, COL_AMBER, 1.1f * scale);
+      drawTxt(g, L"\u26A0 PRE-CAR TEST BUILD (v2.4.6) \u2014 Verify 12.5\u201314.2V battery maintainer & wired USB-C link before flashing.",
+              fonts.fSubBold, Gdiplus::RectF(body.X + 10.0f * scale, rcCaut.Y, body.Width - 20.0f * scale, rcCaut.Height), COL_AMBER);
+
+      const float row0Y = body.Y + 34.0f * scale;
+      drawCheckbox(g, fonts.fBodyBold, Gdiplus::RectF(body.X, row0Y, body.Width * 0.72f, 26.0f * scale),
                    L"Enforce Live Hardware Part Number Match ($1A CB / $1A C1) Before Erase (Recommended)",
                    m_enforceHwMatch, scale, !busy, regHit, [this]() {
                      m_enforceHwMatch = !m_enforceHwMatch;
                      requestUiRefresh();
                    });
-      drawBtn(g, fonts.fSub, Gdiplus::RectF(body.X + body.Width - 160.0f * scale, body.Y + 4.0f * scale, 160.0f * scale, 26.0f * scale),
+      drawBtn(g, fonts.fSub, Gdiplus::RectF(body.X + body.Width - 160.0f * scale, row0Y, 160.0f * scale, 26.0f * scale),
               L"REFRESH PACKAGES", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_SECONDARY, scale,
               !busy, regHit, [this]() {
                 refreshPackagesListAsync();
               });
 
-      float py = body.Y + 38.0f * scale;
+      float py = body.Y + 68.0f * scale;
       if (m_packages.empty()) {
-        drawTxt(g, L"No .zip packages in %LOCALAPPDATA%\\GunkDongleStudio\\Packages\\ — drop any SPS .zip onto Studio or index your SPS folder in [Local Vault].",
+        drawTxt(g, L"No .zip packages in %LOCALAPPDATA%\\GunkDongleStudio\\Packages\\ \u2014 drop any SPS .zip onto Studio or index your SPS folder in [Local Vault].",
                 fonts.fSub, Gdiplus::RectF(body.X, py, body.Width, 30.0f * scale), COL_TEXT_MUTED);
         py += 34.0f * scale;
       } else {
@@ -2020,7 +2026,7 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
                        sel ? COL_EMERALD : COL_BORDER_SUBTLE, 1.1f * scale);
           wchar_t pline[240];
           swprintf(pline, 240, L"%ls  %ls   ->   Target: %ls (%ls 0x%03X, PN %u%ls, %uB chunks)",
-                   sel ? L"●" : L"○",
+                   sel ? L"\u25CF" : L"\u25CB",
                    p.display_name.c_str(),
                    p.target_tag.c_str(),
                    (p.bus == GD_BUS_PBUS_500K) ? L"P-Bus" : L"I-Bus",

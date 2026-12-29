@@ -20,12 +20,21 @@ namespace {
 STUDIO_USE_ACTIVE_THEME_COLORS();
 
 static const wchar_t *kModuleDropdownNames[5] = {
-  L"03_CIM (Steering-Wheel MAUTO Shifters • Comfort Blinks • No-ICM)",
-  L"05_REC (3x CHMSL Strobe • 3-Mode Smart LED • Voltage Reg • Wiper)",
-  L"04_UEC (<28 mph Cornering Fogs • 3-Mode Smart LED • 12.6V DRL)",
-  L"16_ACC (VBAT>=12V Flap-Safe ACC Start • Speed==0 Warmup Windows)",
-  L"BCM & Doors (Fob Comfort-Close • Anti-Pinch • Speed-Lock • Pin 8)"
+  L"03_CIM (Steering-Wheel MAUTO Shifters \u2022 Comfort Blinks \u2022 No-ICM)",
+  L"05_REC (3x CHMSL Strobe \u2022 3-Mode Smart LED \u2022 Voltage Reg \u2022 Wiper)",
+  L"04_UEC (<28 mph Cornering Fogs \u2022 3-Mode Smart LED \u2022 12.6V DRL)",
+  L"16_ACC (2-Stage Coolant ACC Start \u2022 \u00B0F/\u00B0C Sync \u2022 Warmup Windows)",
+  L"BCM & Doors (Platform-Filtered 9440 Comfort/Anti-Pinch vs OG Pin-8)"
 };
+
+std::wstring utf8ToW(const char *s) {
+  if (!s || !s[0]) return L"";
+  const int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, nullptr, 0);
+  if (n <= 1) return L"";
+  std::wstring w(static_cast<size_t>(n - 1), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s, -1, &w[0], n);
+  return w;
+}
 
 static const wchar_t *kModuleShortPills[5] = {
   L"CIM", L"REC", L"UEC", L"ACC", L"BCM & Doors"
@@ -85,7 +94,7 @@ void drawChk(Gdiplus::Graphics &g, Gdiplus::Font *f, const Gdiplus::RectF &r,
   Gdiplus::RectF bx(r.X, r.Y + (r.Height - bs) * 0.5f, bs, bs);
   fillCard(g, bx, 4.0f * sc, on ? COL_EMERALD_DARK : COL_BG_CTRL,
            on ? COL_EMERALD : COL_BORDER_CARD, 1.2f * sc);
-  if (on) drawTxt(g, L"✓", f, bx, COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
+  if (on) drawTxt(g, L"\u2713", f, bx, COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
   drawTxt(g, lbl, f, Gdiplus::RectF(r.X + bs + 8.0f * sc, r.Y, r.Width - bs - 8.0f * sc, r.Height),
           en ? COL_TEXT_PRIMARY : COL_TEXT_MUTED);
   if (en && regHit && fn) regHit(r, std::move(fn));
@@ -163,6 +172,35 @@ bool ExtraFactoryController::isSelectedModuleUnlocked() const {
   return m_gunkFw->isBenchMode() || m_gunkFw->isModuleGunked(m_selModule);
 }
 
+bool ExtraFactoryController::isAutoDetectedOgPin8() const {
+  if (m_gunkFw) {
+    for (int i = 0; i < 4; ++i) {
+      if (m_gunkFw->isModuleGunked(i)) return false; // Live 9440 GMLAN module verified -> 9440!
+    }
+  }
+  if (!m_garage) return false;
+  const auto veh = m_garage->getActiveVehicle();
+  if (veh.vin.size() >= 4U) {
+    if (veh.vin.compare(0, 4, "YS3F") == 0 || veh.vin.compare(0, 4, "ys3f") == 0) return false;
+    if (!veh.is_template &&
+        (veh.vin.compare(0, 4, "YS3D") == 0 || veh.vin.compare(0, 4, "YS3E") == 0 ||
+         veh.vin.compare(0, 4, "ys3d") == 0 || veh.vin.compare(0, 4, "ys3e") == 0)) {
+      return true;
+    }
+  }
+  if (!veh.is_template &&
+      (veh.platform == garage::PLAT_OG95_98_10 || veh.platform == garage::PLAT_OG93_98_02)) {
+    return true;
+  }
+  return false; // Default to 2003-2011 9-3 (9440) when offline with no active OG car!
+}
+
+bool ExtraFactoryController::isEffectiveOgPin8Platform() const {
+  if (m_bcmPlatMode == 1U) return false;
+  if (m_bcmPlatMode == 2U) return true;
+  return isAutoDetectedOgPin8();
+}
+
 void ExtraFactoryController::notify(const std::wstring &msg, Gdiplus::ARGB col) {
   {
     std::lock_guard<std::mutex> lk(m_mtx);
@@ -192,7 +230,7 @@ void ExtraFactoryController::openModuleDropdownMenu(int screenX, int screenY) {
     std::wstring tag = kModuleDropdownNames[i];
     if (i < 4 && m_gunkFw) {
       tag += (m_gunkFw->isModuleGunked(i) ? L"   [GUNK v2.5]" :
-              (m_gunkFw->isBenchMode()    ? L"   [BENCH UNLOCKED]" : L"   [LOCKED — STOCK]"));
+              (m_gunkFw->isBenchMode()    ? L"   [BENCH UNLOCKED]" : L"   [LOCKED \u2014 STOCK]"));
     }
     AppendMenuW(hMenu, fl, 2000 + i, tag.c_str());
   }
@@ -251,8 +289,8 @@ void ExtraFactoryController::actionBindLiveWheelButton(bool isShiftUp) {
   launchTask([this, isShiftUp]() {
     m_bindingWheel.store(true);
     notify(isShiftUp
-               ? L"LISTENING ON 33.3k I-BUS 0x290 (6 sec) — Press desired Steering-Wheel button for Shift UP (+) now..."
-               : L"LISTENING ON 33.3k I-BUS 0x290 (6 sec) — Press desired Steering-Wheel button for Shift DOWN (-) now...",
+               ? L"LISTENING ON 33.3k I-BUS 0x290 (6 sec) \u2014 Press desired Steering-Wheel button for Shift UP (+) now..."
+               : L"LISTENING ON 33.3k I-BUS 0x290 (6 sec) \u2014 Press desired Steering-Wheel button for Shift DOWN (-) now...",
            COL_CYAN);
     wakeIbusHvwu(*m_session);
 
@@ -293,7 +331,7 @@ void ExtraFactoryController::actionBindLiveWheelButton(bool isShiftUp) {
 
     notify(std::wstring(L"Captured live 0x290 steering-wheel button -> ") +
                (isShiftUp ? L"Shift UP (+): " : L"Shift DOWN (-): ") + wheelBtnLabelW(got) +
-               L" — click [APPLY CIM OPTIONS (<1 SEC)] to write $3B F7!",
+               L" \u2014 click [APPLY CIM OPTIONS (<1 SEC)] to write $3B F7!",
            COL_EMERALD);
   });
 }
@@ -315,24 +353,29 @@ void ExtraFactoryController::actionReadLiveGunkOption(int modIdx0To3) {
     if (!m_session->transceiveHwIsotp(bus, txId, txId + 0x400U, reqF7, 2U, rx, 800U) ||
         rx.size() < 18U || rx[0] != 0x5AU || rx[1] != kGunkOptDid ||
         !validateGunkOptionBlock(&rx[2], 16U, &blk)) {
-      notify(L"Module did not return a valid $1A F7 GunkModOptionBlock — Gunk this module once in Tab 1 (Gunk Modules) first.", COL_AMBER);
+      notify(L"Module did not return a valid $1A F7 GunkModOptionBlock \u2014 Gunk this module once in Tab 1 (Gunk Modules) first.", COL_AMBER);
       return;
     }
 
+    if (modIdx0To3 == 3) {
+      std::lock_guard<std::mutex> lk(m_mtx);
+      m_accBase = m_accCfg;
+    }
     if (m_gunkFw) m_gunkFw->markModuleGunked(modIdx0To3, true, blk.schema_ver);
     {
       std::lock_guard<std::mutex> lk(m_mtx);
       const bool en = (blk.mod_id_en & 0x80U) != 0U;
       if (modIdx0To3 == 0) {
-        m_cimComfortEn  = en;
+        m_cimComfortEn    = en;
         if (blk.param0 >= 3U && blk.param0 <= 7U) m_cimFlashes = blk.param0;
         if (blk.param2 <= 2U) m_cimTapMode = blk.param2;
-        m_cimOppCancel  = (blk.flags & 0x02U) != 0U;
-        m_cimNoIcm      = (blk.param3 & 0x01U) != 0U;
-        m_cimDriveChime = (blk.param3 & 0x04U) != 0U;
-        m_cimMautoUpBtn = blk.param4;
+        m_cimOppCancel    = (blk.flags & kCimOptFlagOppCancel) != 0U;
+        m_cimUnpluggedScl = isCimUnpluggedSclEnabled(blk);
+        m_cimNoIcm        = (blk.param3 & kCimOptP3NoIcm) != 0U;
+        m_cimDriveChime   = (blk.param3 & kCimOptP3DriveChime) != 0U;
+        m_cimMautoUpBtn   = blk.param4;
         if (blk.param5 == 0U || blk.param5 != m_cimMautoUpBtn) m_cimMautoDnBtn = blk.param5;
-        m_cimMautoMute  = (blk.param6 != 0U) ? CIM_MAUTO_MUTE_ALWAYS : CIM_MAUTO_MUTE_MGATE_AUTO;
+        m_cimMautoMute    = (blk.param6 != 0U) ? CIM_MAUTO_MUTE_ALWAYS : CIM_MAUTO_MUTE_MGATE_AUTO;
         if (blk.param7 <= 3U) m_cimTcmBtnMode = blk.param7;
       } else if (modIdx0To3 == 1) {
         m_recStrobeEn   = en;
@@ -350,11 +393,8 @@ void ExtraFactoryController::actionReadLiveGunkOption(int modIdx0To3) {
         if (blk.param4 <= 2U) m_uecBulbMode = blk.param4;
         if (blk.param6 <= 2U) m_uecVoltMode = blk.param6;
       } else if (modIdx0To3 == 3) {
-        m_accStartEn    = (blk.flags & 0x01U) != 0U;
-        m_accParkedOnly = (blk.flags & 0x04U) != 0U;
-        if (blk.param2 <= 2U) m_accWinMode = blk.param2;
-        if (blk.param3 != 0U) m_accWinMask = blk.param3 & 0x0FU;
-        if (blk.param4 >= 35U && blk.param4 <= 90U) m_accCoolantC = blk.param4;
+        m_accBase = decodeAcc2StageOptionBlock(blk);
+        m_accCfg  = m_accBase;
       }
     }
 
@@ -377,6 +417,40 @@ void ExtraFactoryController::actionReadLiveGunkOption(int modIdx0To3) {
 
 void ExtraFactoryController::actionApplyLiveGunkOption(int modIdx0To3) {
   if (!m_session || !m_session->isConnected()) return;
+  if (modIdx0To3 == 3 && m_hwnd && IsWindow(m_hwnd)) {
+    Acc2StageConfig snap{};
+    bool useF = true;
+    {
+      std::lock_guard<std::mutex> lk(m_mtx);
+      snap = m_accCfg;
+      useF = m_accUseFahrenheit;
+    }
+    char cltBuf[24]{}, t1Buf[24]{}, t2Buf[24]{};
+    formatAccCoolantTargetA(snap.coolantTargetC, useF, cltBuf, sizeof(cltBuf));
+    formatAccCabinTempA(snap.stage1TempCode, useF, false, t1Buf, sizeof(t1Buf));
+    formatAccCabinTempA(snap.stage2TempCode, useF, true, t2Buf, sizeof(t2Buf));
+    static const wchar_t *kFanW[10] = {L"OFF 0%", L"15%", L"30%", L"45%", L"60%", L"75%", L"80%", L"100%", L"Auto", L"Keep"};
+    static const wchar_t *kAirW[7]  = {L"Keep", L"Defrost", L"Def+Floor", L"Floor", L"Vent+Floor", L"Vents", L"Auto"};
+    static const wchar_t *kWinW[5]  = {L"OFF", L"10% Crack", L"25% Vent", L"50% Half", L"100% Full"};
+    wchar_t msg[640]{};
+    swprintf(msg, 640,
+             L"Write staged 2-Stage Coolant-Driven ACC Start config to 16_ACC EEPROM 0x0FE0 ($3B F7)?\n\n"
+             L"\u2022 ACC Start Override: %ls (Touch-to-Cancel: %ls)\n"
+             L"\u2022 Stage 1 (>900 RPM, Cold): Temp %ls | Fan %ls | %ls | Seats %u Bar(s)\n"
+             L"\u2022 Stage 2 (Coolant >= %ls): Temp %ls | Fan %ls | %ls\n"
+             L"\u2022 Warmup Windows: %ls (%ls, %ls)",
+             snap.masterEnable ? L"ON" : L"OFF",
+             snap.touchToCancel ? L"ON" : L"OFF",
+             utf8ToW(t1Buf).c_str(), kFanW[snap.stage1Fan % 10U], kAirW[snap.stage1Airflow % 7U], (unsigned)snap.stage1SeatHeat,
+             utf8ToW(cltBuf).c_str(), utf8ToW(t2Buf).c_str(), kFanW[snap.stage2Fan % 10U], kAirW[snap.stage2Airflow % 7U],
+             kWinW[snap.winMode % 5U],
+             (snap.winDoorMask == 0x0FU) ? L"All 4" : ((snap.winDoorMask == 0x01U) ? L"Driver" : L"Front L+R"),
+             snap.parkedOnlyWindows ? L"Parked 0 mph" : L"<15 mph");
+    if (m_modalGuard) m_modalGuard(true);
+    const int ans = MessageBoxW(m_hwnd, msg, L"Confirm Apply to 16_ACC (<1s $3B F7)", MB_OKCANCEL | MB_ICONQUESTION);
+    if (m_modalGuard) m_modalGuard(false);
+    if (ans != IDOK) return;
+  }
   launchTask([this, modIdx0To3]() {
     GunkModOptionBlock blk{};
     {
@@ -389,7 +463,8 @@ void ExtraFactoryController::actionApplyLiveGunkOption(int modIdx0To3) {
         blk = makeDefaultCimOptionBlock(m_cimComfortEn, m_cimFlashes, m_cimTapMode,
                                         m_cimOppCancel, true,
                                         m_cimMautoUpBtn, m_cimMautoDnBtn, m_cimMautoMute,
-                                        m_cimNoIcm, false, m_cimTcmBtnMode, m_cimDriveChime);
+                                        m_cimNoIcm, false, m_cimTcmBtnMode, m_cimDriveChime,
+                                        m_cimUnpluggedScl);
       } else if (modIdx0To3 == 1) {
         blk = gunk_fw::makeRecOptionBlock(m_recStrobeEn, m_recPulses, m_recSpeedMode,
                                           m_recCooldownS, m_recBulbMode, m_recBulbMode, m_recVoltMode);
@@ -398,8 +473,7 @@ void ExtraFactoryController::actionApplyLiveGunkOption(int modIdx0To3) {
                                           m_uecAccompS, m_uecDeconflict,
                                           m_uecBulbMode, m_uecBulbMode, m_uecBulbMode, m_uecVoltMode);
       } else {
-        blk = gunk_fw::makeAccOptionBlock(m_accStartEn, m_accWinMode, m_accWinMask,
-                                          m_accCoolantC, m_accParkedOnly);
+        blk = gunk_fw::makeAccOptionBlock(m_accCfg);
       }
     }
 
@@ -435,7 +509,7 @@ void ExtraFactoryController::actionApplyLiveGunkOption(int modIdx0To3) {
     memcpy(&req3B[2], &blk, sizeof(blk));
     if (!m_session->transceiveHwIsotp(bus, txId, rxId, req3B, sizeof(req3B), rx, 1000U) ||
         rx.size() < 2U || rx[0] != 0x7BU || rx[1] != kGunkOptDid) {
-      notify(L"Module rejected $3B F7 — Gunk this module once in Tab 1 (Gunk Modules) first!", COL_AMBER);
+      notify(L"Module rejected $3B F7 \u2014 Gunk this module once in Tab 1 (Gunk Modules) first!", COL_AMBER);
       return;
     }
 
@@ -455,10 +529,14 @@ void ExtraFactoryController::actionApplyLiveGunkOption(int modIdx0To3) {
       }
     }
 
+    if (modIdx0To3 == 3) {
+      std::lock_guard<std::mutex> lk(m_mtx);
+      m_accBase = m_accCfg;
+    }
     if (m_gunkFw) m_gunkFw->markModuleGunked(modIdx0To3, true, blk.schema_ver);
     const DWORD dt = GetTickCount() - t0;
     wchar_t okBuf[180];
-    swprintf(okBuf, 180, L"Applied %ls options via $3B F7 in %u ms (<1 sec — zero reflash, zero DTCs)!",
+    swprintf(okBuf, 180, L"Applied %ls options via $3B F7 in %u ms (<1 sec \u2014 zero reflash, zero DTCs)!",
              kModuleShortPills[modIdx0To3], (unsigned)dt);
     notify(okBuf, COL_EMERALD);
   });
@@ -480,7 +558,8 @@ void ExtraFactoryController::actionRead93BcmAndDoors() {
       m_keyOutAutoUnlock   = ((val[0] & 0x20U) != 0U);
       okCnt++;
     }
-    const uint16_t doorTxs[4]   = {0x24AU, 0x24BU, 0x24CU, 0x24DU};
+    // Verified 9440 I-Bus Door CAN IDs (openDDM / openPDM / openRDM; 0x24D is SRM Sunroof!)
+    const uint16_t doorTxs[4]   = {0x243U, 0x248U, 0x24AU, 0x24BU};
     const char *doorKeys[4]     = {"DDM_62", "PDM_62", "RLDM_62", "RRDM_62"};
     for (int d = 0; d < 4; ++d) {
       if (readIbusDid(*m_session, doorTxs[d], 0x62U, val) && !val.empty()) {
@@ -492,7 +571,7 @@ void ExtraFactoryController::actionRead93BcmAndDoors() {
     }
     notify(okCnt > 0U
                ? L"Read & backed up 9-3 BCM + 4 Door Module DIDs into Garage\\<VIN>.json!"
-               : L"No response from 9-3 BCM/Doors on 33.3k I-Bus — verify Key ON.",
+               : L"No response from 9-3 BCM/Doors on 33.3k I-Bus \u2014 verify Key ON.",
            okCnt > 0U ? COL_EMERALD : COL_AMBER);
   });
 }
@@ -522,7 +601,7 @@ void ExtraFactoryController::actionApply93BcmAndDoors() {
       if (writeIbusDid27(*m_session, bcmTx, 0x08U, val)) wrCnt++;
     }
 
-    const uint16_t doorTxs[4] = {0x24AU, 0x24BU, 0x24CU, 0x24DU};
+    const uint16_t doorTxs[4] = {0x243U, 0x248U, 0x24AU, 0x24BU};
     const char *doorKeys[4]   = {"DDM_62", "PDM_62", "RLDM_62", "RRDM_62"};
     for (int d = 0; d < 4; ++d) {
       if (readIbusDid(*m_session, doorTxs[d], 0x62U, val) && !val.empty()) {
@@ -536,8 +615,8 @@ void ExtraFactoryController::actionApply93BcmAndDoors() {
       }
     }
     notify(wrCnt > 0U
-               ? L"Applied 9-3 BCM & Door options (~1 sec — original bytes backed up to Garage)!"
-               : L"Failed writing 9-3 BCM/Doors — check Key ON & Offline Security Vault.",
+               ? L"Applied 9-3 BCM & Door options (~1 sec \u2014 original bytes backed up to Garage)!"
+               : L"Failed writing 9-3 BCM/Doors \u2014 check Key ON & Offline Security Vault.",
            wrCnt > 0U ? COL_EMERALD : COL_DANGER);
   });
 }
@@ -623,8 +702,8 @@ void ExtraFactoryController::actionRestoreOriginalCarCoding() {
     uint32_t restCnt = 0U;
     struct MapEntry { const char *key; uint16_t tx; uint8_t did; };
     const MapEntry entries[] = {
-      {"BCM_08",  0x242U, 0x08U}, {"DDM_62",  0x24AU, 0x62U}, {"PDM_62",  0x24BU, 0x62U},
-      {"RLDM_62", 0x24CU, 0x62U}, {"RRDM_62", 0x24DU, 0x62U}, {"UEC_04",  0x24FU, 0x04U},
+      {"BCM_08",  0x242U, 0x08U}, {"DDM_62",  0x243U, 0x62U}, {"PDM_62",  0x248U, 0x62U},
+      {"RLDM_62", 0x24AU, 0x62U}, {"RRDM_62", 0x24BU, 0x62U}, {"UEC_04",  0x24FU, 0x04U},
       {"REC_05",  0x249U, 0x05U},
     };
     for (const auto &e : entries) {
@@ -658,7 +737,7 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
   {
     Gdiplus::RectF rcHero(contentX, y, contentW, S(118.0f));
     fillCard(g, rcHero, S(10.0f), COL_BG_CARD, COL_BORDER_CARD, S(1.3f));
-    drawTxt(g, L"EXTRA FACTORY OPTIONS  •  <1s LIVE MODULE TUNER ($3B F7) & OEM DID CODING",
+    drawTxt(g, L"EXTRA FACTORY GUNK  \u2022  <1s LIVE MODULE TUNER ($3B F7) & OEM DID CODING",
             fonts.fHdr, Gdiplus::RectF(contentX + S(16), y + S(8), contentW - S(270), S(26)), COL_TEXT_PRIMARY);
 
     drawBtn(g, fonts.fSubBold, Gdiplus::RectF(contentX + contentW - S(252), y + S(8), S(236), S(28)),
@@ -671,11 +750,22 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
     const float ddY = y + S(42.0f);
     const float ddW = S(246.0f);
     Gdiplus::RectF rcDrop(contentX + S(16), ddY, ddW, S(36.0f));
-    std::wstring ddLbl = std::wstring(L"Module: ") + kModuleShortPills[m_selModule] + L"  ▾";
+    std::wstring ddLbl = std::wstring(L"Module: ") + kModuleShortPills[m_selModule] + L"   ";
     drawBtn(g, fonts.fBodyBold, rcDrop, ddLbl, COL_CYAN_BG, COL_CYAN, COL_TEXT_PRIMARY,
             scale, !busy, regHit, [this, rcDrop]() {
               openModuleDropdownMenu((int)rcDrop.X, (int)(rcDrop.Y + rcDrop.Height));
             });
+    {
+      const float cxv = rcDrop.X + rcDrop.Width - S(15.0f);
+      const float cyv = rcDrop.Y + rcDrop.Height * 0.50f + S(0.5f);
+      Gdiplus::Pen chPen((Gdiplus::Color(COL_CYAN)), S(1.8f));
+      Gdiplus::PointF pts[3] = {
+        Gdiplus::PointF(cxv - S(4.2f), cyv - S(2.5f)),
+        Gdiplus::PointF(cxv,           cyv + S(2.5f)),
+        Gdiplus::PointF(cxv + S(4.2f), cyv - S(2.5f))
+      };
+      g.DrawLines(&chPen, pts, 3);
+    }
 
     const float stripX = rcDrop.GetRight() + S(10.0f);
     const float stripW = contentW - S(32.0f) - ddW - S(10.0f);
@@ -685,7 +775,7 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
       const bool sel = (m_selModule == i);
       const bool gunkedOrFree = (i == 4) || !m_gunkFw || m_gunkFw->isBenchMode() || m_gunkFw->isModuleGunked(i);
       std::wstring pl = kModuleShortPills[i];
-      if (i < 4) pl += gunkedOrFree ? L" [✓]" : L" [🔒]";
+      if (i < 4) pl += gunkedOrFree ? L" [\u2713]" : L" [\U0001F512]";
       drawBtn(g, fonts.fSubBold,
               Gdiplus::RectF(stripX + (float)i * (pW + pGap), ddY, pW, S(36.0f)),
               pl,
@@ -732,7 +822,7 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
     const float cw = contentW - S(32.0f);
     float cy = y + S(12.0f);
 
-    drawTxt(g, L"STEERING-WHEEL MAUTO SHIFTER REMAP  •  I-BUS 0x290 -> P-BUS SENTRONIC (+ / −)",
+    drawTxt(g, L"STEERING-WHEEL MAUTO SHIFTER REMAP  \u2022  I-BUS 0x290 -> P-BUS SENTRONIC (+ / \u2212)",
             fonts.fHdr, Gdiplus::RectF(cx, cy, cw, S(26)), COL_TEXT_PRIMARY);
     cy += S(28.0f);
     drawTxt(g, L"Zero-DTC Guarded: Factory Pin-4 paddle resistor presence untouched (zero B2810); simultaneous Up+Down outputs 0x00 neutral (zero TCM P0826).",
@@ -746,7 +836,7 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
 
     drawTxt(g, L"Shift UP (+):", fonts.fBodyBold, Gdiplus::RectF(cx, cy, lblW, S(36)), COL_EMERALD);
     Gdiplus::RectF rcUpDrop(cx + lblW, cy, dropW, S(36));
-    drawBtn(g, fonts.fBodyBold, rcUpDrop, wheelBtnLabelW(m_cimMautoUpBtn) + L"  ▾",
+    drawBtn(g, fonts.fBodyBold, rcUpDrop, wheelBtnLabelW(m_cimMautoUpBtn) + L"  \u25BE",
             COL_BG_CTRL_HOVER, COL_EMERALD, COL_TEXT_PRIMARY, scale, ctrlEn, regHit,
             [this, rcUpDrop]() { openWheelButtonDropdownMenu(true, (int)rcUpDrop.X, (int)(rcUpDrop.Y + rcUpDrop.Height)); });
     drawBtn(g, fonts.fSubBold, Gdiplus::RectF(rcUpDrop.GetRight() + S(12), cy, bindW, S(36)),
@@ -756,13 +846,13 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
     cy += S(44.0f);
 
     // Shift DOWN (-) Dropdown + [Press Wheel Button on Car to Bind]
-    drawTxt(g, L"Shift DOWN (−):", fonts.fBodyBold, Gdiplus::RectF(cx, cy, lblW, S(36)), COL_CYAN);
+    drawTxt(g, L"Shift DOWN (\u2212):", fonts.fBodyBold, Gdiplus::RectF(cx, cy, lblW, S(36)), COL_CYAN);
     Gdiplus::RectF rcDnDrop(cx + lblW, cy, dropW, S(36));
-    drawBtn(g, fonts.fBodyBold, rcDnDrop, wheelBtnLabelW(m_cimMautoDnBtn) + L"  ▾",
+    drawBtn(g, fonts.fBodyBold, rcDnDrop, wheelBtnLabelW(m_cimMautoDnBtn) + L"  \u25BE",
             COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY, scale, ctrlEn, regHit,
             [this, rcDnDrop]() { openWheelButtonDropdownMenu(false, (int)rcDnDrop.X, (int)(rcDnDrop.Y + rcDnDrop.Height)); });
     drawBtn(g, fonts.fSubBold, Gdiplus::RectF(rcDnDrop.GetRight() + S(12), cy, bindW, S(36)),
-            m_bindingWheel.load() ? L"LISTENING ON 0x290..." : L"PRESS WHEEL BUTTON ON CAR TO BIND DOWN (−)",
+            m_bindingWheel.load() ? L"LISTENING ON 0x290..." : L"PRESS WHEEL BUTTON ON CAR TO BIND DOWN (\u2212)",
             COL_CYAN_BG, COL_CYAN, COL_TEXT_PRIMARY, scale, ctrlEn && dongleConnected, regHit,
             [this]() { actionBindLiveWheelButton(false); });
     cy += S(46.0f);
@@ -771,7 +861,7 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
     drawTxt(g, L"0x290 Mute Mode:", fonts.fSubBold, Gdiplus::RectF(cx, cy, lblW, S(34)), COL_TEXT_SECONDARY);
     const float mHalf = (cw - lblW - S(10.0f)) * 0.5f;
     drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx + lblW, cy, mHalf, S(34)),
-            L"M-GATE AUTO-INTERCEPT (DEFAULT — RADIO/SID WORKS IN P/R/N/D)",
+            L"M-GATE AUTO-INTERCEPT (DEFAULT \u2014 RADIO/SID WORKS IN P/R/N/D)",
             m_cimMautoMute == CIM_MAUTO_MUTE_MGATE_AUTO ? COL_EMERALD_DARK : COL_BG_CTRL,
             m_cimMautoMute == CIM_MAUTO_MUTE_MGATE_AUTO ? COL_EMERALD : COL_BORDER_CARD,
             COL_TEXT_PRIMARY, scale, ctrlEn, regHit,
@@ -788,7 +878,7 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
     Gdiplus::RectF rcC(contentX, y, contentW, S(278.0f));
     fillCard(g, rcC, S(10.0f), COL_BG_CARD, COL_BORDER_CARD, S(1.2f));
     cy = y + S(12.0f);
-    drawTxt(g, L"CIM -> AW55 TCM SPORT / WINTER BUTTON, COMFORT BLINKERS & NO-ICM CLEAN DELETE  •  <1s $3B F7",
+    drawTxt(g, L"CIM -> AW55 TCM SPORT / WINTER BUTTON, COMFORT BLINKERS & NO-ICM CLEAN DELETE  \u2022  <1s $3B F7",
             fonts.fHdr, Gdiplus::RectF(cx, cy, cw, S(26)), COL_TEXT_PRIMARY);
     cy += S(32.0f);
 
@@ -837,8 +927,11 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
             [this]() { m_cimOppCancel = !m_cimOppCancel; });
     cy += S(36.0f);
 
-    drawChk(g, fonts.fBodyBold, Gdiplus::RectF(cx, cy, cw, S(28)),
-            L"No-ICM Clean Delete: ON / OFF (Default OFF — Live <1s $3B F7 Toggle; 93LC66A Stock Layout 100% Untouched)",
+    drawChk(g, fonts.fBodyBold, Gdiplus::RectF(cx, cy, cw * 0.50f, S(28)),
+            L"Unplugged-SCL Delete (Default ON \u2014 1st-Insert Unlock)",
+            m_cimUnpluggedScl, scale, ctrlEn, regHit, [this]() { m_cimUnpluggedScl = !m_cimUnpluggedScl; });
+    drawChk(g, fonts.fBodyBold, Gdiplus::RectF(cx + cw * 0.51f, cy, cw * 0.49f, S(28)),
+            L"No-ICM Radio Delete (0x045 Spoof \u2014 Default OFF)",
             m_cimNoIcm, scale, ctrlEn, regHit, [this]() { m_cimNoIcm = !m_cimNoIcm; });
     cy += S(38.0f);
 
@@ -847,7 +940,7 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
             L"READ LIVE CIM OPTIONS ($1A F7)", COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY,
             scale, dongleConnected && !busy, regHit, [this]() { actionReadLiveGunkOption(0); });
     drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(cx + halfW + S(12), cy, halfW, S(38)),
-            L"APPLY CIM OPTIONS (<1 SEC — $3B F7)", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
+            L"APPLY CIM OPTIONS (<1 SEC \u2014 $3B F7)", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
             scale, dongleConnected && ctrlEn, regHit, [this]() { actionApplyLiveGunkOption(0); });
     y += S(290.0f);
   }
@@ -861,7 +954,7 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
     const float cx = contentX + S(16.0f), cw = contentW - S(32.0f);
     float cy = y + S(12.0f);
 
-    drawTxt(g, L"05_REC (12772126AE)  •  3x CHMSL STROBE, SMART LED WARM CHECK & WIPER (<1s $3B F7)",
+    drawTxt(g, L"05_REC (12772126AE)  \u2022  3x CHMSL STROBE, SMART LED WARM CHECK & WIPER (<1s $3B F7)",
             fonts.fHdr, Gdiplus::RectF(cx, cy, cw, S(26)), COL_TEXT_PRIMARY);
     cy += S(34.0f);
 
@@ -900,7 +993,7 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
     drawTxt(g, L"Regulated Voltage:", fonts.fSubBold, Gdiplus::RectF(cx, cy, S(176), S(32)), COL_TEXT_SECONDARY);
     const wchar_t *kVoltModes[3] = {
       L"12.6 V Bulb-Saver PWM",
-      L"13.4 V Night Floor (12.2–13.4 V RMS)",
+      L"13.4 V Night Floor (12.2\u201313.4 V RMS)",
       L"100% DC LED / Direct Lock"
     };
     for (uint8_t m = 0; m < 3; ++m) {
@@ -916,7 +1009,7 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
             L"READ LIVE REC OPTIONS ($1A F7)", COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY,
             scale, dongleConnected && !busy, regHit, [this]() { actionReadLiveGunkOption(1); });
     drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(cx + halfW + S(12), cy, halfW, S(38)),
-            L"APPLY REC OPTIONS (<1 SEC — $3B F7)", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
+            L"APPLY REC OPTIONS (<1 SEC \u2014 $3B F7)", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
             scale, dongleConnected && ctrlEn, regHit, [this]() { actionApplyLiveGunkOption(1); });
     y += S(266.0f);
   }
@@ -930,7 +1023,7 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
     const float cx = contentX + S(16.0f), cw = contentW - S(32.0f);
     float cy = y + S(12.0f);
 
-    drawTxt(g, L"04_UEC (12783250BE)  •  <28 MPH CORNERING FOGS, SMART LED & 12.6V BULB-SAVER (<1s $3B F7)",
+    drawTxt(g, L"04_UEC (12783250BE)  \u2022  <28 MPH CORNERING FOGS, SMART LED & 12.6V BULB-SAVER (<1s $3B F7)",
             fonts.fHdr, Gdiplus::RectF(cx, cy, cw, S(26)), COL_TEXT_PRIMARY);
     cy += S(34.0f);
 
@@ -962,8 +1055,8 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
 
     drawTxt(g, L"Voltage Scaling:", fonts.fSubBold, Gdiplus::RectF(cx, cy, S(176), S(32)), COL_TEXT_SECONDARY);
     const wchar_t *kVoltModes[3] = {
-      L"9.5–12.6 V Daytime Bulb-Saver",
-      L"12.2–13.4 V Night Halogen RMS",
+      L"9.5\u201312.6 V Daytime Bulb-Saver",
+      L"12.2\u201313.4 V Night Halogen RMS",
       L"100% DC Xenon / LED Lock"
     };
     for (uint8_t m = 0; m < 3; ++m) {
@@ -989,122 +1082,292 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
             L"READ LIVE UEC OPTIONS ($1A F7)", COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY,
             scale, dongleConnected && !busy, regHit, [this]() { actionReadLiveGunkOption(2); });
     drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(cx + halfW + S(12), cy, halfW, S(38)),
-            L"APPLY UEC OPTIONS (<1 SEC — $3B F7)", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
+            L"APPLY UEC OPTIONS (<1 SEC \u2014 $3B F7)", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
             scale, dongleConnected && ctrlEn, regHit, [this]() { actionApplyLiveGunkOption(2); });
     y += S(304.0f);
   }
 
   // ===========================================================================
-  // MODULE 3: ACC — Flap-Safe ACC Start + Speed==0 Warmup Windows
+  // MODULE 3: ACC — Full 2-Stage Coolant-Driven ACC Start + °F/°C Sync + Windows
   // ===========================================================================
   else if (m_selModule == EX_MOD_ACC) {
-    Gdiplus::RectF rcA(contentX, y, contentW, S(204.0f));
+    Gdiplus::RectF rcA(contentX, y, contentW, S(616.0f));
     fillCard(g, rcA, S(10.0f), COL_BG_CARD, COL_EMERALD, S(1.3f));
     const float cx = contentX + S(16.0f), cw = contentW - S(32.0f);
     float cy = y + S(12.0f);
 
-    drawTxt(g, L"16_ACC (12758248CA)  •  VBAT>=12.0V FLAP-SAFE ACC START & WARMUP WINDOWS (<1s $3B F7)",
-            fonts.fHdr, Gdiplus::RectF(cx, cy, cw, S(26)), COL_TEXT_PRIMARY);
+    const bool dirtyAcc = (m_accCfg != m_accBase);
+    drawTxt(g, L"16_ACC (12758248CA)  \u2022  2-STAGE COOLANT-DRIVEN ACC START & WARMUP WINDOWS (<1s $3B F7)",
+            fonts.fHdr, Gdiplus::RectF(cx, cy, cw - S(300), S(26)), COL_TEXT_PRIMARY);
+    // Studio °F / °C Display Unit Toggle
+    drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx + cw - S(288), cy, S(138), S(28)),
+            L"Units: \u00B0F (US)",
+            m_accUseFahrenheit ? COL_CYAN_BG : COL_BG_CTRL,
+            m_accUseFahrenheit ? COL_CYAN : COL_BORDER_CARD,
+            COL_TEXT_PRIMARY, scale, !busy, regHit, [this]() { m_accUseFahrenheit = true; });
+    drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx + cw - S(142), cy, S(142), S(28)),
+            L"Units: \u00B0C (Metric)",
+            !m_accUseFahrenheit ? COL_CYAN_BG : COL_BG_CTRL,
+            !m_accUseFahrenheit ? COL_CYAN : COL_BORDER_CARD,
+            COL_TEXT_PRIMARY, scale, !busy, regHit, [this]() { m_accUseFahrenheit = false; });
+    cy += S(36.0f);
+
+    // Top row: [READ CURRENT] + ACC Start Override (Replaces Stock Auto): ON / OFF
+    drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx, cy, S(210), S(32)),
+            L"[READ CURRENT ($1A F7)]", COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY,
+            scale, dongleConnected && !busy, regHit, [this]() { actionReadLiveGunkOption(3); });
+    drawChk(g, fonts.fBodyBold, Gdiplus::RectF(cx + S(224), cy + S(2), cw - S(224), S(28)),
+            L"ACC Start Override (Replaces Stock Ambient Auto Curve \u2014 Panel Knobs Stay Live)",
+            m_accCfg.masterEnable, scale, ctrlEn, regHit,
+            [this]() { m_accCfg.masterEnable = !m_accCfg.masterEnable; });
+    cy += S(40.0f);
+
+    auto drawStepperField = [&](float x, float w, const wchar_t *lbl, const std::wstring &val,
+                                std::function<void()> onDec, std::function<void()> onInc) {
+      drawTxt(g, lbl, fonts.fSubBold, Gdiplus::RectF(x, cy, S(162), S(30)), COL_TEXT_SECONDARY);
+      drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(x + S(166), cy, S(34), S(30)), L"\u2212",
+              COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_PRIMARY, scale, ctrlEn, regHit, std::move(onDec));
+      fillCard(g, Gdiplus::RectF(x + S(204), cy, w - S(242), S(30)), S(6), COL_BG_CTRL_HOVER, COL_CYAN, S(1.1f));
+      drawTxt(g, val, fonts.fBodyBold, Gdiplus::RectF(x + S(204), cy, w - S(242), S(30)), COL_TEXT_PRIMARY,
+              Gdiplus::StringAlignmentCenter);
+      drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(x + w - S(34), cy, S(34), S(30)), L"+",
+              COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_PRIMARY, scale, ctrlEn, regHit, std::move(onInc));
+    };
+
+    static const wchar_t *kFanLabels1[9] = {L"OFF 0%", L"15%", L"30%", L"45%", L"60%", L"75%", L"85%", L"100%", L"Auto"};
+    static const wchar_t *kFanLabels2[10]= {L"OFF 0%", L"15%", L"30%", L"45%", L"65%", L"75%", L"80%", L"100%", L"Auto", L"Keep"};
+    static const wchar_t *kAirLabels[7]  = {L"Keep", L"Defrost", L"Def+Floor", L"Floor", L"Vent+Floor", L"Vents", L"Auto"};
+    static const wchar_t *kAcLabels[3]   = {L"OFF/ECON", L"ON", L"Keep"};
+    static const wchar_t *kRecLabels[3]  = {L"Fresh", L"Recirc", L"Keep"};
+    static const wchar_t *kSeat1Labels[4]= {L"OFF", L"1 Bar", L"2 Bars", L"3 Bars"};
+    static const wchar_t *kSeat2Labels[3]= {L"Keep", L"OFF", L"1 Bar"};
+    static const wchar_t *kRdef2Labels[3]= {L"OFF", L"ON", L"Keep"};
+
+    // Section 1 Header: --- WHEN CAR STARTS (>900 RPM, Cold) ---
+    fillCard(g, Gdiplus::RectF(cx, cy, cw, S(26)), S(6), COL_CYAN_BG, COL_CYAN, S(1.0f));
+    drawTxt(g, L"--- WHEN CAR STARTS (>900 RPM for 3.0s, VBAT >= 12.0V, Flaps Idle \u2022 Cold Stage 1) ---",
+            fonts.fSubBold, Gdiplus::RectF(cx + S(10), cy, cw - S(20), S(26)), COL_CYAN);
     cy += S(34.0f);
 
-    drawChk(g, fonts.fBodyBold, Gdiplus::RectF(cx, cy, cw * 0.48f, S(28)),
-            L"ACC Start Auto Seat-Heat (VBAT >= 12.0 V & No Flap-Cal Guarded)", m_accStartEn, scale, ctrlEn, regHit,
-            [this]() { m_accStartEn = !m_accStartEn; });
-    drawChk(g, fonts.fBodyBold, Gdiplus::RectF(cx + cw * 0.50f, cy, cw * 0.50f, S(28)),
-            L"Parked / Stationary Only (Speed == 0 mph Lock)", m_accParkedOnly, scale, ctrlEn, regHit,
-            [this]() { m_accParkedOnly = !m_accParkedOnly; });
+    char t1Buf[24]{};
+    formatAccCabinTempA(m_accCfg.stage1TempCode, m_accUseFahrenheit, false, t1Buf, sizeof(t1Buf));
+    const float colW = (cw - S(16)) * 0.5f;
+    drawStepperField(cx, colW, L"Start Cabin Temp:", utf8ToW(t1Buf),
+                     [this]() { m_accCfg.stage1TempCode = stepAccCabinTempCode(m_accCfg.stage1TempCode, -1, m_accUseFahrenheit); },
+                     [this]() { m_accCfg.stage1TempCode = stepAccCabinTempCode(m_accCfg.stage1TempCode, +1, m_accUseFahrenheit); });
+    drawStepperField(cx + colW + S(16), colW, L"Start Fan Speed:", kFanLabels1[m_accCfg.stage1Fan % 9U],
+                     [this]() { m_accCfg.stage1Fan = (uint8_t)((m_accCfg.stage1Fan + 8U) % 9U); },
+                     [this]() { m_accCfg.stage1Fan = (uint8_t)((m_accCfg.stage1Fan + 1U) % 9U); });
+    cy += S(36.0f);
+
+    drawTxt(g, L"Start Airflow:", fonts.fSubBold, Gdiplus::RectF(cx, cy, S(124), S(28)), COL_TEXT_SECONDARY);
+    const float airW = (cw - S(128) - S(6) * 6.0f) / 7.0f;
+    for (uint8_t a = 0; a < 7; ++a) {
+      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx + S(128) + a * (airW + S(6)), cy, airW, S(28)),
+              kAirLabels[a], m_accCfg.stage1Airflow == a ? COL_EMERALD_DARK : COL_BG_CTRL,
+              m_accCfg.stage1Airflow == a ? COL_EMERALD : COL_BORDER_CARD,
+              COL_TEXT_PRIMARY, scale, ctrlEn, regHit, [this, a]() { m_accCfg.stage1Airflow = a; });
+    }
+    cy += S(34.0f);
+
+    const float qW = (cw - S(12) * 3.0f) * 0.25f;
+    drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx, cy, qW, S(30)),
+            std::wstring(L"Start A/C: ") + kAcLabels[m_accCfg.stage1Ac % 3U],
+            COL_BG_CTRL_HOVER, COL_BORDER_CARD, COL_TEXT_PRIMARY, scale, ctrlEn, regHit,
+            [this]() { m_accCfg.stage1Ac = (uint8_t)((m_accCfg.stage1Ac + 1U) % 3U); });
+    drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx + (qW + S(12)), cy, qW, S(30)),
+            std::wstring(L"Start Recirc: ") + kRecLabels[m_accCfg.stage1Recirc % 3U],
+            COL_BG_CTRL_HOVER, COL_BORDER_CARD, COL_TEXT_PRIMARY, scale, ctrlEn, regHit,
+            [this]() { m_accCfg.stage1Recirc = (uint8_t)((m_accCfg.stage1Recirc + 1U) % 3U); });
+    drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx + 2.0f * (qW + S(12)), cy, qW, S(30)),
+            std::wstring(L"Start Rear Def: ") + (m_accCfg.stage1RearDefrost ? L"ON" : L"OFF"),
+            m_accCfg.stage1RearDefrost ? COL_EMERALD_DARK : COL_BG_CTRL,
+            m_accCfg.stage1RearDefrost ? COL_EMERALD : COL_BORDER_CARD,
+            COL_TEXT_PRIMARY, scale, ctrlEn, regHit,
+            [this]() { m_accCfg.stage1RearDefrost = m_accCfg.stage1RearDefrost ? 0U : 1U; });
+    drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx + 3.0f * (qW + S(12)), cy, qW, S(30)),
+            std::wstring(L"Start Seats: ") + kSeat1Labels[m_accCfg.stage1SeatHeat % 4U],
+            m_accCfg.stage1SeatHeat ? COL_EMERALD_DARK : COL_BG_CTRL,
+            m_accCfg.stage1SeatHeat ? COL_EMERALD : COL_BORDER_CARD,
+            COL_TEXT_PRIMARY, scale, ctrlEn, regHit,
+            [this]() { m_accCfg.stage1SeatHeat = (uint8_t)((m_accCfg.stage1SeatHeat + 1U) % 4U); });
+    cy += S(40.0f);
+
+    // Section 2 Header: --- WHEN COOLANT HITS TARGET ---
+    fillCard(g, Gdiplus::RectF(cx, cy, cw, S(26)), S(6), COL_EMERALD_DARK, COL_EMERALD, S(1.0f));
+    drawTxt(g, L"--- WHEN COOLANT ($23A3 / 0x170) HITS TARGET (Warm Stage 2 + Optional Window Roll-Down) ---",
+            fonts.fSubBold, Gdiplus::RectF(cx + S(10), cy, cw - S(20), S(26)), COL_TEXT_PRIMARY);
+    cy += S(34.0f);
+
+    char cltBuf[24]{}, t2Buf[24]{};
+    formatAccCoolantTargetA(m_accCfg.coolantTargetC, m_accUseFahrenheit, cltBuf, sizeof(cltBuf));
+    formatAccCabinTempA(m_accCfg.stage2TempCode, m_accUseFahrenheit, true, t2Buf, sizeof(t2Buf));
+    drawStepperField(cx, colW, L"Warmup Coolant:", utf8ToW(cltBuf),
+                     [this]() { m_accCfg.coolantTargetC = stepAccCoolantTargetC(m_accCfg.coolantTargetC, -1, m_accUseFahrenheit); },
+                     [this]() { m_accCfg.coolantTargetC = stepAccCoolantTargetC(m_accCfg.coolantTargetC, +1, m_accUseFahrenheit); });
+    drawStepperField(cx + colW + S(16), colW, L"Warm Cabin Temp:", utf8ToW(t2Buf),
+                     [this]() { m_accCfg.stage2TempCode = stepAccCabinTempCode(m_accCfg.stage2TempCode, -1, m_accUseFahrenheit); },
+                     [this]() { m_accCfg.stage2TempCode = stepAccCabinTempCode(m_accCfg.stage2TempCode, +1, m_accUseFahrenheit); });
+    cy += S(36.0f);
+
+    drawStepperField(cx, colW, L"Warm Fan Speed:", kFanLabels2[m_accCfg.stage2Fan % 10U],
+                     [this]() { m_accCfg.stage2Fan = (uint8_t)((m_accCfg.stage2Fan + 9U) % 10U); },
+                     [this]() { m_accCfg.stage2Fan = (uint8_t)((m_accCfg.stage2Fan + 1U) % 10U); });
+    const float sw2X = cx + colW + S(16);
+    const float sw2W = (colW - S(12)) / 3.0f;
+    drawBtn(g, fonts.fSubBold, Gdiplus::RectF(sw2X, cy, sw2W, S(30)),
+            std::wstring(L"Warm A/C: ") + kAcLabels[m_accCfg.stage2Ac % 3U],
+            COL_BG_CTRL_HOVER, COL_BORDER_CARD, COL_TEXT_PRIMARY, scale, ctrlEn, regHit,
+            [this]() { m_accCfg.stage2Ac = (uint8_t)((m_accCfg.stage2Ac + 1U) % 3U); });
+    drawBtn(g, fonts.fSubBold, Gdiplus::RectF(sw2X + sw2W + S(6), cy, sw2W, S(30)),
+            std::wstring(L"Rear Def: ") + kRdef2Labels[m_accCfg.stage2RearDefrost % 3U],
+            COL_BG_CTRL_HOVER, COL_BORDER_CARD, COL_TEXT_PRIMARY, scale, ctrlEn, regHit,
+            [this]() { m_accCfg.stage2RearDefrost = (uint8_t)((m_accCfg.stage2RearDefrost + 1U) % 3U); });
+    drawBtn(g, fonts.fSubBold, Gdiplus::RectF(sw2X + 2.0f * (sw2W + S(6)), cy, sw2W, S(30)),
+            std::wstring(L"Seats: ") + kSeat2Labels[m_accCfg.stage2SeatHeat % 3U],
+            COL_BG_CTRL_HOVER, COL_BORDER_CARD, COL_TEXT_PRIMARY, scale, ctrlEn, regHit,
+            [this]() { m_accCfg.stage2SeatHeat = (uint8_t)((m_accCfg.stage2SeatHeat + 1U) % 3U); });
+    cy += S(36.0f);
+
+    drawTxt(g, L"Warm Airflow:", fonts.fSubBold, Gdiplus::RectF(cx, cy, S(124), S(28)), COL_TEXT_SECONDARY);
+    for (uint8_t a = 0; a < 7; ++a) {
+      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx + S(128) + a * (airW + S(6)), cy, airW, S(28)),
+              kAirLabels[a], m_accCfg.stage2Airflow == a ? COL_EMERALD_DARK : COL_BG_CTRL,
+              m_accCfg.stage2Airflow == a ? COL_EMERALD : COL_BORDER_CARD,
+              COL_TEXT_PRIMARY, scale, ctrlEn, regHit, [this, a]() { m_accCfg.stage2Airflow = a; });
+    }
+    cy += S(36.0f);
+
+    // Warmup Window Roll-Down + Target Windows + Speed Gate
+    static const wchar_t *kWinModes[5] = {L"OFF", L"10% Crack", L"25% Vent", L"50% Half", L"100% Full"};
+    drawTxt(g, L"Warmup Windows:", fonts.fSubBold, Gdiplus::RectF(cx, cy, S(138), S(28)), COL_TEXT_SECONDARY);
+    const float wmW = (cw - S(142) - S(6) * 4.0f) / 5.0f;
+    for (uint8_t m = 0; m < 5; ++m) {
+      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx + S(142) + m * (wmW + S(6)), cy, wmW, S(28)),
+              kWinModes[m], m_accCfg.winMode == m ? COL_EMERALD_DARK : COL_BG_CTRL,
+              m_accCfg.winMode == m ? COL_EMERALD : COL_BORDER_CARD,
+              COL_TEXT_PRIMARY, scale, ctrlEn, regHit, [this, m]() { m_accCfg.winMode = m; });
+    }
+    cy += S(34.0f);
+
+    const wchar_t *tgtWinLbl = (m_accCfg.winDoorMask == 0x0FU) ? L"Target Windows: All 4 (0x243/248/24A/24B)"
+                             : ((m_accCfg.winDoorMask == 0x01U) ? L"Target Windows: Driver Only (0x243)"
+                                                                : L"Target Windows: Front L+R (0x243 + 0x248)");
+    drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx, cy, colW, S(30)),
+            tgtWinLbl, COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY, scale, ctrlEn, regHit,
+            [this]() {
+              m_accCfg.winDoorMask = (m_accCfg.winDoorMask == 0x01U) ? 0x03U
+                                   : ((m_accCfg.winDoorMask == 0x03U) ? 0x0FU : 0x01U);
+            });
+    drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx + colW + S(16), cy, colW, S(30)),
+            m_accCfg.parkedOnlyWindows ? L"Window Speed Gate: Parked 0 mph (Recommended)"
+                                       : L"Window Speed Gate: < 15 mph (24 km/h)",
+            m_accCfg.parkedOnlyWindows ? COL_EMERALD_DARK : COL_CYAN_BG,
+            m_accCfg.parkedOnlyWindows ? COL_EMERALD : COL_CYAN,
+            COL_TEXT_PRIMARY, scale, ctrlEn, regHit,
+            [this]() { m_accCfg.parkedOnlyWindows = !m_accCfg.parkedOnlyWindows; });
     cy += S(38.0f);
 
-    const wchar_t *winModes[3] = {L"Warmup Windows OFF", L"Crack Windows (~10%)", L"Open Windows 25%"};
-    float bx = cx;
-    for (uint8_t m = 0; m < 3; ++m) {
-      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(bx, cy, S(178), S(30)),
-              winModes[m], m_accWinMode == m ? COL_EMERALD_DARK : COL_BG_CTRL,
-              m_accWinMode == m ? COL_EMERALD : COL_BORDER_CARD,
-              COL_TEXT_PRIMARY, scale, ctrlEn, regHit, [this, m]() { m_accWinMode = m; });
-      bx += S(184);
-    }
-    for (uint8_t tc : {uint8_t(45), uint8_t(55), uint8_t(65)}) {
-      wchar_t tl[32]; swprintf(tl, 32, L"Coolant %u°C", (unsigned)tc);
-      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(bx, cy, S(112), S(30)),
-              tl, m_accCoolantC == tc ? COL_CYAN_BG : COL_BG_CTRL,
-              m_accCoolantC == tc ? COL_CYAN : COL_BORDER_CARD,
-              COL_TEXT_PRIMARY, scale, ctrlEn, regHit, [this, tc]() { m_accCoolantC = tc; });
-      bx += S(118);
-    }
-    cy += S(44.0f);
-
-    const float halfW = (cw - S(12)) * 0.5f;
-    drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx, cy, halfW, S(38)),
-            L"READ LIVE ACC OPTIONS ($1A F7)", COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY,
-            scale, dongleConnected && !busy, regHit, [this]() { actionReadLiveGunkOption(3); });
-    drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(cx + halfW + S(12), cy, halfW, S(38)),
-            L"APPLY ACC OPTIONS (<1 SEC — $3B F7)", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
+    // Physical Panel Touch Cancels + [APPLY TO ACC]
+    drawChk(g, fonts.fBodyBold, Gdiplus::RectF(cx, cy + S(4), colW, S(30)),
+            m_accCfg.touchToCancel ? L"Physical Panel Touch Cancels: ON (Recommended)"
+                                   : L"Physical Panel Touch Cancels: OFF",
+            m_accCfg.touchToCancel, scale, ctrlEn, regHit,
+            [this]() { m_accCfg.touchToCancel = !m_accCfg.touchToCancel; });
+    drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(cx + colW + S(16), cy, colW, S(38)),
+            dirtyAcc ? L"[APPLY TO ACC]  \u2022  UNSAVED* (<1s $3B F7)" : L"[APPLY TO ACC] (<1 SEC \u2014 $3B F7)",
+            COL_EMERALD_DARK, dirtyAcc ? COL_AMBER : COL_EMERALD, COL_TEXT_PRIMARY,
             scale, dongleConnected && ctrlEn, regHit, [this]() { actionApplyLiveGunkOption(3); });
-    y += S(216.0f);
+    y += S(628.0f);
   }
 
   // ===========================================================================
-  // MODULE 4: BCM & DOORS (No-Flash OEM DIDs + OG 9-5 Pin 8)
+  // MODULE 4: BCM & DOORS (Platform-Filtered: 03-11 9-3 9440 vs OG 9-3/9-5 Pin-8)
   // ===========================================================================
   else {
-    Gdiplus::RectF rcB(contentX, y, contentW, S(218.0f));
-    fillCard(g, rcB, S(10.0f), COL_BG_CARD, COL_EMERALD, S(1.3f));
     const float cx = contentX + S(16.0f), cw = contentW - S(32.0f);
-    float cy = y + S(12.0f);
+    const bool autoOg = isAutoDetectedOgPin8();
+    const bool isOgPin8 = isEffectiveOgPin8Platform();
 
-    drawTxt(g, L"2003–2011 SAAB 9-3 BCM & DOORS (NO-FLASH OEM DID CODING • 1-CLICK GARAGE UNDO)",
-            fonts.fHdr, Gdiplus::RectF(cx, cy, cw, S(26)), COL_TEXT_PRIMARY);
-    cy += S(34.0f);
+    // Top Vehicle Platform Filter Bar
+    Gdiplus::RectF rcPlat(contentX, y, contentW, S(54.0f));
+    fillCard(g, rcPlat, S(10.0f), COL_BG_CARD, COL_CYAN, S(1.2f));
+    drawTxt(g, L"Vehicle Platform:", fonts.fBodyBold, Gdiplus::RectF(cx, y + S(11), S(148), S(32)), COL_CYAN);
+    const float pBtnW = (cw - S(156) - S(12)) / 3.0f;
+    const std::wstring autoLbl = autoOg ? L"Auto: 98-10 OG 9-3/9-5 Pin-8" : L"Auto: 03-11 9-3 (9440)";
+    drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx + S(156), y + S(11), pBtnW, S(32)),
+            autoLbl,
+            m_bcmPlatMode == 0U ? COL_EMERALD_DARK : COL_BG_CTRL,
+            m_bcmPlatMode == 0U ? COL_EMERALD : COL_BORDER_CARD,
+            COL_TEXT_PRIMARY, scale, !busy, regHit, [this]() { m_bcmPlatMode = 0U; });
+    drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx + S(156) + pBtnW + S(6), y + S(11), pBtnW, S(32)),
+            L"2003\u20132011 9-3 (9440 GMLAN)",
+            m_bcmPlatMode == 1U ? COL_EMERALD_DARK : COL_BG_CTRL,
+            m_bcmPlatMode == 1U ? COL_EMERALD : COL_BORDER_CARD,
+            COL_TEXT_PRIMARY, scale, !busy, regHit, [this]() { m_bcmPlatMode = 1U; });
+    drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx + S(156) + 2.0f * (pBtnW + S(6)), y + S(11), pBtnW, S(32)),
+            L"98-02 OG 9-3 / 98-10 OG 9-5 Pin-8",
+            m_bcmPlatMode == 2U ? COL_CYAN_BG : COL_BG_CTRL,
+            m_bcmPlatMode == 2U ? COL_CYAN : COL_BORDER_CARD,
+            COL_TEXT_PRIMARY, scale, !busy, regHit, [this]() { m_bcmPlatMode = 2U; });
+    y += S(64.0f);
 
-    drawChk(g, fonts.fBodyBold, Gdiplus::RectF(cx, cy, cw * 0.56f, S(26)),
-            L"Key-Fob Remote Window & Sunroof Comfort-Close (EU Hold-Lock Mode)",
-            m_euFobComfortClose, scale, !busy, regHit, [this]() { m_euFobComfortClose = !m_euFobComfortClose; });
-    drawChk(g, fonts.fSubBold, Gdiplus::RectF(cx + cw * 0.58f, cy, cw * 0.42f, S(26)),
-            L"Auto Speed-Lock (> 12 km/h / 8 mph)",
-            m_autoSpeedLock12kph, scale, !busy, regHit, [this]() { m_autoSpeedLock12kph = !m_autoSpeedLock12kph; });
-    cy += S(32.0f);
+    if (!isOgPin8) {
+      // 9440 Mode: Show ONLY 2003-2011 9-3 GMLAN BCM & Doors (Pin-8 TWICE/DICE completely hidden!)
+      Gdiplus::RectF rcB(contentX, y, contentW, S(218.0f));
+      fillCard(g, rcB, S(10.0f), COL_BG_CARD, COL_EMERALD, S(1.3f));
+      float cy = y + S(12.0f);
 
-    drawChk(g, fonts.fSubBold, Gdiplus::RectF(cx, cy, cw * 0.56f, S(26)),
-            L"Key-Out Ignition Auto-Unlock All Doors",
-            m_keyOutAutoUnlock, scale, !busy, regHit, [this]() { m_keyOutAutoUnlock = !m_keyOutAutoUnlock; });
-    cy += S(34.0f);
+      drawTxt(g, L"2003\u20132011 SAAB 9-3 (9440) BCM & DOORS (DDM 0x243 \u2022 PDM 0x248 \u2022 RLDM 0x24A \u2022 RRDM 0x24B)",
+              fonts.fHdr, Gdiplus::RectF(cx, cy, cw, S(26)), COL_TEXT_PRIMARY);
+      cy += S(34.0f);
 
-    drawTxt(g, L"Per-Door Window Pinch Protection ($1A/$3B):", fonts.fSubBold,
-            Gdiplus::RectF(cx, cy, S(310), S(26)), COL_TEXT_SECONDARY);
-    const wchar_t *kDoors[4] = {L"Driver FL", L"Pass FR", L"Rear L", L"Rear R"};
-    float dx = cx + S(316);
-    for (int d = 0; d < 4; ++d) {
-      drawChk(g, fonts.fSubBold, Gdiplus::RectF(dx, cy, S(128), S(26)), kDoors[d],
-              m_doorPinchOn[d], scale, !busy, regHit, [this, d]() { m_doorPinchOn[d] = !m_doorPinchOn[d]; });
-      dx += S(132);
-    }
-    cy += S(38.0f);
+      drawChk(g, fonts.fBodyBold, Gdiplus::RectF(cx, cy, cw * 0.56f, S(26)),
+              L"Key-Fob Remote Window & Sunroof Comfort-Close (EU Hold-Lock Mode)",
+              m_euFobComfortClose, scale, !busy, regHit, [this]() { m_euFobComfortClose = !m_euFobComfortClose; });
+      drawChk(g, fonts.fSubBold, Gdiplus::RectF(cx + cw * 0.58f, cy, cw * 0.42f, S(26)),
+              L"Auto Speed-Lock (> 12 km/h / 8 mph)",
+              m_autoSpeedLock12kph, scale, !busy, regHit, [this]() { m_autoSpeedLock12kph = !m_autoSpeedLock12kph; });
+      cy += S(32.0f);
 
-    const float bw = (cw - S(12)) * 0.5f;
-    drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx, cy, bw, S(38)),
-            L"READ & BACKUP BCM / DOOR CODING", COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY,
-            scale, dongleConnected && !busy, regHit, [this]() { actionRead93BcmAndDoors(); });
-    drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(cx + bw + S(12), cy, bw, S(38)),
-            L"APPLY BCM & DOOR OPTIONS (~1 SEC)", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
-            scale, dongleConnected && !busy, regHit, [this]() { actionApply93BcmAndDoors(); });
-    y += S(230.0f);
+      drawChk(g, fonts.fSubBold, Gdiplus::RectF(cx, cy, cw * 0.56f, S(26)),
+              L"Key-Out Ignition Auto-Unlock All Doors",
+              m_keyOutAutoUnlock, scale, !busy, regHit, [this]() { m_keyOutAutoUnlock = !m_keyOutAutoUnlock; });
+      cy += S(34.0f);
 
-    // Optional OG 9-5 / OG 9-3 Pin 8 Accordion
-    const float ogHdrH = S(46.0f);
-    const float ogBodyH = m_collapseOg95Pin8 ? 0.0f : S(178.0f);
-    fillCard(g, Gdiplus::RectF(contentX, y, contentW, ogHdrH + ogBodyH), S(10.0f), COL_BG_CARD, COL_BORDER_CARD, S(1.2f));
-    drawTxt(g, (m_collapseOg95Pin8 ? L"[+]  " : L"[-]  ") +
-                   std::wstring(L"1998–2010 Saab OG 9-5 & OG 9-3 DICE & TWICE (OBD Pin-8 Comfort & Alarm)"),
-            fonts.fBodyBold, Gdiplus::RectF(cx, y, cw, ogHdrH), COL_TEXT_PRIMARY);
-    if (regHit) regHit(Gdiplus::RectF(contentX, y, contentW, ogHdrH), [this]() { m_collapseOg95Pin8 = !m_collapseOg95Pin8; });
-    if (!m_collapseOg95Pin8) {
-      float oy = y + ogHdrH + S(6.0f);
+      drawTxt(g, L"Per-Door Pinch Protection ($1A/$3B 0x62):", fonts.fSubBold,
+              Gdiplus::RectF(cx, cy, S(310), S(26)), COL_TEXT_SECONDARY);
+      const wchar_t *kDoors[4] = {L"DDM 0x243", L"PDM 0x248", L"RLDM 0x24A", L"RRDM 0x24B"};
+      float dx = cx + S(316);
+      for (int d = 0; d < 4; ++d) {
+        drawChk(g, fonts.fSubBold, Gdiplus::RectF(dx, cy, S(132), S(26)), kDoors[d],
+                m_doorPinchOn[d], scale, !busy, regHit, [this, d]() { m_doorPinchOn[d] = !m_doorPinchOn[d]; });
+        dx += S(136);
+      }
+      cy += S(38.0f);
+
+      const float bw = (cw - S(12)) * 0.5f;
+      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx, cy, bw, S(38)),
+              L"READ & BACKUP BCM / DOOR CODING", COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY,
+              scale, dongleConnected && !busy, regHit, [this]() { actionRead93BcmAndDoors(); });
+      drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(cx + bw + S(12), cy, bw, S(38)),
+              L"APPLY BCM & DOOR OPTIONS (~1 SEC)", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
+              scale, dongleConnected && !busy, regHit, [this]() { actionApply93BcmAndDoors(); });
+      y += S(230.0f);
+    } else {
+      // OG Pin-8 Mode: Show ONLY Pin-8 TWICE & DICE rows (9440 GMLAN CAN rows completely hidden!)
+      const float bw = (cw - S(12)) * 0.5f;
+      Gdiplus::RectF rcOg(contentX, y, contentW, S(190.0f));
+      fillCard(g, rcOg, S(10.0f), COL_BG_CARD, COL_CYAN, S(1.3f));
+      float oy = y + S(12.0f);
+      drawTxt(g, L"1998\u20132002 OG 9-3 & 1998\u20132010 OG 9-5 DICE & TWICE (OBD PIN-8 K-LINE CODING)",
+              fonts.fHdr, Gdiplus::RectF(cx, oy, cw, S(26)), COL_TEXT_PRIMARY);
+      oy += S(36.0f);
       drawChk(g, fonts.fSubBold, Gdiplus::RectF(cx, oy, cw * 0.50f, S(28)),
-              L"TWICE Auto Speed-Lock (> 4 km/h)", m_og95Coding.auto_speed_lock, scale, !busy, regHit,
+              L"Pin-8 TWICE Auto Speed-Lock (> 4 km/h)", m_og95Coding.auto_speed_lock, scale, !busy, regHit,
               [this]() { m_og95Coding.auto_speed_lock = !m_og95Coding.auto_speed_lock; });
       drawChk(g, fonts.fSubBold, Gdiplus::RectF(cx + cw * 0.51f, oy, cw * 0.49f, S(28)),
-              L"DICE Auto Heated-Seat Cold-Start Default", m_og95Coding.auto_heated_seats, scale, !busy, regHit,
+              L"Pin-8 DICE Auto Heated-Seat Cold-Start Default", m_og95Coding.auto_heated_seats, scale, !busy, regHit,
               [this]() { m_og95Coding.auto_heated_seats = !m_og95Coding.auto_heated_seats; });
       oy += S(38.0f);
 
@@ -1123,8 +1386,8 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
       drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(cx + bw + S(12), oy, bw, S(36)),
               L"APPLY PIN-8 DICE & TWICE OPTIONS", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
               scale, dongleConnected && !busy, regHit, [this]() { actionApplyOg95DiceTwice(); });
+      y += S(204.0f);
     }
-    y += ogHdrH + ogBodyH + S(14.0f);
   }
 
   return y - startY + S(16.0f);

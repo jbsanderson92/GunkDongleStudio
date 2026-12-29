@@ -145,7 +145,7 @@ struct TcmPointOverrides {
 
 struct TcmModParams {
     TcmModPreset       preset;
-    TcmTargetDriveMode targetMode;     // Drive Mode Target (Normal Only / Always-On Sport / Both / Winter)
+    TcmTargetDriveMode targetMode;     // Drive Mode Target (Normal Only / Always-On Sport / Normal + Sport Both)
     int8_t             cruiseShiftPct; // -15 .. +25 (%) on Normal 0-50% pedal (0x94C4 + 0x9DC4)
     int8_t       sportShiftPct;      // -10 .. +30 (%) on Sport  0-60% pedal (0xA004..0xA6C4)
     uint16_t     wotShiftRpm;        // 0 = Stock WOT curve, or 5800 .. 6400 RPM (50 RPM steps)

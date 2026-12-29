@@ -198,7 +198,7 @@ GarageVehicleRecord makePlatformTemplate(GaragePlatform plat) {
       r.vin         = "TEMPLATE_93_03_06";
       r.model_year  = 2006;
       r.model_label = "Saab 9-3 (9440)";
-      r.trim_engine = "2.0T B207 • MCP 1.0";
+      r.trim_engine = "2.0T B207 \u2022 MCP 1.0";
       r.gearbox     = "AW55-50SN / Manual";
       r.icm_present = true;
       break;
@@ -206,7 +206,7 @@ GarageVehicleRecord makePlatformTemplate(GaragePlatform plat) {
       r.vin         = "TEMPLATE_93_07_11";
       r.model_year  = 2008;
       r.model_label = "Saab 9-3 Facelift";
-      r.trim_engine = "2.0T / Aero • MCP 1.1";
+      r.trim_engine = "2.0T / Aero \u2022 MCP 1.1";
       r.gearbox     = "AW55 / AF40-6 / Manual";
       r.icm_present = false;
       break;
@@ -214,7 +214,7 @@ GarageVehicleRecord makePlatformTemplate(GaragePlatform plat) {
       r.vin         = "TEMPLATE_OG95_9810";
       r.model_year  = 2004;
       r.model_label = "Saab OG 9-5 (9600)";
-      r.trim_engine = "2.3T B235R • Trionic 7";
+      r.trim_engine = "2.3T B235R \u2022 Trionic 7";
       r.gearbox     = "AW55-50SN / F35 Manual";
       r.icm_present = false;
       break;
@@ -222,7 +222,7 @@ GarageVehicleRecord makePlatformTemplate(GaragePlatform plat) {
       r.vin         = "TEMPLATE_OG93_9802";
       r.model_year  = 2001;
       r.model_label = "Saab OG 9-3 (9400)";
-      r.trim_engine = "2.0T B205R • Trionic 7";
+      r.trim_engine = "2.0T B205R \u2022 Trionic 7";
       r.gearbox     = "4-Spd Auto / F35 Manual";
       r.icm_present = false;
       break;
@@ -281,13 +281,13 @@ void decodeSaabVinMetadata(const std::string &vin17,
   if (ml == 'D' || (ml == 'F' && outYear <= 2002 && ec == 'K')) {
     outPlat       = PLAT_OG93_98_02;
     outModel      = "OG 9-3 (9400)";
-    outTrimEngine = (ec == 'G') ? "2.3T Viggen B235R • T7" : "2.0T B205 • Trionic 7";
+    outTrimEngine = (ec == 'G') ? "2.3T Viggen B235R \u2022 T7" : "2.0T B205 \u2022 Trionic 7";
   } else if (ml == 'E') {
     outPlat       = PLAT_OG95_98_10;
     outModel      = "OG 9-5 (9600)";
-    outTrimEngine = (ec == 'G') ? "2.3T Aero B235R • T7"
-                  : (ec == 'E') ? "2.3t B235E • T7"
-                                : "2.0t/2.3T • Trionic 7";
+    outTrimEngine = (ec == 'G') ? "2.3T Aero B235R \u2022 T7"
+                  : (ec == 'E') ? "2.3t B235E \u2022 T7"
+                                : "2.0t/2.3T \u2022 Trionic 7";
   } else if (ml == 'G') {
     outPlat       = PLAT_NG95_10_11;
     outModel      = "NG 9-5 (9650)";
@@ -298,15 +298,15 @@ void decodeSaabVinMetadata(const std::string &vin17,
       outPlat  = PLAT_93_07_11;
       outModel = "9-3 Facelift";
       outTrimEngine = (ec == 'U' || ec == 'R') ? "2.8T V6 B284"
-                    : (ec == 'Y')              ? "2.0T B207R • MCP 1.1"
-                                               : "2.0T B207 • MCP 1.1";
+                    : (ec == 'Y')              ? "2.0T B207R \u2022 MCP 1.1"
+                                               : "2.0T B207 \u2022 MCP 1.1";
     } else {
       outPlat  = PLAT_93_03_06;
       outModel = "9-3 (03-06)";
       outTrimEngine = (ec == 'U') ? "2.8T V6 Aero"
-                    : (ec == 'Y') ? "2.0T Aero B207R • MCP 1.0"
-                    : (ec == 'N') ? "2.0t B207L • MCP 1.0"
-                                  : "2.0t B207E/L • MCP 1.0";
+                    : (ec == 'Y') ? "2.0T Aero B207R \u2022 MCP 1.0"
+                    : (ec == 'N') ? "2.0t B207L \u2022 MCP 1.0"
+                                  : "2.0t B207E/L \u2022 MCP 1.0";
     }
   }
 }
@@ -517,12 +517,12 @@ std::wstring GarageController::getTopBarPillText() const {
   std::lock_guard<std::mutex> lk(m_mtx);
   wchar_t buf[180];
   if (m_active.is_template) {
-    swprintf(buf, 180, L"GARAGE: %u %ls • %ls ▾",
+    swprintf(buf, 180, L"GARAGE: %u %ls \u2022 %ls \u25BE",
              (unsigned)m_active.model_year,
              utf8ToWide(m_active.model_label.c_str()).c_str(),
              utf8ToWide(m_active.trim_engine.c_str()).c_str());
   } else {
-    swprintf(buf, 180, L"GARAGE: %u %ls • %ls • %ls ▾",
+    swprintf(buf, 180, L"GARAGE: %u %ls \u2022 %ls \u2022 %ls \u25BE",
              (unsigned)m_active.model_year,
              utf8ToWide(m_active.model_label.c_str()).c_str(),
              utf8ToWide(m_active.trim_engine.c_str()).c_str(),
@@ -756,7 +756,7 @@ void GarageController::refreshReadOnly93Lc66SnapshotLocked() {
     m_roEepromCrc32 = gunkdong_crc32_ieee(raw.data(), (uint32_t)raw.size());
     const wchar_t *bn = PathFindFileNameW(targetPath.c_str());
     wchar_t lbl[220];
-    swprintf(lbl, 220, L"%ls  •  IEEE CRC32: 0x%08X  (100%% READ-ONLY OFFLINE SNAPSHOT)",
+    swprintf(lbl, 220, L"%ls  \u2022  IEEE CRC32: 0x%08X  (100%% READ-ONLY OFFLINE SNAPSHOT)",
              bn ? bn : targetPath.c_str(), (unsigned)m_roEepromCrc32);
     m_roEepromFileLabel = lbl;
   } else {
@@ -808,24 +808,24 @@ void GarageController::renderOverlayModal(Gdiplus::Graphics &g,
   const float cx = mx + S(18.0f);
   const float cw = mw - S(36.0f);
 
-  drawTxt(g, L"MY GARAGE — VEHICLE CACHE, PLATFORM SWITCHER & READ-ONLY 93LC66A SNAPSHOT VIEWER",
+  drawTxt(g, L"MY GARAGE \u2014 VEHICLE CACHE, PLATFORM SWITCHER & READ-ONLY 93LC66A SNAPSHOT VIEWER",
           fonts.fHdr, Gdiplus::RectF(cx, y, cw - S(110), S(28)), COL_TEXT_PRIMARY);
   drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx + cw - S(96), y, S(96), S(28)),
-          L"CLOSE [✕]", COL_BG_CTRL_HOVER, COL_BORDER_CARD, COL_TEXT_PRIMARY,
+          L"CLOSE [\u2715]", COL_BG_CTRL_HOVER, COL_BORDER_CARD, COL_TEXT_PRIMARY,
           scale, true, regHit, [this]() { setViewerOpen(false); });
   y += S(36.0f);
 
   // Offline Platform Template Quick-Picker Strip (filters Module Suite ▾ immediately!)
-  drawTxt(g, L"Offline Era / Platform Templates (Filters Module Suite ▾ Dropdown):",
+  drawTxt(g, L"Offline Era / Platform Templates (Filters Module Suite \u25BE Dropdown):",
           fonts.fSubBold, Gdiplus::RectF(cx, y, cw, S(18)), COL_CYAN);
   y += S(21.0f);
 
   struct TplBtn { GaragePlatform p; const wchar_t *lbl; };
   const TplBtn tpls[4] = {
-    {PLAT_93_03_06,   L"9-3 (2003–2006 • MCP 1.0)"},
-    {PLAT_93_07_11,   L"9-3 Facelift (2007–2011 • MCP 1.1)"},
-    {PLAT_OG95_98_10, L"OG 9-5 (1998–2010 • T7 / Pin 8)"},
-    {PLAT_OG93_98_02, L"OG 9-3 (1998–2002 • T7 / Pin 8)"}
+    {PLAT_93_03_06,   L"9-3 (2003\u20132006 \u2022 MCP 1.0)"},
+    {PLAT_93_07_11,   L"9-3 Facelift (2007\u20132011 \u2022 MCP 1.1)"},
+    {PLAT_OG95_98_10, L"OG 9-5 (1998\u20132010 \u2022 T7 / Pin 8)"},
+    {PLAT_OG93_98_02, L"OG 9-3 (1998\u20132002 \u2022 T7 / Pin 8)"}
   };
   const float tw = (cw - S(24.0f)) / 4.0f;
   for (int i = 0; i < 4; ++i) {
@@ -849,7 +849,7 @@ void GarageController::renderOverlayModal(Gdiplus::Graphics &g,
   if (saved.empty()) {
     Gdiplus::RectF rEmpty(cx, y, cw, S(34));
     fillCard(g, rEmpty, S(6), COL_BG_CTRL, COL_BORDER_CARD);
-    drawTxt(g, L"No live vehicle VIN cached yet — plug into OBD-II and Studio auto-caches VIN + module HW/SW PNs in <0.6s!",
+    drawTxt(g, L"No live vehicle VIN cached yet \u2014 plug into OBD-II and Studio auto-caches VIN + module HW/SW PNs in <0.6s!",
             fonts.fSub, Gdiplus::RectF(cx + S(10), y, cw - S(20), S(34)), COL_TEXT_SECONDARY);
     y += S(42.0f);
   } else {
@@ -859,7 +859,7 @@ void GarageController::renderOverlayModal(Gdiplus::Graphics &g,
       const auto &sv = saved[i];
       const bool isCur = (!active.is_template && active.vin == sv.vin);
       wchar_t vlbl[128];
-      swprintf(vlbl, 128, L"%u %ls • %ls",
+      swprintf(vlbl, 128, L"%u %ls \u2022 %ls",
                (unsigned)sv.model_year,
                utf8ToWide(sv.model_label.c_str()).c_str(),
                utf8ToWide(sv.vin.c_str()).c_str());
@@ -887,10 +887,10 @@ void GarageController::renderOverlayModal(Gdiplus::Graphics &g,
   ly += S(24.0f);
 
   wchar_t meta1[180], meta2[180];
-  swprintf(meta1, 180, L"VIN: %ls   •   Year/Model: %u %ls",
+  swprintf(meta1, 180, L"VIN: %ls   \u2022   Year/Model: %u %ls",
            utf8ToWide(active.vin.c_str()).c_str(), (unsigned)active.model_year,
            utf8ToWide(active.model_label.c_str()).c_str());
-  swprintf(meta2, 180, L"Powertrain: %ls   •   Gearbox: %ls   •   ICM: %ls",
+  swprintf(meta2, 180, L"Powertrain: %ls   \u2022   Gearbox: %ls   \u2022   ICM: %ls",
            utf8ToWide(active.trim_engine.c_str()).c_str(),
            utf8ToWide(active.gearbox.c_str()).c_str(),
            active.icm_present ? L"Present" : L"No-ICM / N/A");
@@ -912,7 +912,7 @@ void GarageController::renderOverlayModal(Gdiplus::Graphics &g,
     for (size_t i = 0; i < std::min<size_t>(active.modules.size(), 8U); ++i) {
       const auto &m = active.modules[i];
       wchar_t ml[160];
-      swprintf(ml, 160, L"%ls   •   HW ($1A CB): %ls   •   SW ($1A C1): %ls",
+      swprintf(ml, 160, L"%ls   \u2022   HW ($1A CB): %ls   \u2022   SW ($1A C1): %ls",
                utf8ToWide(m.tag.c_str()).c_str(),
                utf8ToWide(m.hw_pn.c_str()).c_str(),
                utf8ToWide(m.sw_pn.c_str()).c_str());
@@ -935,9 +935,9 @@ void GarageController::renderOverlayModal(Gdiplus::Graphics &g,
 
   if (roOk) {
     wchar_t b1[180], b2[180];
-    swprintf(b1, 180, L"Decoded VIN: %ls   •   Dual-Bank CRCs: %u / 24 Valid",
+    swprintf(b1, 180, L"Decoded VIN: %ls   \u2022   Dual-Bank CRCs: %u / 24 Valid",
              utf8ToWide(roRep.vin).c_str(), (unsigned)roRep.validCrcs24);
-    swprintf(b2, 180, L"Blocks Valid: %u / 16 (%ls)   •   Programmed Hitag2 Keys: %u / 5",
+    swprintf(b2, 180, L"Blocks Valid: %u / 16 (%ls)   \u2022   Programmed Hitag2 Keys: %u / 5",
              (unsigned)roRep.validBlocks16,
              roRep.isXorMasked ? L"32B XOR Solved" : L"Plaintext Shadow",
              (unsigned)roRep.keyCount);
@@ -956,14 +956,14 @@ void GarageController::renderOverlayModal(Gdiplus::Graphics &g,
       } else {
         swprintf(kl, 140, L"Key Slot #%d:  IDE %02X %02X %02X %02X  %ls",
                  k + 1, id[0], id[1], id[2], id[3],
-                 (k == 0) ? L"[KEY #1 — PERMANENT MASTER / READ-ONLY]" : L"[VIEW-ONLY SNAPSHOT]");
+                 (k == 0) ? L"[KEY #1 \u2014 PERMANENT MASTER / READ-ONLY]" : L"[VIEW-ONLY SNAPSHOT]");
       }
       drawTxt(g, kl, fonts.fSub, Gdiplus::RectF(rx + S(12), ry, colW - S(24), S(18)),
               empty ? COL_TEXT_MUTED : ((k == 0) ? COL_EMERALD : COL_TEXT_PRIMARY));
       ry += S(19.0f);
     }
   } else {
-    drawTxt(g, L"Back up CIM 93LC66A in [Module Suite ▾ -> CIM] to inspect decoded banks & key slots offline here.",
+    drawTxt(g, L"Back up CIM 93LC66A in [Module Suite \u25BE -> CIM] to inspect decoded banks & key slots offline here.",
             fonts.fSub, Gdiplus::RectF(rx + S(12), ry + S(12), colW - S(24), S(24)), COL_TEXT_MUTED);
   }
 }

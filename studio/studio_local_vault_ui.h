@@ -151,14 +151,14 @@ private:
   int                            m_selCh343Idx       = 0;
   std::vector<RemovableSdDrive>  m_sdDrives;
   int                            m_selSdIdx          = 0;
-  std::wstring                   m_lastHandheldNote  = L"Ready — plug in GunkDiag™ Handheld (CH343 USB-C) for SD-free internal sec_nvs provisioning.";
+  std::wstring                   m_lastHandheldNote  = L"Ready \u2014 plug in GunkDiag\u2122 Handheld (CH343 USB-C) for SD-free internal sec_nvs provisioning.";
 
   // Offline GlobalTIS 1998-2011 Extractor & Handheld Flasher / SD Sync Worker State
   mutable std::mutex             m_gtMtx;
   std::thread                    m_gtThread;
   std::atomic<bool>              m_gtRunning{false};
   std::atomic<int>               m_gtPct{0};
-  std::wstring                   m_gtStatusNote      = L"Ready — click to passively extract 1998–2011 Saab 9-3 & 9-5 SPS packages + $27 algorithms from local GlobalTIS.";
+  std::wstring                   m_gtStatusNote      = L"Ready \u2014 click to passively extract 1998\u20132011 Saab 9-3 & 9-5 SPS packages + $27 algorithms from local GlobalTIS.";
 
   std::thread                    m_hhThread;
   std::atomic<bool>              m_hhBusy{false};

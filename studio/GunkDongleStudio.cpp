@@ -1,4 +1,4 @@
-﻿/*
+/*
  * ============================================================================
  *  GunkDongleStudio(TM) v2.2.0 - Standalone Four-Page Windows Companion App
  *  Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC.
@@ -208,7 +208,7 @@ struct StudioState {
   J2534ProbeResult          j2534Res{};
   bool                      flashRunning   = false;
   int                       flashPct       = 0;
-  std::wstring              flashStatus    = L"Ready — accepts .app.bin (0x10000) or .merged.bin (0x0).";
+  std::wstring              flashStatus    = L"Ready \u2014 accepts .app.bin (0x10000) or .merged.bin (0x0).";
   std::wstring              stagedFirmwareBinPath;
 
   // Page 3: AW55-50SN 3D TCM Suite, Reader & Unplug-Safe 64 KB Flasher
@@ -448,7 +448,7 @@ void drawStepperControl(Gdiplus::Graphics &g, Gdiplus::Font *font, const Gdiplus
   Gdiplus::RectF rcVal(rc.X + btnW + S(6), rc.Y, rc.Width - (btnW * 2.0f) - S(12), rc.Height);
   Gdiplus::RectF rcPlus(rc.X + rc.Width - btnW, rc.Y, btnW, rc.Height);
 
-  drawButton(g, font, rcMinus, L"−", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_PRIMARY, false, enabled, std::move(onDec));
+  drawButton(g, font, rcMinus, L"\u2212", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_PRIMARY, false, enabled, std::move(onDec));
   fillRoundRect(g, rcVal, S(7.0f), COL_BG_CTRL, COL_BORDER_SUBTLE, S(1.0f));
   drawText(g, valText, font, rcVal, enabled ? COL_TEXT_PRIMARY : COL_TEXT_MUTED,
            Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
@@ -561,11 +561,11 @@ void connectSelectedPort(bool silentAutoResume = false) {
     wchar_t msg[240];
     if (g_app.session.hasActiveDongleJob()) {
       swprintf(msg, 240,
-               L"Connected non-destructively to %ls (FW v%u.%u.%u) on %ls — C6 Power-Loss Session preserved!",
+               L"Connected non-destructively to %ls (FW v%u.%u.%u) on %ls \u2014 C6 Power-Loss Session preserved!",
                devName.c_str(), g_app.hello.fw_major, g_app.hello.fw_minor, g_app.hello.fw_patch, port.c_str());
     } else {
       swprintf(msg, 240,
-               L"Connected to %ls (FW v%u.%u.%u) on %ls — USB-First Priority active (BLE auto-muted).",
+               L"Connected to %ls (FW v%u.%u.%u) on %ls \u2014 USB-First Priority active (BLE auto-muted).",
                devName.c_str(), g_app.hello.fw_major, g_app.hello.fw_minor, g_app.hello.fw_patch, port.c_str());
     }
     setStatus(msg, COL_EMERALD);
@@ -574,7 +574,7 @@ void connectSelectedPort(bool silentAutoResume = false) {
     if (portBusy) {
       g_app.yieldState        = YIELD_PORT_BUSY_OTHER;
       g_app.lastAutoYieldPort = port;
-      setStatus(port + L" IN USE BY ANOTHER APP — Studio will stay out of the way until port is free.", COL_AMBER);
+      setStatus(port + L" IN USE BY ANOTHER APP \u2014 Studio will stay out of the way until port is free.", COL_AMBER);
     } else if (!silentAutoResume) {
       g_app.yieldState = YIELD_NONE;
       setStatus(err, COL_DANGER);
@@ -601,7 +601,7 @@ void handleWindowUnfocusYield() {
   g_app.session.disconnect();
   g_app.isConnected = false;
   g_app.yieldState  = YIELD_UNFOCUSED_FREE;
-  setStatus(L"IDLE (COM PORT FREE FOR OTHER TOOLS) — Auto-yielded " + g_app.lastAutoYieldPort + L" while Studio is unfocused.", COL_TEAL);
+  setStatus(L"IDLE (COM PORT FREE FOR OTHER TOOLS) \u2014 Auto-yielded " + g_app.lastAutoYieldPort + L" while Studio is unfocused.", COL_TEAL);
 }
 
 void handleWindowFocusResume() {
@@ -723,7 +723,7 @@ void actionSaveLeds() {
     g_app.txrxHexEditBuf = formatHexRgb(ack.txrx_rgb);
     setStatus(L"Saved Dongle LED configuration (GLE4 w/ TX/RX strobe color) to ESP32-C6 NVS.", COL_EMERALD);
   } else {
-    setStatus(L"Failed saving LED settings — check USB-C connection.", COL_DANGER);
+    setStatus(L"Failed saving LED settings \u2014 check USB-C connection.", COL_DANGER);
   }
 }
 
@@ -804,7 +804,7 @@ void actionRunCableTest() {
     if (!g_app.isConnected) {
       g_app.cableRes     = CableTestResult{};
       g_app.cableRes.ran = true;
-      g_app.cableRes.verdict = L"FAIL — CHARGE-ONLY CABLE, LOOSE CONNECTOR, OR CORRUPT FRAMES";
+      g_app.cableRes.verdict = L"FAIL \u2014 CHARGE-ONLY CABLE, LOOSE CONNECTOR, OR CORRUPT FRAMES";
       g_app.cableRes.detail  = L"No USB-C data enumeration detected. Replace charge-only cable.";
       InvalidateRect(g_app.hwnd, nullptr, FALSE);
       return;
@@ -828,7 +828,7 @@ void actionRunCableTest() {
 }
 
 static const wchar_t *kKlineProfileLabels[4] = {
-  L"CAN-Only Build (2003–2014 NG9-3 HS-CAN + SW-CAN — Default v2.0 Hardware)",
+  L"CAN-Only Build (2003\u20132014 NG9-3 HS-CAN + SW-CAN \u2014 Default v2.0 Hardware)",
   L"Dual K-Line Build: Pin 7 + Saab Pin 8 Auto-Switch (TLIN1027 K1+K2) [DEFAULT]",
   L"Bridged Pins 7+8 OBD Cable (All -> Pin 7, Empty FastInitPins)",
   L"Custom Pin Map & FastInitPins",
@@ -919,7 +919,7 @@ void openVbatPresetPopupMenu(int anchorX, int anchorY) {
       }
     } else {
       commitCustomVbatEdit();
-      setStatus(L"Custom R1/R2 selected — edit R1 (kOhm) & R2 (kOhm) and click SAVE VBAT PRESET.", COL_CYAN);
+      setStatus(L"Custom R1/R2 selected \u2014 edit R1 (kOhm) & R2 (kOhm) and click SAVE VBAT PRESET.", COL_CYAN);
     }
     InvalidateRect(g_app.hwnd, nullptr, FALSE);
   }
@@ -977,7 +977,7 @@ void openKlineProfilePopupMenu(int anchorX, int anchorY) {
 void actionOpenTech2WinLog() {
   std::wstring logPath = j2534::dpduLogPathW();
   if (GetFileAttributesW(logPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
-    setStatus(L"No D-PDU debug log file yet at " + logPath + L" — enable Debug Log and connect Tech2Win first.", COL_AMBER);
+    setStatus(L"No D-PDU debug log file yet at " + logPath + L" \u2014 enable Debug Log and connect Tech2Win first.", COL_AMBER);
     return;
   }
   HINSTANCE hr = ShellExecuteW(g_app.hwnd, L"open", logPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
@@ -1059,7 +1059,7 @@ void startEsp32FirmwareFlash(const std::wstring &chosenBin) {
   g_app.flashRunning = true;
   g_app.flashPct     = 1;
   g_app.flashStatus  = L"Preparing ESP32-C6 firmware update...";
-  setStatus(L"Flashing " + chosenBin + L" to " + targetPort + L" — DO NOT UNPLUG USB-C...", COL_AMBER);
+  setStatus(L"Flashing " + chosenBin + L" to " + targetPort + L" \u2014 DO NOT UNPLUG USB-C...", COL_AMBER);
 
   HWND hwndTarget = g_app.hwnd;
   std::thread([hwndTarget, targetPort, chosenBin]() {
@@ -1270,7 +1270,7 @@ void renderAccordionHeader(Gdiplus::Graphics &g, Gdiplus::Font *fHdr, Gdiplus::F
   // [+] / [-] Accordion Chevron Pill
   Gdiplus::RectF rcChev(x + S(12), y + S(1), S(42), S(28));
   fillRoundRect(g, rcChev, S(6.0f), expanded ? COL_BG_CTRL_HOVER : COL_BG_CTRL, accentCol, S(1.3f));
-  drawText(g, expanded ? L"[−]" : L"[+]", fSubBold, rcChev, COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
+  drawText(g, expanded ? L"[\u2212]" : L"[+]", fSubBold, rcChev, COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
 
   // Live Status Pill on Right of Accordion Header
   float pillW = 0.0f;
@@ -1358,7 +1358,7 @@ float renderPage1Content(Gdiplus::Graphics &gTarget, float contentX, float start
 
   renderPageTopSubBar(
       gTarget, fSubBold, fBodyBold, contentX, y, contentW,
-      L"Gunk Dongle™ Hardware Theme, Wireless BLE 5.0 & 3-Second PRNG CRC-32 USB-C Cable Analyzer.",
+      L"Gunk Dongle\u2122 Hardware Theme, Wireless BLE 5.0 & 3-Second PRNG CRC-32 USB-C Cable Analyzer.",
       COL_EMERALD,
       []() { g_app.p1LedExpanded = g_app.p1BleExpanded = g_app.p1CableExpanded = true; },
       []() { g_app.p1LedExpanded = g_app.p1BleExpanded = g_app.p1CableExpanded = false; g_app.hexEditing = false; },
@@ -1370,8 +1370,8 @@ float renderPage1Content(Gdiplus::Graphics &gTarget, float contentX, float start
     const int bright   = std::clamp<int>(g_app.ledDraft.brightness_pct, 10, 100);
     const wchar_t *mSt = ((g_app.ledDraft.idle_style & GD_LED_STYLE_STATIC_BIT) != 0U) ? L"STATIC" : L"PULSING";
     std::wstring ledPill = ledOn
-                               ? (L"#" + formatHexRgb(g_app.ledDraft.idle_rgb) + L" • " + std::to_wstring(bright) + L"% • " + mSt)
-                               : (L"MAIN LED OFF • #" + formatHexRgb(g_app.ledDraft.idle_rgb));
+                               ? (L"#" + formatHexRgb(g_app.ledDraft.idle_rgb) + L" \u2022 " + std::to_wstring(bright) + L"% \u2022 " + mSt)
+                               : (L"MAIN LED OFF \u2022 #" + formatHexRgb(g_app.ledDraft.idle_rgb));
     const Gdiplus::ARGB ledPillBg  = ledOn ? COL_EMERALD_BG : COL_BG_CTRL;
     const Gdiplus::ARGB ledPillBdr = ledOn ? COL_EMERALD : COL_BORDER_CARD;
 
@@ -1458,7 +1458,7 @@ float renderPage1Content(Gdiplus::Graphics &gTarget, float contentX, float start
               g_app.hexEditing     = false;
               g_app.txrxHexEditing = true;
               g_app.txrxHexEditBuf = formatHexRgb(g_app.ledDraft.txrx_rgb);
-              setStatus(L"Editing TX/RX Flash RGB Hex — type 6 hex digits (0-9, A-F) and press ENTER to strobe-preview on dongle.", COL_CYAN);
+              setStatus(L"Editing TX/RX Flash RGB Hex \u2014 type 6 hex digits (0-9, A-F) and press ENTER to strobe-preview on dongle.", COL_CYAN);
             }, HIT_TXRX_HEX_INPUT);
 
             drawButton(g, fBodyBold, rcPrev, L"PREVIEW", COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY, false, true, []() {
@@ -1484,7 +1484,7 @@ float renderPage1Content(Gdiplus::Graphics &gTarget, float contentX, float start
             Gdiplus::RectF rcInc(rcTrack.X + rcTrack.Width + S(10), cy + S(4), btnStepW, S(42));
             Gdiplus::RectF rcPct(ctrlX + ctrlW - pctBoxW, cy + S(4), pctBoxW, S(42));
 
-            drawButton(g, fBodyBold, rcDec, L"−5%", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_PRIMARY, false, true, []() {
+            drawButton(g, fBodyBold, rcDec, L"\u22125%", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_PRIMARY, false, true, []() {
               g_app.ledDraft.brightness_pct = (uint8_t)std::clamp<int>((int)g_app.ledDraft.brightness_pct - 5, 10, 100);
             });
 
@@ -1543,7 +1543,7 @@ float renderPage1Content(Gdiplus::Graphics &gTarget, float contentX, float start
               g_app.txrxHexEditing = false;
               g_app.hexEditing     = true;
               g_app.hexEditBuf     = formatHexRgb(g_app.ledDraft.idle_rgb);
-              setStatus(L"Editing Idle RGB Hex — type 6 hex digits (0-9, A-F) and press ENTER to preview on dongle.", COL_CYAN);
+              setStatus(L"Editing Idle RGB Hex \u2014 type 6 hex digits (0-9, A-F) and press ENTER to preview on dongle.", COL_CYAN);
             }, HIT_HEX_INPUT);
 
             drawButton(g, fBodyBold, rcPrev, L"PREVIEW", COL_BG_CTRL_HOVER, COL_TEAL, COL_TEXT_PRIMARY, false, true, []() {
@@ -1571,7 +1571,7 @@ float renderPage1Content(Gdiplus::Graphics &gTarget, float contentX, float start
           drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
                        L"Protocol LEDs", L"Per-protocol active RGB colors across all 8 modem modes");
           drawButton(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(340), cy + S(4), S(340), S(42)),
-                     g_app.protoExpanded ? L"HIDE PROTOCOL COLORS ▲" : L"CUSTOMIZE PROTOCOL COLORS... ▼",
+                     g_app.protoExpanded ? L"HIDE PROTOCOL COLORS \u25B2" : L"CUSTOMIZE PROTOCOL COLORS... \u25BC",
                      COL_BG_CTRL_HOVER, COL_TEAL, COL_TEXT_PRIMARY, false, true, []() {
                        g_app.protoExpanded = !g_app.protoExpanded;
                      });
@@ -1656,7 +1656,7 @@ float renderPage1Content(Gdiplus::Graphics &gTarget, float contentX, float start
 
           const std::wstring warnStr =
               L"NOTE: Bluetooth operates as Generic BLE ELM327 OBD-II diagnostics ONLY (telemetry & DTCs). "
-              L"Do NOT flash ECUs over Bluetooth — use a verified USB-C cable.";
+              L"Do NOT flash ECUs over Bluetooth \u2014 use a verified USB-C cable.";
           const float warnH = std::max(S(46.0f), measureWrappedTextHeight(g, warnStr, fSubBold, cw - S(28.0f), S(24.0f)) + S(14.0f));
           Gdiplus::RectF rcWarn(cx, cy, cw, warnH);
           fillRoundRect(g, rcWarn, S(8.0f), COL_AMBER_BG, COL_AMBER, S(1.3f));
@@ -1743,9 +1743,9 @@ float renderPage1Content(Gdiplus::Graphics &gTarget, float contentX, float start
             fillRoundRect(g, b2, S(8.0f), COL_BG_CTRL, COL_BORDER_SUBTLE);
             fillRoundRect(g, b3, S(8.0f), COL_BG_CTRL, COL_BORDER_SUBTLE);
 
-            wchar_t v1[96] = L"— / 200  (0 CRC Errors)";
-            wchar_t v2[96] = L"Min — / Avg — / Max — ms";
-            wchar_t v3[96] = L"— KB/s";
+            wchar_t v1[96] = L"\u2014 / 200  (0 CRC Errors)";
+            wchar_t v2[96] = L"Min \u2014 / Avg \u2014 / Max \u2014 ms";
+            wchar_t v3[96] = L"\u2014 KB/s";
             if (g_app.cableRes.ran) {
               swprintf(v1, 96, L"%u / %u  (%u CRC Errors)", g_app.cableRes.frames_passed, g_app.cableRes.frames_total, g_app.cableRes.crc_errors);
               swprintf(v2, 96, L"%.2f / %.2f / %.2f ms", g_app.cableRes.min_rtt_ms, g_app.cableRes.avg_rtt_ms, g_app.cableRes.max_rtt_ms);
@@ -1844,13 +1844,13 @@ float renderPage3Content(Gdiplus::Graphics &gTarget, float contentX, float start
           if (allDriversOk) {
             wchar_t rbuf[256];
             swprintf(rbuf, 256,
-                     L"J2534: REGISTERED (v%ls)   •   TECH2WIN D-PDU: REGISTERED (%ls)   •   K-Line: %ls",
+                     L"J2534: REGISTERED (v%ls)   \u2022   TECH2WIN D-PDU: REGISTERED (%ls)   \u2022   K-Line: %ls",
                      g_app.j2534Status.dll_version.c_str(),
                      g_app.j2534Status.dpdu_root_path.c_str(),
                      g_app.j2534Status.kline_reg_enabled ? L"ON (1)" : L"CAN-ONLY (0)");
             regLine1 = rbuf;
           } else {
-            regLine1 = L"WINDOWS DRIVERS NOT FULLY REGISTERED  •  Click the large green hero button above to install 32-bit J2534 + Tech2Win D-PDU.";
+            regLine1 = L"WINDOWS DRIVERS NOT FULLY REGISTERED  \u2022  Click the large green hero button above to install 32-bit J2534 + Tech2Win D-PDU.";
           }
           drawText(g, regLine1, fSubBold,
                    Gdiplus::RectF(rcReg.X + S(14), rcReg.Y, rcReg.Width - S(28), rcReg.Height),
@@ -1972,7 +1972,7 @@ float renderPage3Content(Gdiplus::Graphics &gTarget, float contentX, float start
             const float lblW = S(210.0f);
             drawText(g, L"Hardware / Routing Profile", fBodyBold, Gdiplus::RectF(cx, cy, lblW, S(42)), COL_TEXT_PRIMARY);
             Gdiplus::RectF rcProf(cx + lblW + S(12), cy, cw - lblW - S(12), S(42));
-            std::wstring profTxt = std::wstring(kKlineProfileLabels[std::clamp(g_app.dpduDraft.profile, 0, 3)]) + L"  ▾";
+            std::wstring profTxt = std::wstring(kKlineProfileLabels[std::clamp(g_app.dpduDraft.profile, 0, 3)]) + L"  \u25BE";
             drawButton(g, fBodyBold, rcProf, profTxt, COL_BG_CTRL, COL_CYAN, COL_TEXT_PRIMARY,
                        false, !g_app.busyWorker.load() && !g_app.tcm.isWorkerBusy(), [rcProf]() {
                          openKlineProfilePopupMenu((int)rcProf.X, (int)(rcProf.Y + rcProf.Height));
@@ -2027,7 +2027,7 @@ float renderPage3Content(Gdiplus::Graphics &gTarget, float contentX, float start
               g_app.fastInitEditing             = true;
               g_app.dpduDraft.profile           = KLINE_PROF_CUSTOM;
               g_app.dpduDraft.kline_reg_enabled = true;
-              setStatus(L"Editing FastInitPins (format: hex:pin, e.g. 24:8 28:8 70:8 — press Enter to save to gunkdongle.ini).", COL_CYAN);
+              setStatus(L"Editing FastInitPins (format: hex:pin, e.g. 24:8 28:8 70:8 \u2014 press Enter to save to gunkdongle.ini).", COL_CYAN);
             }, HIT_FASTINIT_INPUT);
           }
           cy += S(68.0f);
@@ -2057,7 +2057,7 @@ float renderPage3Content(Gdiplus::Graphics &gTarget, float contentX, float start
   // --------------------------------------------------------------------------
   {
     wchar_t vbPill[64];
-    if (g_app.isConnected) swprintf(vbPill, 64, L"%.2fV • %.2fx", (double)g_app.telem.vbat_mv / 1000.0, (double)g_app.vbatCalDraft.ratio_milli / 1000.0);
+    if (g_app.isConnected) swprintf(vbPill, 64, L"%.2fV \u2022 %.2fx", (double)g_app.telem.vbat_mv / 1000.0, (double)g_app.vbatCalDraft.ratio_milli / 1000.0);
     else swprintf(vbPill, 64, L"%.2fx (220k/15k)", (double)g_app.vbatCalDraft.ratio_milli / 1000.0);
 
     const float cardVbH = drawDynamicCard(
@@ -2081,7 +2081,7 @@ float renderPage3Content(Gdiplus::Graphics &gTarget, float contentX, float start
             const float liveW = S(310.0f);
             drawText(g, L"GPIO0 VBAT Divider Preset", fBodyBold, Gdiplus::RectF(cx, cy, lblW, S(42)), COL_TEXT_PRIMARY);
             Gdiplus::RectF rcVp(cx + lblW + S(12), cy, cw - lblW - liveW - S(24), S(42));
-            std::wstring vpTxt = std::wstring(kVbatPresets[std::clamp(g_app.vbatPresetIdx, 0, 7)].label) + L"  ▾";
+            std::wstring vpTxt = std::wstring(kVbatPresets[std::clamp(g_app.vbatPresetIdx, 0, 7)].label) + L"  \u25BE";
             drawButton(g, fBodyBold, rcVp, vpTxt, COL_BG_CTRL, COL_EMERALD, COL_TEXT_PRIMARY,
                        false, !g_app.busyWorker.load() && !g_app.tcm.isWorkerBusy(), [rcVp]() {
                          openVbatPresetPopupMenu((int)rcVp.X, (int)(rcVp.Y + rcVp.Height));
@@ -2098,7 +2098,7 @@ float renderPage3Content(Gdiplus::Graphics &gTarget, float contentX, float start
                        (unsigned)g_app.vbatCalDraft.raw_adc_mv, attStr,
                        (double)g_app.telem.vbat_mv / 1000.0);
             } else {
-              swprintf(liveBuf, 128, L"Ratio: %.2fx (%ls)  •  USB Offline",
+              swprintf(liveBuf, 128, L"Ratio: %.2fx (%ls)  \u2022  USB Offline",
                        (double)g_app.vbatCalDraft.ratio_milli / 1000.0, attStr);
             }
             drawText(g, liveBuf, fSubBold, rcLive, g_app.isConnected ? COL_EMERALD : COL_TEXT_SECONDARY,
@@ -2111,7 +2111,7 @@ float renderPage3Content(Gdiplus::Graphics &gTarget, float contentX, float start
             drawText(g, L"Top R1 (+12V->GPIO0)", fSubBold, Gdiplus::RectF(cx, cy, boxW, S(18)), COL_TEXT_SECONDARY);
             Gdiplus::RectF rcR1(cx, cy + S(20), boxW, S(38));
             fillRoundRect(g, rcR1, S(7.0f), COL_BG_CTRL, g_app.r1Editing ? COL_CYAN : COL_BORDER_CARD, S(1.2f));
-            drawText(g, g_app.r1EditBuf + (g_app.r1Editing ? L"|" : L" kΩ"), fSubBold, rcR1,
+            drawText(g, g_app.r1EditBuf + (g_app.r1Editing ? L"|" : L" k\u03A9"), fSubBold, rcR1,
                      COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
             registerHit(rcR1, false, []() {
               g_app.hexEditing = g_app.fastInitEditing = g_app.r2Editing = false;
@@ -2124,7 +2124,7 @@ float renderPage3Content(Gdiplus::Graphics &gTarget, float contentX, float start
             drawText(g, L"Bottom R2 (GPIO0->GND)", fSubBold, Gdiplus::RectF(r2X, cy, boxW, S(18)), COL_TEXT_SECONDARY);
             Gdiplus::RectF rcR2(r2X, cy + S(20), boxW, S(38));
             fillRoundRect(g, rcR2, S(7.0f), COL_BG_CTRL, g_app.r2Editing ? COL_CYAN : COL_BORDER_CARD, S(1.2f));
-            drawText(g, g_app.r2EditBuf + (g_app.r2Editing ? L"|" : L" kΩ"), fSubBold, rcR2,
+            drawText(g, g_app.r2EditBuf + (g_app.r2Editing ? L"|" : L" k\u03A9"), fSubBold, rcR2,
                      COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
             registerHit(rcR2, false, []() {
               g_app.hexEditing = g_app.fastInitEditing = g_app.r1Editing = false;
@@ -2228,7 +2228,7 @@ float renderPage3Content(Gdiplus::Graphics &gTarget, float contentX, float start
           cy += S(54.0f);
 
           const std::wstring bootTxt =
-              L"• 3-SECOND BOOT BUTTON FACTORY RESET: Hold internal BOOT (GPIO9) for 3.0s (Amber blink -> bright Green) to restore "
+              L"\u2022 3-SECOND BOOT BUTTON FACTORY RESET: Hold internal BOOT (GPIO9) for 3.0s (Amber blink -> bright Green) to restore "
               L"default LEDs, 220k/15k GPIO0 VBAT & Bluetooth ON without erasing firmware.";
           const float bootH = measureWrappedTextHeight(g, bootTxt, fSub, cw, S(36.0f));
           drawText(g, bootTxt, fSub, Gdiplus::RectF(cx, cy, cw, bootH), COL_TEXT_SECONDARY,
@@ -2294,15 +2294,15 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
     const float benchW = S(178.0f);
     const bool benchOn = g_app.gunkFw.isBenchMode();
     drawButton(g, fSubBold.get(), Gdiplus::RectF(marginX + S(8), startY + S(5), benchW, S(34)),
-               benchOn ? L"[✓] BENCH MODE: ON" : L"[  ] BENCH MODE: OFF",
+               benchOn ? L"[\u2713] BENCH MODE: ON" : L"[  ] BENCH MODE: OFF",
                benchOn ? COL_AMBER_BG : COL_BG_CTRL,
                benchOn ? COL_AMBER    : COL_BORDER_CARD,
                benchOn ? COL_AMBER    : COL_TEXT_PRIMARY, false, true, []() {
                  const bool next = !g_app.gunkFw.isBenchMode();
                  g_app.gunkFw.setBenchMode(next);
                  setStatus(next
-                               ? L"Bench Mode: ON — Extra Factory Options unlocked offline for desk testing."
-                               : L"Bench Mode: OFF — Extra Factory Options gated on verified GUNKED car modules.",
+                               ? L"Bench Mode: ON \u2014 Extra Factory Options unlocked offline for desk testing."
+                               : L"Bench Mode: OFF \u2014 Extra Factory Options gated on verified GUNKED car modules.",
                            next ? COL_AMBER : COL_TEAL);
                });
 
@@ -2440,7 +2440,7 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
       std::wstring bName = utf8ToWide(g_app.bleDraft.ble_name, sizeof(g_app.bleDraft.ble_name));
       if (bName.empty()) bName = L"Gunk Dongle";
       wchar_t ver[64];
-      swprintf(ver, 64, L" • %ls (v%u.%u.%u)", bName.c_str(),
+      swprintf(ver, 64, L" \u2022 %ls (v%u.%u.%u)", bName.c_str(),
                g_app.hello.fw_major, g_app.hello.fw_minor, g_app.hello.fw_patch);
       banner += ver;
     } else {
@@ -2476,13 +2476,31 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
     Gdiplus::RectF rcRef(rx + S(620), hy + S(1), S(100), S(40));
     Gdiplus::RectF rcCon(rx + S(726), hy + S(1), S(128), S(40));
 
-    // v2.4.6 [Theme ▾] 5 Trademark-Clean Cockpit Themes Picker
+    auto drawDropdownChevron = [&](const Gdiplus::RectF &btnRc, Gdiplus::ARGB col) {
+      const float cxv = btnRc.X + btnRc.Width - S(13.0f);
+      const float cyv = btnRc.Y + btnRc.Height * 0.50f + S(0.5f);
+      const float hw  = S(4.2f);
+      const float hh  = S(2.5f);
+      Gdiplus::Pen chPen(argbToColor(col), S(1.7f));
+      chPen.SetStartCap(Gdiplus::LineCapRound);
+      chPen.SetEndCap(Gdiplus::LineCapRound);
+      chPen.SetLineJoin(Gdiplus::LineJoinRound);
+      Gdiplus::PointF pts[3] = {
+        Gdiplus::PointF(cxv - hw, cyv - hh),
+        Gdiplus::PointF(cxv,      cyv + hh),
+        Gdiplus::PointF(cxv + hw, cyv - hh)
+      };
+      g.DrawLines(&chPen, pts, 3);
+    };
+
+    // v2.4.6 [Theme] 5 Trademark-Clean Cockpit Themes Picker (with crisp vector chevron)
     std::wstring themeText = std::wstring(L"Theme: ") +
-                             gd_studio::theme_v246::activeStudioThemeShortName() + L" \u25BE";
+                             gd_studio::theme_v246::activeStudioThemeShortName() + L"   ";
     drawButton(g, fSubBold.get(), rcTheme, themeText,
                COL_BG_CTRL, COL_CYAN, COL_TEXT_PRIMARY, true, true, [rcTheme]() {
                  openThemePopupMenu((int)rcTheme.X, (int)(rcTheme.Y + rcTheme.Height));
                });
+    drawDropdownChevron(rcTheme, COL_CYAN);
 
     // Compact [x] Tray (Minimize-to-Tray) toggle
     drawButton(g, fSubBold.get(), rcTray,
@@ -2510,15 +2528,16 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
                            COL_TEAL);
                });
 
-    std::wstring portText = L"SELECT COM PORT \u25BE";
+    std::wstring portText = L"SELECT COM PORT   ";
     if (g_app.selectedPortIdx >= 0 && g_app.selectedPortIdx < (int)g_app.ports.size()) {
       const auto &pe = g_app.ports[(size_t)g_app.selectedPortIdx];
-      portText = (pe.is_vid_303a ? (pe.port + L" (Gunk Dongle) \u25BE") : (pe.port + L" \u25BE"));
+      portText = (pe.is_vid_303a ? (pe.port + L" (Gunk Dongle)   ") : (pe.port + L"   "));
     }
     drawButton(g, fBodyBold.get(), rcCom, portText, COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_PRIMARY,
                true, headerActionsEnabled, [rcCom]() {
                  openComPortPopupMenu((int)rcCom.X, (int)(rcCom.Y + rcCom.Height));
                });
+    drawDropdownChevron(rcCom, COL_TEXT_SECONDARY);
 
     drawButton(g, fBodyBold.get(), rcRef, L"REFRESH", COL_BG_CTRL_HOVER, COL_BORDER_CARD, COL_TEXT_PRIMARY,
                true, headerActionsEnabled, []() {
@@ -2550,7 +2569,7 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
       bx += w + S(8.0f);
     };
 
-    wchar_t vbatTxt[48] = L"VBAT: — V";
+    wchar_t vbatTxt[48] = L"VBAT: \u2014 V";
     if (g_app.isConnected) {
       uint16_t mv = g_app.telem.vbat_mv;
       swprintf(vbatTxt, 48, L"VBAT: %.2f V", (double)mv / 1000.0);
@@ -2560,10 +2579,10 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
     wchar_t tempTxt[48];
     if (g_app.isConnected) {
       double degC = (double)g_app.telem.mcu_temp_c10 / 10.0;
-      if (g_app.showTempF) swprintf(tempTxt, 48, L"C6: %.1f °F ⇄", degC * 9.0 / 5.0 + 32.0);
-      else                 swprintf(tempTxt, 48, L"C6: %.1f °C ⇄", degC);
+      if (g_app.showTempF) swprintf(tempTxt, 48, L"C6: %.1f \u00B0F", degC * 9.0 / 5.0 + 32.0);
+      else                 swprintf(tempTxt, 48, L"C6: %.1f \u00B0C", degC);
     } else {
-      swprintf(tempTxt, 48, g_app.showTempF ? L"C6: — °F ⇄" : L"C6: — °C ⇄");
+      swprintf(tempTxt, 48, g_app.showTempF ? L"C6: \u2014 \u00B0F" : L"C6: \u2014 \u00B0C");
     }
     drawBadge(tempTxt, S(130), COL_BG_CTRL_HOVER, COL_TEAL, COL_TEXT_PRIMARY, []() {
       g_app.showTempF = !g_app.showTempF;
@@ -2591,20 +2610,20 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
     Gdiplus::RectF rcLink(bx, hy, remW, bh);
     if (!g_app.isConnected && isAnySuiteJobOrPauseActive()) {
       fillRoundRect(g, rcLink, S(7.0f), COL_AMBER_BG, COL_AMBER, S(1.3f));
-      drawText(g, L"PAUSED — USB-C UNPLUGGED (DONGLE HOLDING $3E)", fSubBold.get(), rcLink,
+      drawText(g, L"PAUSED \u2014 USB-C UNPLUGGED (DONGLE HOLDING $3E)", fSubBold.get(), rcLink,
                COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
     } else if (g_app.isConnected && isAnySuiteJobOrPauseActive()) {
       fillRoundRect(g, rcLink, S(7.0f), 0xFF122834, COL_CYAN, S(1.3f));
-      drawText(g, L"FLASH / DIAG JOB LOCK ACTIVE • YIELD SUPPRESSED", fSubBold.get(), rcLink,
+      drawText(g, L"FLASH / DIAG JOB LOCK ACTIVE \u2022 YIELD SUPPRESSED", fSubBold.get(), rcLink,
                COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
     } else if (g_app.isConnected) {
-      std::wstring bleSaved = (g_app.bleDraft.ble_enabled != 0U) ? L" • OBD BLE: ON" : L" • OBD BLE: OFF";
+      std::wstring bleSaved = (g_app.bleDraft.ble_enabled != 0U) ? L" \u2022 OBD BLE: ON" : L" \u2022 OBD BLE: OFF";
       fillRoundRect(g, rcLink, S(7.0f), COL_EMERALD_BG, COL_EMERALD, S(1.2f));
-      drawText(g, L"USB-C ACTIVE • BLE AUTO-MUTED" + bleSaved, fSubBold.get(), rcLink,
+      drawText(g, L"USB-C ACTIVE \u2022 BLE AUTO-MUTED" + bleSaved, fSubBold.get(), rcLink,
                COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
     } else if (g_app.yieldState == YIELD_TO_J2534) {
       fillRoundRect(g, rcLink, S(7.0f), COL_AMBER_BG, COL_AMBER, S(1.2f));
-      drawText(g, L"YIELDED TO J2534 DRIVER — CLICK CONNECT TO RESUME", fSubBold.get(), rcLink,
+      drawText(g, L"YIELDED TO J2534 DRIVER \u2014 CLICK CONNECT TO RESUME", fSubBold.get(), rcLink,
                COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
       registerHit(rcLink, true, []() { connectSelectedPort(false); });
     } else if (g_app.yieldState == YIELD_UNFOCUSED_FREE) {
@@ -2663,9 +2682,9 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
       registerHit(rc, true, std::move(onSlotClick));
     };
 
-    renderNavSlot(0, L"Gunk Modules",          g_app.activePage == PAGE_GUNK_FW,       COL_EMERALD, [&]() { switchToPage(PAGE_GUNK_FW); });
-    renderNavSlot(1, L"Extra Factory Options", g_app.activePage == PAGE_EXTRA_FACTORY, COL_EMERALD, [&]() { switchToPage(PAGE_EXTRA_FACTORY); });
-    renderNavSlot(2, L"TCM Editor",            g_app.activePage == PAGE_TCM_SUITE,     COL_CYAN,    [&]() { switchToPage(PAGE_TCM_SUITE); });
+    renderNavSlot(0, L"Gunk Modules",       g_app.activePage == PAGE_GUNK_FW,       COL_EMERALD, [&]() { switchToPage(PAGE_GUNK_FW); });
+    renderNavSlot(1, L"Extra Factory Gunk", g_app.activePage == PAGE_EXTRA_FACTORY, COL_EMERALD, [&]() { switchToPage(PAGE_EXTRA_FACTORY); });
+    renderNavSlot(2, L"TCM Editor",         g_app.activePage == PAGE_TCM_SUITE,     COL_CYAN,    [&]() { switchToPage(PAGE_TCM_SUITE); });
     renderNavSlot(3, L"CIM & Keys",            g_app.activePage == PAGE_CIM_SUITE,     COL_EMERALD, [&]() { switchToPage(PAGE_CIM_SUITE); });
     renderNavSlot(4, L"Diagnostics",           g_app.activePage == PAGE_DIAG_SPS,      COL_CYAN,    [&]() { switchToPage(PAGE_DIAG_SPS); });
     renderNavSlot(5, L"Setup & Handheld",      inSetupHandheld,                        COL_EMERALD, [&]() {
@@ -2752,7 +2771,7 @@ void ensureTrayIcon(HWND hwnd, bool add) {
   nid.uFlags           = NIF_MESSAGE | NIF_ICON | NIF_TIP;
   nid.uCallbackMessage = WM_APP_TRAY_ICON;
   nid.hIcon            = g_app.hAppIconSmall ? g_app.hAppIconSmall : LoadIconW(nullptr, IDI_APPLICATION);
-  wcscpy_s(nid.szTip, L"Gunk Dongle Studio v2.2.0 — Sanderson Tech LLC");
+  wcscpy_s(nid.szTip, L"Gunk Dongle Studio v2.2.0 \u2014 Sanderson Tech LLC");
 
   if (add && !g_app.trayIconAdded) {
     if (Shell_NotifyIconW(NIM_ADD, &nid)) {
@@ -2866,7 +2885,7 @@ void handleGlobalDropFiles(HWND hwnd, HDROP hDrop) {
     // 2b3. 01_ECM Trionic 8 / MCP binary files are read-only in v2.4.5
     if ((fsz == 1048576ULL || fsz == 262400ULL) &&
         bnLow.size() >= 4U && bnLow.substr(bnLow.size() - 4U) == L".bin") {
-      setStatus(L"01_ECM (Trionic 8 / MCP) flashing is removed in v2.4.5 — ECM is read-only ($1A ID & DTCs in Diagnostics).", COL_AMBER);
+      setStatus(L"01_ECM (Trionic 8 / MCP) flashing is removed in v2.4.5 \u2014 ECM is read-only ($1A ID & DTCs in Diagnostics).", COL_AMBER);
       continue;
     }
 
@@ -2912,7 +2931,7 @@ void handleGlobalDropFiles(HWND hwnd, HDROP hDrop) {
       g_app.p5FwExpanded          = true;
       g_app.scrollY               = 0.0f;
       g_app.stagedFirmwareBinPath = path;
-      g_app.flashStatus           = L"Staged ESP32-C6 image: " + bn + L" — click [FLASH STAGED .BIN] to flash.";
+      g_app.flashStatus           = L"Staged ESP32-C6 image: " + bn + L" \u2014 click [FLASH STAGED .BIN] to flash.";
       setStatus(L"Routed ESP32-C6 firmware (" + bn + L", 0xE9 magic) -> Drivers & Firmware.", COL_EMERALD);
       continue;
     }
@@ -2954,7 +2973,7 @@ void runStartupDriverPromptIfNeeded(HWND hwnd) {
   tdc.hwndParent          = hwnd;
   tdc.dwFlags             = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
   tdc.dwCommonButtons     = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON;
-  tdc.pszWindowTitle      = L"Gunk Dongle Studio v2.2 — Windows Driver Setup";
+  tdc.pszWindowTitle      = L"Gunk Dongle Studio v2.2 \u2014 Windows Driver Setup";
   tdc.pszMainIcon         = TD_INFORMATION_ICON;
   tdc.pszMainInstruction  = L"Install 32-Bit SAE J2534 & Tech2Win D-PDU Drivers Now?";
   tdc.pszContent          = L"Windows 32-bit SAE J2534-1/2 (GunkDongleJ2534.dll) or Native Tech2Win ISO 22900-2 D-PDU "
@@ -2968,10 +2987,10 @@ void runStartupDriverPromptIfNeeded(HWND hwnd) {
     int mb = MessageBoxW(
         hwnd,
         L"Windows 32-bit SAE J2534 or Tech2Win D-PDU drivers are not registered yet.\n\n"
-        L"• Click [Yes] to install the Windows drivers now\n"
-        L"• Click [No] to skip for now\n"
-        L"• Click [Cancel] to skip and don't ask again",
-        L"Gunk Dongle Studio v2.2 — Windows Driver Setup",
+        L"\u2022 Click [Yes] to install the Windows drivers now\n"
+        L"\u2022 Click [No] to skip for now\n"
+        L"\u2022 Click [Cancel] to skip and don't ask again",
+        L"Gunk Dongle Studio v2.2 \u2014 Windows Driver Setup",
         MB_ICONQUESTION | MB_YESNOCANCEL);
     pressedBtn   = (mb == IDYES) ? IDYES : IDNO;
     dontAskAgain = (mb == IDCANCEL) ? TRUE : FALSE;
@@ -3648,7 +3667,7 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             InvalidateRect(hwnd, nullptr, FALSE);
           } else {
             g_app.isConnected = false;
-            setStatus(L"USB-C connection lost — Gunk Dongle unplugged or reset.", COL_AMBER);
+            setStatus(L"USB-C connection lost \u2014 Gunk Dongle unplugged or reset.", COL_AMBER);
           }
         }
         return 0;
@@ -3686,7 +3705,7 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP_YIELDED_J2534: {
       g_app.isConnected = false;
       g_app.yieldState  = YIELD_TO_J2534;
-      setStatus(L"YIELDED TO J2534 DRIVER — Released COM port in <25 ms for external J2534 Pass-Thru tool. Click CONNECT to resume.", COL_AMBER);
+      setStatus(L"YIELDED TO J2534 DRIVER \u2014 Released COM port in <25 ms for external J2534 Pass-Thru tool. Click CONNECT to resume.", COL_AMBER);
       return 0;
     }
 
@@ -3974,9 +3993,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
         int ans = MessageBoxW(
             nullptr,
             L"Gunk Dongle Suite v2.1.0 installed successfully!\n\n"
-            L"• App: C:\\Program Files (x86)\\Sanderson Tech\\Gunk Dongle Studio\\GunkDongleStudio.exe\n"
-            L"• Drivers: C:\\ProgramData\\GunkDongle\\ (GunkDongleJ2534.dll + GunkDongleDPDU.dll)\n"
-            L"• Shortcuts: Start Menu & Desktop\n\n"
+            L"\u2022 App: C:\\Program Files (x86)\\Sanderson Tech\\Gunk Dongle Studio\\GunkDongleStudio.exe\n"
+            L"\u2022 Drivers: C:\\ProgramData\\GunkDongle\\ (GunkDongleJ2534.dll + GunkDongleDPDU.dll)\n"
+            L"\u2022 Shortcuts: Start Menu & Desktop\n\n"
             L"Launch Gunk Dongle Studio v2.1.0 now?",
             L"Gunk Dongle Suite v2.1.0 Setup",
             MB_ICONINFORMATION | MB_YESNO);

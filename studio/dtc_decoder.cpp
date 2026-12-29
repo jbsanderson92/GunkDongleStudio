@@ -96,7 +96,7 @@ static const KnownDtcDesc kSaabDtcs[] = {
     { "B0023", "Right Roof Curtain Squib Circuit" },
     { "B0051", "Deployment Commanded (CRASH LATCHED)" },
     { "B0052", "Deployment Commanded w/ Loop Malfunction" },
-    { "B0053", "Deployment Commanded — Replace SDM" },
+    { "B0053", "Deployment Commanded \u2014 Replace SDM" },
     { "B0081", "Passenger Presence System (PPS) Fault" },
     { "B0092", "Seatbelt Buckle / Presence Switch Fault" },
     { "B1000", "ECU Hardware / Internal Fault" },
