@@ -1,6 +1,6 @@
-/*
+﻿/*
  * ============================================================================
- *  GunkDongleStudio(TM) v2.1.0 - Standalone Three-Page Windows Companion App
+ *  GunkDongleStudio(TM) v2.2.0 - Standalone Four-Page Windows Companion App
  *  Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC.
  *  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  * ============================================================================
@@ -9,14 +9,28 @@
  *  - Dual Automatic COM Port Yielding:
  *      1. Cooperative J2534 Preemption via Local\GunkDongleYieldComPort (<25ms)
  *      2. Smart Auto-Yield When Unfocused / Minimized ([x] Auto-Yield COM)
- *  - Page 1: Dongle LEDs, Standalone BLE (ELM327-Only Warning), 200-Frame Cable Test
- *  - Page 2: Saab 9-3 (2003–2006) Vehicle Features [IN DEBUGGING / EXPERIMENTAL]
+ *  - Page 1: Dongle & Setup (Collapsible Accordions: LED Theme, Wireless, Cable Tester)
+ *  - Page 2: ACC On / Comfort Blinks (2003–2006 Saab 9-3 Vehicle Features)
  *  - Page 3: Commercial Windows App + J2534 + Native Tech2Win D-PDU (GunkDongleDPDU.dll)
  *            Installer, Saab Pin 7/8 Routing, GPIO0 220k/15k VBAT Presets & C6 Updater
+ *  - Page 4: TCM Suite — AW55-50SN 3D Surface / Heatmap / 2D Shift Editor, Live $23
+ *            Reader, Offline Local-Install Security Vault & Unplug-Safe SH7055 Flasher
  * ============================================================================
  */
 #include "studio_backend.h"
+#include "studio_cim.h"
+#include "studio_diag_sps.h"
+#include "studio_extra_factory.h"
+#include "studio_garage.h"
+#include "studio_globaltis_import.h"
+#include "studio_gunk_fw.h"
+#include "studio_local_vault_ui.h"
+#include "studio_manual.h"
+#include "studio_selftest_v24.h"
+#include "studio_sid_custom.h"
+#include "studio_tcm.h"
 
+#include <commctrl.h>
 #include <commdlg.h>
 #include <dbt.h>
 #include <dwmapi.h>
@@ -31,39 +45,35 @@
 
 using namespace gd_studio;
 
+#include "studio_theme_v246.h"
+
 namespace {
 
-// Saab ICM2 Dark Matte Theme Palette (ARGB)
-static constexpr Gdiplus::ARGB COL_BG_MAIN        = 0xFF101418;
-static constexpr Gdiplus::ARGB COL_BG_HEADER      = 0xFF141A20;
-static constexpr Gdiplus::ARGB COL_BG_CARD        = 0xFF182026;
-static constexpr Gdiplus::ARGB COL_BG_ROW_ALT     = 0xFF141B21;
-static constexpr Gdiplus::ARGB COL_BG_CTRL        = 0xFF11171C;
-static constexpr Gdiplus::ARGB COL_BG_CTRL_HOVER  = 0xFF1F2B34;
-static constexpr Gdiplus::ARGB COL_BORDER_CARD    = 0xFF283640;
-static constexpr Gdiplus::ARGB COL_BORDER_SUBTLE  = 0xFF202B33;
-
-static constexpr Gdiplus::ARGB COL_TEXT_PRIMARY   = 0xFFECF2F6;
-static constexpr Gdiplus::ARGB COL_TEXT_SECONDARY = 0xFF9EB0BC;
-static constexpr Gdiplus::ARGB COL_TEXT_MUTED     = 0xFF687A88;
-
-static constexpr Gdiplus::ARGB COL_EMERALD        = 0xFF14B866;
-static constexpr Gdiplus::ARGB COL_EMERALD_DARK   = 0xFF0E7A3A;
-static constexpr Gdiplus::ARGB COL_EMERALD_BG     = 0xFF112920;
-static constexpr Gdiplus::ARGB COL_TEAL           = 0xFF14B8A6;
-static constexpr Gdiplus::ARGB COL_CYAN           = 0xFF00C8FF;
-static constexpr Gdiplus::ARGB COL_AMBER          = 0xFFF59E0B;
-static constexpr Gdiplus::ARGB COL_AMBER_BG       = 0xFF2C2110;
-static constexpr Gdiplus::ARGB COL_DANGER         = 0xFFEF4444;
-static constexpr Gdiplus::ARGB COL_DANGER_BG      = 0xFF2E1518;
+STUDIO_USE_ACTIVE_THEME_COLORS();
 
 static constexpr UINT WM_APP_CABLE_PROGRESS  = WM_APP + 11;
 static constexpr UINT WM_APP_CABLE_FINISHED  = WM_APP + 12;
 static constexpr UINT WM_APP_FLASH_PROGRESS  = WM_APP + 13;
 static constexpr UINT WM_APP_FLASH_FINISHED  = WM_APP + 14;
-static constexpr UINT WM_APP_YIELDED_J2534   = WM_APP + 15;
-static constexpr UINT WM_APP_J2534_FINISHED  = WM_APP + 16;
-static constexpr UINT WM_APP_TRAY_ICON       = WM_APP + 17;
+static constexpr UINT WM_APP_YIELDED_J2534         = WM_APP + 15;
+static constexpr UINT WM_APP_J2534_FINISHED        = WM_APP + 16;
+static constexpr UINT WM_APP_TRAY_ICON             = WM_APP + 17;
+static constexpr UINT WM_APP_STARTUP_DRIVER_PROMPT = WM_APP + 18;
+static constexpr UINT WM_APP_DEFERRED_AUTOCONNECT  = WM_APP + 19;
+
+enum StudioPageIdx : int {
+  PAGE_GUNK_FW       = 0, // Tab 1: Gunk Modules
+  PAGE_EXTRA_FACTORY = 1, // Tab 2: Extra Factory Options
+  PAGE_TCM_SUITE     = 2, // Tab 3: TCM Editor
+  PAGE_CIM_SUITE     = 3, // Tab 4: CIM & Keys
+  PAGE_DIAG_SPS      = 4, // Tab 5: Diagnostics
+  PAGE_LOCAL_VAULT   = 5, // Tab 6: Setup & Handheld (Handheld, P4 Flasher & Local Vault)
+  PAGE_DONGLE_SETUP  = 6, // Tab 6 Sub-View: Dongle TX/RX LEDs & BLE
+  PAGE_DRIVERS_FW    = 7, // Tab 6 Sub-View: 1-Click Drivers & C6 FW
+  PAGE_MANUAL_GUIDE  = 8, // Tab 6 Sub-View: Crash-Proof User Manual
+  PAGE_SID_CUSTOM    = 9, // Tab 6 Sub-View: Custom SID
+  PAGE_COUNT         = 10
+};
 
 static constexpr const wchar_t *kSingleInstanceMutexW = L"Local\\SandersonTech_GunkDongleStudio_SingleInstance";
 static constexpr const wchar_t *kActivateMsgNameW     = L"WM_GUNKDONGLESTUDIO_ACTIVATE";
@@ -94,6 +104,7 @@ enum HitId : int {
   HIT_FASTINIT_INPUT   = 5004,
   HIT_CUSTOM_R1_INPUT  = 5005,
   HIT_CUSTOM_R2_INPUT  = 5006,
+  HIT_TXRX_HEX_INPUT   = 5007,
 };
 
 static const wchar_t *kProtoSlotNames[8] = {
@@ -107,10 +118,6 @@ static const wchar_t *kProtoSlotNames[8] = {
   L"8. Raw CAN Passthrough",
 };
 
-static const wchar_t *kAirflowNames[7] = {
-  L"KEEP", L"AUTO", L"DEFROST", L"PANEL", L"FLOOR", L"PANEL+FLOOR", L"DEF+FLOOR"
-};
-
 struct StudioState {
   HWND                      hwnd           = nullptr;
   UINT                      dpi            = 96;
@@ -120,13 +127,20 @@ struct StudioState {
   std::unique_ptr<Gdiplus::FontFamily> fontFamily;
   std::wstring              loadedFontName = L"Bahnschrift";
 
-  // 3-Page Navigation & Scroll State
-  int                       activePage     = 0;   // 0=LEDs & Tools, 1=Vehicle Features, 2=Drivers & Firmware
-  float                     scrollY        = 0.0f;
-  float                     maxScrollY     = 0.0f;
-  float                     headerHeightPx = 190.0f;
-  bool                      protoExpanded  = false;
-  bool                      showTempF      = true;
+  // 6-Tab Navigation, Accordion & Scroll State
+  int                       activePage        = PAGE_GUNK_FW;
+  float                     scrollY           = 0.0f;
+  float                     maxScrollY        = 0.0f;
+  float                     headerHeightPx    = 190.0f;
+  bool                      p1LedExpanded     = false;
+  bool                      p1BleExpanded     = false;
+  bool                      p1CableExpanded   = false;
+  bool                      protoExpanded     = false;
+  bool                      p5DiagExpanded    = false;
+  bool                      p5KlineExpanded   = false;
+  bool                      p5VbatExpanded    = false;
+  bool                      p5FwExpanded      = false;
+  bool                      showTempF         = true;
 
   // Dual Automatic COM Port Yield & Minimize-to-Tray State
   bool                      autoYieldOnUnfocus = true; // ON by default
@@ -152,6 +166,8 @@ struct StudioState {
 
   bool                      hexEditing      = false;
   std::wstring              hexEditBuf      = L"0E7A3A";
+  bool                      txrxHexEditing  = false;
+  std::wstring              txrxHexEditBuf  = L"00C8FF";
   bool                      fastInitEditing = false;
   std::wstring              fastInitEditBuf = L"24:8 28:8 70:8";
   bool                      r1Editing       = false;
@@ -193,17 +209,58 @@ struct StudioState {
   bool                      flashRunning   = false;
   int                       flashPct       = 0;
   std::wstring              flashStatus    = L"Ready — accepts .app.bin (0x10000) or .merged.bin (0x0).";
+  std::wstring              stagedFirmwareBinPath;
+
+  // Page 3: AW55-50SN 3D TCM Suite, Reader & Unplug-Safe 64 KB Flasher
+  tcm_suite::TcmSuiteController            tcm;
+  // Page 4: Saab 9-3 (9440) CIM & Body Suite (93LC66A, Key Marriage, 5-ISK & Anti-Pinch)
+  cim_suite::CimSuiteController            cim;
+  // Page 5: Dongle-Free Gunk Firmware & <1s Option Tuner ($1A F7 / $3B F7)
+  gunk_fw::GunkFirmwareController          gunkFw;
+  // Page 6: 18-ECU Saab Dual-Bus Scanner, DTC Reader & All-Module SPS .zip Flasher
+  diag_sps::DiagSpsController              diagSps;
+  // Page 7: Offline Local Security Vault & GunkDiag(TM) Handheld Provisioner
+  local_vault_ui::LocalVaultUiController   vaultUi;
+  // Built-In Gunk Dongle User Manual & Printable HTML Exporter
+  manual_ui::ManualGuideController         manualUi;
+  // v2.4 "My Garage" Auto-Cache & Read-Only Snapshot Viewer
+  garage::GarageController                 garage;
+  // v2.4 "Extra Factory Options" No-Flash Coding + 1-Click Undo
+  extra_factory::ExtraFactoryController    extraFactory;
+  // v2.4 Multi-Era Custom SID Configurator & Trionic 7 OpenSID
+  sid_custom::SidCustomController          sidCustom;
 
   // Footer Status Banner
   std::wstring              statusMsg      = L"Ready. Select a Gunk Dongle USB-C port or plug in an ESP32-C6.";
   Gdiplus::ARGB             statusColor    = COL_TEXT_SECONDARY;
 
-  // Optional automated screenshot target (--screenshot <path.png> [--page 1|2|3])
+  // Optional automated screenshot target (--screenshot <path.png> [--page 1..6])
   std::wstring              screenshotPath;
-  float                     initScrollLogical  = 0.0f;
-  bool                      autoCableForShot   = false;
-  bool                      autoJ2534ForShot   = false;
+  std::wstring              initCalPath;
+  int                       initTcmView       = -1;
+  int                       initTcmPreset     = -1;
+  float                     initScrollLogical = 0.0f;
+  bool                      autoCableForShot  = false;
+  bool                      autoJ2534ForShot  = false;
 } g_app;
+
+inline bool isAnySuiteWorkerBusy() {
+  return g_app.tcm.isWorkerBusy() || g_app.cim.isWorkerBusy() ||
+         g_app.gunkFw.isWorkerBusy() || g_app.diagSps.isWorkerBusy() ||
+         g_app.extraFactory.isBusy();
+}
+
+inline bool isAnySuiteJobOrPauseActive() {
+  return g_app.tcm.isJobOrPauseActive() || g_app.cim.isJobOrPauseActive() ||
+         g_app.gunkFw.isJobOrPauseActive() || g_app.diagSps.isJobOrPauseActive();
+}
+
+inline void pollAllSuiteHotplugWatchers() {
+  if (g_app.tcm.isJobOrPauseActive())     g_app.tcm.onHotplugPollTick();
+  if (g_app.cim.isJobOrPauseActive())     g_app.cim.onHotplugPollTick();
+  if (g_app.gunkFw.isJobOrPauseActive())  g_app.gunkFw.onHotplugPollTick();
+  if (g_app.diagSps.isJobOrPauseActive()) g_app.diagSps.onHotplugPollTick();
+}
 
 float S(float logicalPx) {
   return logicalPx * g_app.scale;
@@ -398,40 +455,6 @@ void drawStepperControl(Gdiplus::Graphics &g, Gdiplus::Font *font, const Gdiplus
   drawButton(g, font, rcPlus, L"+", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_PRIMARY, false, enabled, std::move(onInc));
 }
 
-std::wstring formatAccTempSetpoint(uint8_t code, bool showF) {
-  if (code == 0U)  return L"KEEP CURRENT";
-  if (code == 1U)  return L"LO (MAX COOL)";
-  if (code >= 55U) return L"HI (MAX HEAT)";
-  uint8_t hc = std::clamp<uint8_t>(code, 30U, 54U);
-  const double degC = (double)hc * 0.5;
-  const int degF    = (int)std::lround(degC * 9.0 / 5.0 + 32.0);
-  wchar_t buf[64];
-  if (showF) swprintf(buf, 64, L"%d °F  (%.1f °C)", degF, degC);
-  else       swprintf(buf, 64, L"%.1f °C  (%d °F)", degC, degF);
-  return buf;
-}
-
-uint8_t stepAccTempCode(uint8_t cur, int delta) {
-  std::vector<uint8_t> seq = {0U, 1U};
-  for (uint8_t c = 30U; c <= 54U; ++c) seq.push_back(c);
-  seq.push_back(55U);
-  int idx = 0;
-  for (size_t i = 0; i < seq.size(); ++i) {
-    if (seq[i] == cur) { idx = (int)i; break; }
-  }
-  idx = std::clamp(idx + delta, 0, (int)seq.size() - 1);
-  return seq[(size_t)idx];
-}
-
-std::wstring formatAccFan(uint8_t code) {
-  if (code == 0U) return L"KEEP";
-  if (code == 1U) return L"AUTO";
-  int pct = ((int)std::clamp<uint8_t>(code, 2U, 11U) - 1) * 10;
-  wchar_t buf[32];
-  swprintf(buf, 32, L"%d%% MANUAL", pct);
-  return buf;
-}
-
 // ============================================================================
 // Actions, Cooperative J2534 Preemption & Auto-Yield Synchronization
 // ============================================================================
@@ -496,12 +519,13 @@ void syncVbatUiFromCal() {
 void syncDraftsFromSession() {
   g_app.session.getSnapshot(g_app.hello, g_app.telem, g_app.ledDraft, g_app.bleDraft,
                             g_app.autoDraft, &g_app.vbatCalDraft);
-  g_app.hexEditBuf = formatHexRgb(g_app.ledDraft.idle_rgb);
+  g_app.hexEditBuf     = formatHexRgb(g_app.ledDraft.idle_rgb);
+  g_app.txrxHexEditBuf = formatHexRgb(g_app.ledDraft.txrx_rgb);
   syncVbatUiFromCal();
 }
 
 void connectSelectedPort(bool silentAutoResume = false) {
-  if (g_app.busyWorker.load()) return;
+  if (g_app.busyWorker.load() || isAnySuiteWorkerBusy()) return;
   std::wstring port;
   if (silentAutoResume && !g_app.lastAutoYieldPort.empty()) {
     port = g_app.lastAutoYieldPort;
@@ -525,11 +549,25 @@ void connectSelectedPort(bool silentAutoResume = false) {
     g_app.yieldState  = YIELD_NONE;
     g_app.lastAutoYieldPort.clear();
     syncDraftsFromSession();
+    g_app.tcm.onDongleConnected();
+    g_app.cim.onDongleConnected();
+    g_app.gunkFw.onDongleConnected();
+    g_app.diagSps.onDongleConnected();
+    if (!g_app.session.hasActiveDongleJob()) {
+      (void)g_app.garage.autoProbeConnectedVehicle(g_app.session, g_app.telem);
+    }
     std::wstring devName = utf8ToWide(g_app.bleDraft.ble_name, sizeof(g_app.bleDraft.ble_name));
     if (devName.empty()) devName = L"Gunk Dongle";
-    wchar_t msg[192];
-    swprintf(msg, 192, L"Connected to %ls (FW v%u.%u.%u) on %ls — USB-First Priority active (BLE auto-muted).",
-             devName.c_str(), g_app.hello.fw_major, g_app.hello.fw_minor, g_app.hello.fw_patch, port.c_str());
+    wchar_t msg[240];
+    if (g_app.session.hasActiveDongleJob()) {
+      swprintf(msg, 240,
+               L"Connected non-destructively to %ls (FW v%u.%u.%u) on %ls — C6 Power-Loss Session preserved!",
+               devName.c_str(), g_app.hello.fw_major, g_app.hello.fw_minor, g_app.hello.fw_patch, port.c_str());
+    } else {
+      swprintf(msg, 240,
+               L"Connected to %ls (FW v%u.%u.%u) on %ls — USB-First Priority active (BLE auto-muted).",
+               devName.c_str(), g_app.hello.fw_major, g_app.hello.fw_minor, g_app.hello.fw_patch, port.c_str());
+    }
     setStatus(msg, COL_EMERALD);
   } else {
     g_app.isConnected = false;
@@ -545,7 +583,7 @@ void connectSelectedPort(bool silentAutoResume = false) {
 }
 
 void disconnectPort() {
-  if (g_app.busyWorker.load()) return;
+  if (g_app.busyWorker.load() || isAnySuiteWorkerBusy()) return;
   g_app.session.disconnect();
   g_app.isConnected = false;
   g_app.yieldState  = YIELD_NONE;
@@ -555,7 +593,8 @@ void disconnectPort() {
 
 void handleWindowUnfocusYield() {
   if (!g_app.autoYieldOnUnfocus || !g_app.isConnected || g_app.busyWorker.load() ||
-      g_app.cableRunning || g_app.flashRunning || g_app.j2534Testing || g_app.inModalDialog) {
+      g_app.cableRunning || g_app.flashRunning || g_app.j2534Testing || g_app.inModalDialog ||
+      isAnySuiteJobOrPauseActive()) {
     return;
   }
   g_app.lastAutoYieldPort = g_app.session.connectedPort();
@@ -567,7 +606,7 @@ void handleWindowUnfocusYield() {
 
 void handleWindowFocusResume() {
   if (!g_app.autoYieldOnUnfocus || g_app.isConnected || g_app.busyWorker.load() ||
-      g_app.flashRunning || g_app.j2534Testing) {
+      g_app.flashRunning || g_app.j2534Testing || isAnySuiteJobOrPauseActive()) {
     return;
   }
   if ((g_app.yieldState == YIELD_UNFOCUSED_FREE || g_app.yieldState == YIELD_PORT_BUSY_OTHER) &&
@@ -590,7 +629,8 @@ void startJ2534YieldWatcher(HWND hwnd) {
       }
       if (rc == WAIT_OBJECT_0 + 1) {
         // Immediate <25ms COM handle release when PassThruOpen() signals Local\GunkDongleYieldComPort
-        if (!g_app.flashRunning) {
+        // Suppressed strictly whenever a C6 firmware flash or TCM Read/Flash/Pause job is active!
+        if (!g_app.flashRunning && !isAnySuiteJobOrPauseActive()) {
           g_app.session.disconnect();
           PostMessageW(hwnd, WM_APP_YIELDED_J2534, 0, 0);
         }
@@ -628,9 +668,22 @@ void applyHexInputToIdleRgb(bool sendPreview) {
   if (g_app.hwnd) InvalidateRect(g_app.hwnd, nullptr, FALSE);
 }
 
-void pickRgbColorDialog(uint32_t &inoutRgb, const std::wstring &slotLabel) {
-  g_app.hexEditing    = false;
-  g_app.inModalDialog = true;
+void applyHexInputToTxrxRgb(bool sendPreview) {
+  if (g_app.txrxHexEditBuf.empty()) return;
+  uint32_t val = (uint32_t)wcstoul(g_app.txrxHexEditBuf.c_str(), nullptr, 16) & 0x00FFFFFFUL;
+  g_app.ledDraft.txrx_rgb = val;
+  g_app.txrxHexEditBuf    = formatHexRgb(val);
+  if (sendPreview && g_app.isConnected && !g_app.busyWorker.load()) {
+    g_app.session.previewLedRgb(val | 0x80000000UL, 1800);
+    setStatus(L"Live strobe-previewing TX/RX #" + g_app.txrxHexEditBuf + L" on Gunk Dongle WS2812 RGB LED (click SAVE LED SETTINGS to persist).", COL_TEAL);
+  }
+  if (g_app.hwnd) InvalidateRect(g_app.hwnd, nullptr, FALSE);
+}
+
+void pickRgbColorDialog(uint32_t &inoutRgb, const std::wstring &slotLabel, bool strobePreview = false) {
+  g_app.hexEditing     = false;
+  g_app.txrxHexEditing = false;
+  g_app.inModalDialog  = true;
   CHOOSECOLORW cc = {};
   cc.lStructSize  = sizeof(cc);
   cc.hwndOwner    = g_app.hwnd;
@@ -643,36 +696,44 @@ void pickRgbColorDialog(uint32_t &inoutRgb, const std::wstring &slotLabel) {
     inoutRgb = colorRefToRgb24(cc.rgbResult);
     if (&inoutRgb == &g_app.ledDraft.idle_rgb) {
       g_app.hexEditBuf = formatHexRgb(inoutRgb);
+    } else if (&inoutRgb == &g_app.ledDraft.txrx_rgb) {
+      g_app.txrxHexEditBuf = formatHexRgb(inoutRgb);
     }
     if (g_app.isConnected && !g_app.busyWorker.load()) {
-      g_app.session.previewLedRgb(inoutRgb, 2000);
+      g_app.session.previewLedRgb(strobePreview ? (inoutRgb | 0x80000000UL) : inoutRgb,
+                                  strobePreview ? 1800 : 2000);
     }
     setStatus(L"Selected #" + formatHexRgb(inoutRgb) + L" for " + slotLabel + L" (live preview pulsed on dongle).", COL_TEAL);
   }
 }
 
 void actionSaveLeds() {
-  g_app.hexEditing = false;
+  g_app.hexEditing     = false;
+  g_app.txrxHexEditing = false;
   applyHexInputToIdleRgb(false);
+  applyHexInputToTxrxRgb(false);
   if (!g_app.isConnected) {
     setStatus(L"Connect Gunk Dongle over USB-C first to save LED settings to NVS.", COL_AMBER);
     return;
   }
   GdLedConfig ack = {};
   if (g_app.session.saveLedConfig(g_app.ledDraft, ack)) {
-    g_app.ledDraft   = ack;
-    g_app.hexEditBuf = formatHexRgb(ack.idle_rgb);
-    setStatus(L"Saved Dongle LED configuration to ESP32-C6 NVS.", COL_EMERALD);
+    g_app.ledDraft       = ack;
+    g_app.hexEditBuf     = formatHexRgb(ack.idle_rgb);
+    g_app.txrxHexEditBuf = formatHexRgb(ack.txrx_rgb);
+    setStatus(L"Saved Dongle LED configuration (GLE4 w/ TX/RX strobe color) to ESP32-C6 NVS.", COL_EMERALD);
   } else {
     setStatus(L"Failed saving LED settings — check USB-C connection.", COL_DANGER);
   }
 }
 
 void actionResetLeds() {
-  g_app.hexEditing = false;
+  g_app.hexEditing     = false;
+  g_app.txrxHexEditing = false;
   if (!g_app.isConnected) {
     makeFactoryLedDefaults(g_app.ledDraft);
-    g_app.hexEditBuf = formatHexRgb(g_app.ledDraft.idle_rgb);
+    g_app.hexEditBuf     = formatHexRgb(g_app.ledDraft.idle_rgb);
+    g_app.txrxHexEditBuf = formatHexRgb(g_app.ledDraft.txrx_rgb);
     setStatus(L"Reset draft LED controls to factory defaults (connect dongle to write NVS).", COL_AMBER);
     return;
   }
@@ -975,8 +1036,8 @@ void actionRunJ2534LiveTest() {
   }).detach();
 }
 
-void actionUpdateFirmwareBin() {
-  if (g_app.busyWorker.load() || g_app.flashRunning) return;
+void startEsp32FirmwareFlash(const std::wstring &chosenBin) {
+  if (g_app.busyWorker.load() || g_app.flashRunning || chosenBin.empty()) return;
 
   std::wstring targetPort;
   if (g_app.isConnected) {
@@ -988,25 +1049,9 @@ void actionUpdateFirmwareBin() {
     if (g_app.selectedPortIdx >= 0) targetPort = g_app.ports[(size_t)g_app.selectedPortIdx].port;
   }
   if (targetPort.empty()) {
-    setStatus(L"Select a Gunk Dongle COM port before launching the .bin Firmware Updater.", COL_AMBER);
+    setStatus(L"Select a Gunk Dongle COM port before flashing ESP32-C6 firmware.", COL_AMBER);
     return;
   }
-
-  g_app.inModalDialog = true;
-  wchar_t fileBuf[MAX_PATH] = {};
-  OPENFILENAMEW ofn = {};
-  ofn.lStructSize = sizeof(ofn);
-  ofn.hwndOwner   = g_app.hwnd;
-  ofn.lpstrFilter = L"ESP32-C6 Firmware Images (*.bin)\0*.bin\0All Files (*.*)\0*.*\0";
-  ofn.lpstrFile   = fileBuf;
-  ofn.nMaxFile    = MAX_PATH;
-  ofn.lpstrTitle  = L"Select Gunk Dongle ESP32-C6 Firmware (.app.bin or .merged.bin)";
-  ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-  BOOL okPick     = GetOpenFileNameW(&ofn);
-  g_app.inModalDialog = false;
-  if (!okPick) return;
-
-  std::wstring chosenBin(fileBuf);
 
   g_app.session.disconnect();
   g_app.isConnected  = false;
@@ -1033,51 +1078,71 @@ void actionUpdateFirmwareBin() {
   }).detach();
 }
 
-void actionReadVehicleCfg() {
-  if (!g_app.isConnected) {
-    setStatus(L"Connect Gunk Dongle over USB-C first to read Vehicle Features.", COL_AMBER);
-    return;
-  }
-  GdAutonomousConfig cfg = {};
-  if (g_app.session.readAutoConfig(cfg)) {
-    g_app.autoDraft = cfg;
-    setStatus(L"Read 2003–2006 Saab 9-3 Comfort Blinkers & ACC Start settings from Gunk Dongle.", COL_EMERALD);
-  } else {
-    setStatus(L"Failed reading Vehicle Features from dongle.", COL_DANGER);
-  }
+void actionUpdateFirmwareBin() {
+  if (g_app.busyWorker.load() || g_app.flashRunning) return;
+
+  g_app.inModalDialog = true;
+  wchar_t fileBuf[MAX_PATH] = {};
+  OPENFILENAMEW ofn = {};
+  ofn.lStructSize = sizeof(ofn);
+  ofn.hwndOwner   = g_app.hwnd;
+  ofn.lpstrFilter = L"ESP32-C6 Firmware Images (*.bin)\0*.bin\0All Files (*.*)\0*.*\0";
+  ofn.lpstrFile   = fileBuf;
+  ofn.nMaxFile    = MAX_PATH;
+  ofn.lpstrTitle  = L"Select Gunk Dongle ESP32-C6 Firmware (.app.bin or .merged.bin)";
+  ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+  BOOL okPick     = GetOpenFileNameW(&ofn);
+  g_app.inModalDialog = false;
+  if (!okPick) return;
+
+  g_app.stagedFirmwareBinPath = fileBuf;
+  startEsp32FirmwareFlash(g_app.stagedFirmwareBinPath);
 }
 
-void actionSaveVehicleCfg() {
-  if (!g_app.isConnected) {
-    setStatus(L"Connect Gunk Dongle over USB-C first to save Vehicle Features to NVS.", COL_AMBER);
-    return;
-  }
-  GdAutonomousConfig ack = {};
-  uint8_t st = 0;
-  if (g_app.session.saveAutoConfig(g_app.autoDraft, ack, &st)) {
-    g_app.autoDraft = ack;
-    setStatus(L"Saved 2003–2006 Saab 9-3 Comfort Blinkers & ACC Start settings to ESP32-C6 NVS.", COL_EMERALD);
-  } else if (st == GD_STATUS_VEH_UNSUPPORTED) {
-    setStatus(L"Safety Gate Rejected: Experimental vehicle features apply exclusively to 2003–2006 Saab 9-3!", COL_DANGER);
-  } else {
-    setStatus(L"Failed saving Vehicle Features over USB-C.", COL_DANGER);
-  }
+void jumpToManualChapter(int chapterIdx) {
+  g_app.hexEditing      = false;
+  g_app.r1Editing       = false;
+  g_app.r2Editing       = false;
+  g_app.fastInitEditing = false;
+  g_app.tcm.cancelInlineEdits();
+  g_app.manualUi.openToChapter(chapterIdx);
+  g_app.activePage = PAGE_MANUAL_GUIDE;
+  g_app.scrollY    = 0.0f;
+  if (g_app.hwnd) InvalidateRect(g_app.hwnd, nullptr, FALSE);
 }
 
-void actionResetVehicleDefaults() {
-  makeFactoryAutoDefaults(g_app.autoDraft);
-  if (!g_app.isConnected) {
-    setStatus(L"Reset Vehicle Features draft to safe factory defaults (Comfort OFF, ACC Start OFF).", COL_AMBER);
-    return;
-  }
-  GdAutonomousConfig ack = {};
-  uint8_t st = 0;
-  if (g_app.session.saveAutoConfig(g_app.autoDraft, ack, &st)) {
-    g_app.autoDraft = ack;
-    setStatus(L"Restored safe factory Vehicle Defaults in NVS (Comfort Blinkers OFF, ACC Start OFF).", COL_EMERALD);
-  } else {
-    setStatus(L"Failed writing reset Vehicle Defaults to dongle.", COL_DANGER);
-  }
+void renderPageTopSubBar(Gdiplus::Graphics &g, Gdiplus::Font *fSubBold, Gdiplus::Font *fBodyBold,
+                         float contentX, float &y, float contentW,
+                         const std::wstring &subtitle, Gdiplus::ARGB subCol,
+                         std::function<void()> onExpandAll,
+                         std::function<void()> onCollapseAll,
+                         int helpChapterIdx) {
+  const float barH  = S(36.0f);
+  const float helpW = S(36.0f);
+  const float expW  = S(112.0f);
+  const float colW  = S(122.0f);
+  const float gap   = S(8.0f);
+  const float rTot  = expW + colW + helpW + gap * 2.0f;
+
+  drawText(g, subtitle, fSubBold,
+           Gdiplus::RectF(contentX + S(4), y, contentW - rTot - S(12), barH), subCol);
+
+  float rx = contentX + contentW - rTot;
+  drawButton(g, fSubBold, Gdiplus::RectF(rx, y + S(2), expW, S(32)),
+             L"EXPAND ALL", COL_BG_CTRL_HOVER, COL_BORDER_CARD, COL_TEXT_PRIMARY,
+             false, true, std::move(onExpandAll));
+  rx += expW + gap;
+
+  drawButton(g, fSubBold, Gdiplus::RectF(rx, y + S(2), colW, S(32)),
+             L"COLLAPSE ALL", COL_BG_CTRL_HOVER, COL_BORDER_CARD, COL_TEXT_SECONDARY,
+             false, true, std::move(onCollapseAll));
+  rx += colW + gap;
+
+  drawButton(g, fBodyBold, Gdiplus::RectF(rx, y + S(2), helpW, S(32)),
+             L"?", COL_BG_CTRL_HOVER, COL_CYAN, COL_CYAN,
+             false, true, [helpChapterIdx]() { jumpToManualChapter(helpChapterIdx); });
+
+  y += barH + S(10.0f);
 }
 
 void openComPortPopupMenu(int anchorX, int anchorY) {
@@ -1104,9 +1169,66 @@ void openComPortPopupMenu(int anchorX, int anchorY) {
   }
 }
 
+void openThemePopupMenu(int anchorX, int anchorY) {
+  g_app.inModalDialog = true;
+  HMENU hMenu = CreatePopupMenu();
+  const int activeIdx = gd_studio::theme_v246::activeStudioThemeIndex();
+  for (int i = 0; i < (int)gd_studio::theme_v246::STUDIO_THEME_COUNT; ++i) {
+    UINT flags = MF_STRING | ((i == activeIdx) ? MF_CHECKED : 0);
+    AppendMenuW(hMenu, flags, (UINT_PTR)(2000 + i),
+                gd_studio::theme_v246::kStudioThemes[i].name);
+  }
+  POINT pt = {anchorX, anchorY};
+  ClientToScreen(g_app.hwnd, &pt);
+  int cmd = (int)TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
+                                pt.x, pt.y, 0, g_app.hwnd, nullptr);
+  DestroyMenu(hMenu);
+  g_app.inModalDialog = false;
+  if (cmd >= 2000 && (cmd - 2000) < (int)gd_studio::theme_v246::STUDIO_THEME_COUNT) {
+    gd_studio::theme_v246::setStudioTheme(cmd - 2000, true);
+    setStatus(std::wstring(L"Cockpit Theme set to: ") +
+                  gd_studio::theme_v246::activeStudioThemeName() + L" (persisted).",
+              COL_TEAL);
+    InvalidateRect(g_app.hwnd, nullptr, FALSE);
+  }
+}
+
 // ============================================================================
-// Saab ICM2 Custom Three-Page Renderer (Per-Monitor DPI v2)
+// Saab ICM2 Custom Four-Page Dynamic-Height Renderer (Per-Monitor DPI v2)
 // ============================================================================
+template <typename BodyFn>
+float drawDynamicCard(Gdiplus::Graphics &gTarget, Gdiplus::Graphics &gMeasure,
+                      float contentX, float y, float contentW,
+                      Gdiplus::ARGB borderCol, float borderW, float bottomPad,
+                      BodyFn &&emitBody) {
+  const size_t hitsBefore       = g_app.hits.size();
+  const int idBefore            = g_app.nextAutoHitId;
+  const Gdiplus::RectF slBefore = g_app.sliderTrackRc;
+
+  const float endCyMeasure = emitBody(gMeasure);
+  const float cardH        = std::max(S(56.0f), (endCyMeasure - y) + bottomPad);
+
+  g_app.hits.resize(hitsBefore);
+  g_app.nextAutoHitId = idBefore;
+  g_app.sliderTrackRc = slBefore;
+
+  fillRoundRect(gTarget, Gdiplus::RectF(contentX, y, contentW, cardH), S(11.0f),
+                COL_BG_CARD, borderCol, borderW);
+  (void)emitBody(gTarget);
+  return cardH;
+}
+
+float measureWrappedTextHeight(Gdiplus::Graphics &g, const std::wstring &txt,
+                               Gdiplus::Font *font, float width, float minH) {
+  if (txt.empty()) return minH;
+  Gdiplus::StringFormat fmt;
+  fmt.SetAlignment(Gdiplus::StringAlignmentNear);
+  fmt.SetLineAlignment(Gdiplus::StringAlignmentNear);
+  Gdiplus::RectF boundRc;
+  g.MeasureString(txt.c_str(), -1, font, Gdiplus::RectF(0.0f, 0.0f, std::max(S(80.0f), width), S(400.0f)), &fmt, &boundRc);
+  return std::max(minH, std::ceil(boundRc.Height) + S(2.0f));
+}
+
 void renderCardHeader(Gdiplus::Graphics &g, Gdiplus::Font *fHdr, Gdiplus::Font *fSub,
                       float x, float &y, float w, const std::wstring &title,
                       const std::wstring &subtitle, Gdiplus::ARGB accentCol = COL_EMERALD,
@@ -1122,16 +1244,81 @@ void renderCardHeader(Gdiplus::Graphics &g, Gdiplus::Font *fHdr, Gdiplus::Font *
     drawText(g, rightBadge, fSub, rcBadge, COL_AMBER, Gdiplus::StringAlignmentCenter);
   }
 
-  drawText(g, title, fHdr, Gdiplus::RectF(x + S(14), y, w - S(18) - badgeW, S(30)), COL_TEXT_PRIMARY);
+  drawText(g, title, fHdr, Gdiplus::RectF(x + S(14), y, std::max(S(120.0f), w - S(18) - badgeW), S(30)), COL_TEXT_PRIMARY);
   y += S(31);
   if (!subtitle.empty()) {
-    const bool wrapSub = (subtitle.size() > 118U);
-    const float subH   = wrapSub ? S(40.0f) : S(22.0f);
-    drawText(g, subtitle, fSub, Gdiplus::RectF(x + S(14), y, w - S(18), subH), COL_TEXT_SECONDARY,
-             Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentNear, wrapSub);
-    y += wrapSub ? S(42.0f) : S(26.0f);
+    const float subW = std::max(S(120.0f), w - S(18));
+    const float subH = measureWrappedTextHeight(g, subtitle, fSub, subW, S(22.0f));
+    drawText(g, subtitle, fSub, Gdiplus::RectF(x + S(14), y, subW, subH), COL_TEXT_SECONDARY,
+             Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentNear, false);
+    y += subH + S(6.0f);
   } else {
-    y += S(6);
+    y += S(6.0f);
+  }
+}
+
+void renderAccordionHeader(Gdiplus::Graphics &g, Gdiplus::Font *fHdr, Gdiplus::Font *fSub,
+                           Gdiplus::Font *fSubBold, float x, float &y, float w,
+                           bool expanded, const std::wstring &title, const std::wstring &subtitle,
+                           Gdiplus::ARGB accentCol, const std::wstring &pillText,
+                           Gdiplus::ARGB pillBg, Gdiplus::ARGB pillBdr, Gdiplus::ARGB pillFg,
+                           bool hasSwatch, uint32_t swatchRgb, std::function<void()> onToggle) {
+  const float hdrTop = y;
+  Gdiplus::RectF bar(x, y + S(3), S(4.5f), S(26.0f));
+  fillRoundRect(g, bar, S(2.0f), accentCol);
+
+  // [+] / [-] Accordion Chevron Pill
+  Gdiplus::RectF rcChev(x + S(12), y + S(1), S(42), S(28));
+  fillRoundRect(g, rcChev, S(6.0f), expanded ? COL_BG_CTRL_HOVER : COL_BG_CTRL, accentCol, S(1.3f));
+  drawText(g, expanded ? L"[−]" : L"[+]", fSubBold, rcChev, COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
+
+  // Live Status Pill on Right of Accordion Header
+  float pillW = 0.0f;
+  if (!pillText.empty()) {
+    Gdiplus::RectF boundRc;
+    Gdiplus::StringFormat mFmt;
+    mFmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+    g.MeasureString(pillText.c_str(), -1, fSubBold, Gdiplus::PointF(0.0f, 0.0f), &mFmt, &boundRc);
+    const float swPad = hasSwatch ? S(30.0f) : 0.0f;
+    pillW = std::clamp(std::ceil(boundRc.Width) + S(24.0f) + swPad, S(112.0f), S(330.0f));
+
+    Gdiplus::RectF rcPill(x + w - pillW, y + S(1), pillW, S(28));
+    fillRoundRect(g, rcPill, S(7.0f), pillBg, pillBdr, S(1.3f));
+    if (hasSwatch) {
+      Gdiplus::RectF rcSw(rcPill.X + S(8), rcPill.Y + S(5), S(22), S(18));
+      Gdiplus::GraphicsPath swPath;
+      addRoundedRectPath(swPath, rcSw, S(4.0f));
+      Gdiplus::SolidBrush swBr(rgb24ToColor(swatchRgb));
+      g.FillPath(&swBr, &swPath);
+      Gdiplus::Pen swPen(argbToColor(COL_TEXT_PRIMARY), S(1.0f));
+      g.DrawPath(&swPen, &swPath);
+      drawText(g, pillText, fSubBold,
+               Gdiplus::RectF(rcPill.X + S(35), rcPill.Y, rcPill.Width - S(41), rcPill.Height),
+               pillFg, Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentCenter);
+    } else {
+      drawText(g, pillText, fSubBold, rcPill, pillFg, Gdiplus::StringAlignmentCenter);
+    }
+  }
+
+  const float titleX = x + S(62);
+  const float titleW = std::max(S(120.0f), w - S(70) - pillW);
+  drawText(g, title, fHdr, Gdiplus::RectF(titleX, y, titleW, S(30)), COL_TEXT_PRIMARY);
+  y += S(32.0f);
+
+  if (!subtitle.empty()) {
+    const float subW = std::max(S(120.0f), w - S(66));
+    const float subH = measureWrappedTextHeight(g, subtitle, fSub, subW, S(21.0f));
+    drawText(g, subtitle, fSub, Gdiplus::RectF(titleX, y, subW, subH), COL_TEXT_SECONDARY,
+             Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentNear, false);
+    y += subH + S(4.0f);
+  }
+
+  registerHit(Gdiplus::RectF(x, hdrTop, w, y - hdrTop), false, std::move(onToggle));
+
+  if (expanded) {
+    Gdiplus::Pen divPen(argbToColor(COL_BORDER_SUBTLE), S(1.0f));
+    g.DrawLine(&divPen, x, y + S(4.0f), x + w, y + S(4.0f));
+    y += S(14.0f);
   }
 }
 
@@ -1149,1044 +1336,909 @@ void drawRowLabel(Gdiplus::Graphics &g, Gdiplus::Font *fLbl, Gdiplus::Font *fSub
 }
 
 // ----------------------------------------------------------------------------
-// PAGE 1: DONGLE LEDS, STANDALONE WIRELESS (ELM327 WARNING) & USB-C CABLE TEST
+// PAGE 1: DONGLE & SETUP (CLICK-TO-EXPAND ACCORDION CARDS)
 // ----------------------------------------------------------------------------
-float renderPage1Content(Gdiplus::Graphics &g, float contentX, float startY, float contentW,
+float renderPage1Content(Gdiplus::Graphics &gTarget, float contentX, float startY, float contentW,
                          Gdiplus::Font *fHdr, Gdiplus::Font *fBody, Gdiplus::Font *fBodyBold,
                          Gdiplus::Font *fSub, Gdiplus::Font *fSubBold) {
+  Gdiplus::Bitmap measureBmp(1, 1, PixelFormat32bppARGB);
+  Gdiplus::Graphics gMeasure(&measureBmp);
+  gMeasure.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+  gMeasure.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+
   float y = startY;
-  const float pad  = S(22.0f);
-  const float rowH = S(50.0f);
-  const float gapY = S(8.0f);
-  const float cx   = contentX + pad;
-  const float cw   = contentW - pad * 2.0f;
+  const float pad   = S(22.0f);
+  const float rowH  = S(50.0f);
+  const float gapY  = S(8.0f);
+  const float cx    = contentX + pad;
+  const float cw    = contentW - pad * 2.0f;
   const float ctrlW = std::min(S(470.0f), cw * 0.48f);
   const float ctrlX = cx + cw - ctrlW;
   const float lblW  = cw - ctrlW - S(16.0f);
 
-  // CARD A: DONGLE LEDS
-  const float protoExtraH = g_app.protoExpanded ? S(236.0f) : 0.0f;
-  const float cardAH      = S(596.0f) + protoExtraH;
-  fillRoundRect(g, Gdiplus::RectF(contentX, y, contentW, cardAH), S(11.0f), COL_BG_CARD, COL_BORDER_CARD, S(1.3f));
+  renderPageTopSubBar(
+      gTarget, fSubBold, fBodyBold, contentX, y, contentW,
+      L"Gunk Dongle™ Hardware Theme, Wireless BLE 5.0 & 3-Second PRNG CRC-32 USB-C Cable Analyzer.",
+      COL_EMERALD,
+      []() { g_app.p1LedExpanded = g_app.p1BleExpanded = g_app.p1CableExpanded = true; },
+      []() { g_app.p1LedExpanded = g_app.p1BleExpanded = g_app.p1CableExpanded = false; g_app.hexEditing = false; },
+      manual_ui::MAN_CH_HARDWARE_PINOUT);
 
-  float cy = y + S(18.0f);
-  renderCardHeader(g, fHdr, fSub, cx, cy, cw,
-                   L"DONGLE LEDS  •  CUSTOM IDLE & PROTOCOL RGB ENGINE",
-                   L"Custom idle/protocol colors with shared PWM scaling across GPIO8 RGB LED & GPIO15 BT Status LED.");
-
-  // 1. Main LED
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"Main LED", L"Master onboard WS2812 RGB status LED (GPIO8)");
-  drawPillToggle(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(190), cy + S(4), S(190), S(42)),
-                 g_app.ledDraft.led_enabled != 0U, true, [](bool on) {
-                   g_app.ledDraft.led_enabled = on ? 1U : 0U;
-                 });
-  cy += rowH + gapY;
-
-  // 2. BT Status LED
-  const bool btLedOn = ((g_app.ledDraft.idle_style & GD_LED_BLE_PIN15_OFF_BIT) == 0U);
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"BT Status LED", L"Dedicated Bluetooth indicator LED on GPIO15 (1 Hz blink / TX flicker)");
-  drawPillToggle(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(190), cy + S(4), S(190), S(42)),
-                 btLedOn, true, [](bool on) {
-                   if (on) g_app.ledDraft.idle_style &= (uint8_t)~GD_LED_BLE_PIN15_OFF_BIT;
-                   else    g_app.ledDraft.idle_style |= (uint8_t)GD_LED_BLE_PIN15_OFF_BIT;
-                 });
-  cy += rowH + gapY;
-
-  // 3. Main LED BLE Status
-  int bleLedMode = 0;
-  if ((g_app.ledDraft.idle_style & GD_LED_MAIN_BLE_OFF_BIT) != 0U) bleLedMode = 2;
-  else if ((g_app.ledDraft.idle_style & GD_LED_BLE_ALWAYS_BLUE_BIT) != 0U) bleLedMode = 1;
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"Main LED BLE Status", L"Wireless BLE behavior on main RGB LED (OFF = stealth Idle Color)");
-  drawSegmentedSelector(g, fBody, Gdiplus::RectF(ctrlX, cy + S(4), ctrlW, S(42)),
-                        {L"FLASH ON TX/RX", L"ALWAYS BLUE", L"OFF"}, bleLedMode, [](int sel) {
-                          g_app.ledDraft.idle_style &= (uint8_t)~(GD_LED_BLE_ALWAYS_BLUE_BIT | GD_LED_MAIN_BLE_OFF_BIT);
-                          if (sel == 1)      g_app.ledDraft.idle_style |= GD_LED_BLE_ALWAYS_BLUE_BIT;
-                          else if (sel == 2) g_app.ledDraft.idle_style |= GD_LED_MAIN_BLE_OFF_BIT;
-                        });
-  cy += rowH + gapY;
-
-  // 4. LED Brightness
-  int brightPct = std::clamp<int>(g_app.ledDraft.brightness_pct, 10, 100);
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"LED Brightness", L"10% to 100% quadratic/gamma dimming for BOTH Main RGB & BT LEDs");
+  // CARD A: DONGLE LED THEME / COLOR (Default collapsed at launch)
   {
-    const float btnStepW = S(52.0f);
-    const float pctBoxW  = S(80.0f);
-    Gdiplus::RectF rcDec(ctrlX, cy + S(4), btnStepW, S(42));
-    Gdiplus::RectF rcTrack(ctrlX + btnStepW + S(10), cy + S(17),
-                           ctrlW - btnStepW * 2.0f - pctBoxW - S(28), S(16));
-    Gdiplus::RectF rcInc(rcTrack.X + rcTrack.Width + S(10), cy + S(4), btnStepW, S(42));
-    Gdiplus::RectF rcPct(ctrlX + ctrlW - pctBoxW, cy + S(4), pctBoxW, S(42));
+    const bool ledOn   = (g_app.ledDraft.led_enabled != 0U);
+    const int bright   = std::clamp<int>(g_app.ledDraft.brightness_pct, 10, 100);
+    const wchar_t *mSt = ((g_app.ledDraft.idle_style & GD_LED_STYLE_STATIC_BIT) != 0U) ? L"STATIC" : L"PULSING";
+    std::wstring ledPill = ledOn
+                               ? (L"#" + formatHexRgb(g_app.ledDraft.idle_rgb) + L" • " + std::to_wstring(bright) + L"% • " + mSt)
+                               : (L"MAIN LED OFF • #" + formatHexRgb(g_app.ledDraft.idle_rgb));
+    const Gdiplus::ARGB ledPillBg  = ledOn ? COL_EMERALD_BG : COL_BG_CTRL;
+    const Gdiplus::ARGB ledPillBdr = ledOn ? COL_EMERALD : COL_BORDER_CARD;
 
-    drawButton(g, fBodyBold, rcDec, L"−5%", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_PRIMARY, false, true, []() {
-      g_app.ledDraft.brightness_pct = (uint8_t)std::clamp<int>((int)g_app.ledDraft.brightness_pct - 5, 10, 100);
-    });
+    const float cardAH = drawDynamicCard(
+        gTarget, gMeasure, contentX, y, contentW, COL_BORDER_CARD, S(1.3f),
+        g_app.p1LedExpanded ? S(20.0f) : S(14.0f),
+        [&](Gdiplus::Graphics &g) -> float {
+          float cy = y + S(16.0f);
+          renderAccordionHeader(
+              g, fHdr, fSub, fSubBold, cx, cy, cw, g_app.p1LedExpanded,
+              L"DONGLE LED THEME / COLOR",
+              L"Custom idle/protocol colors with shared PWM scaling across GPIO8 RGB LED & GPIO15 BT Status LED.",
+              COL_EMERALD, ledPill, ledPillBg, ledPillBdr, COL_TEXT_PRIMARY,
+              true, g_app.ledDraft.idle_rgb, []() {
+                g_app.p1LedExpanded = !g_app.p1LedExpanded;
+                if (!g_app.p1LedExpanded) g_app.hexEditing = false;
+              });
+          if (!g_app.p1LedExpanded) return cy;
 
-    g_app.sliderTrackRc = rcTrack;
-    fillRoundRect(g, rcTrack, S(8.0f), COL_BG_CTRL, COL_BORDER_CARD, S(1.0f));
-    const float tNorm = (float)(brightPct - 10) / 90.0f;
-    const float fillW = std::max(S(12.0f), rcTrack.Width * tNorm);
-    fillRoundRect(g, Gdiplus::RectF(rcTrack.X, rcTrack.Y, fillW, rcTrack.Height), S(8.0f), COL_EMERALD);
+          // 1. Main LED
+          drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
+                       L"Main LED", L"Master onboard WS2812 RGB status LED (GPIO8)");
+          drawPillToggle(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(190), cy + S(4), S(190), S(42)),
+                         g_app.ledDraft.led_enabled != 0U, true, [](bool on) {
+                           g_app.ledDraft.led_enabled = on ? 1U : 0U;
+                         });
+          cy += rowH + gapY;
 
-    const float knobR = S(11.0f);
-    const float knobX = rcTrack.X + rcTrack.Width * tNorm;
-    const float knobY = rcTrack.Y + rcTrack.Height * 0.5f;
-    Gdiplus::SolidBrush knobBr(argbToColor(COL_TEXT_PRIMARY));
-    g.FillEllipse(&knobBr, knobX - knobR, knobY - knobR, knobR * 2.0f, knobR * 2.0f);
+          // 2. BT Status LED
+          const bool btLedOn = ((g_app.ledDraft.idle_style & GD_LED_BLE_PIN15_OFF_BIT) == 0U);
+          drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
+                       L"BT Status LED", L"Dedicated Bluetooth indicator LED on GPIO15 (1 Hz blink / TX flicker)");
+          drawPillToggle(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(190), cy + S(4), S(190), S(42)),
+                         btLedOn, true, [](bool on) {
+                           if (on) g_app.ledDraft.idle_style &= (uint8_t)~GD_LED_BLE_PIN15_OFF_BIT;
+                           else    g_app.ledDraft.idle_style |= (uint8_t)GD_LED_BLE_PIN15_OFF_BIT;
+                         });
+          cy += rowH + gapY;
 
-    registerHit(Gdiplus::RectF(rcTrack.X - S(6), cy + S(2), rcTrack.Width + S(12), S(46)),
-                false, nullptr, HIT_BRIGHT_SLIDER);
+          // 3. Universal MAIN LED SEND / RECEIVE STATUS
+          int txrxLedMode = 0;
+          if ((g_app.ledDraft.idle_style & GD_LED_MAIN_TXRX_OFF_BIT) != 0U) txrxLedMode = 2;
+          else if ((g_app.ledDraft.idle_style & GD_LED_TXRX_TX_ONLY_BIT) != 0U) txrxLedMode = 1;
+          drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
+                       L"MAIN LED SEND / RECEIVE STATUS",
+                       L"Universal 28 ms ON / 28 ms cooldown data strobe across USB-C, BLE, J2534, D-PDU, ELM, SLCAN & K-Line");
+          drawSegmentedSelector(g, fBody, Gdiplus::RectF(ctrlX, cy + S(4), ctrlW, S(42)),
+                                {L"FLASH TX + RX", L"FLASH TX ONLY", L"OFF"}, txrxLedMode, [](int sel) {
+                                  g_app.ledDraft.idle_style &= (uint8_t)~(GD_LED_BLE_ALWAYS_BLUE_BIT |
+                                                                          GD_LED_MAIN_TXRX_OFF_BIT |
+                                                                          GD_LED_TXRX_TX_ONLY_BIT);
+                                  if (sel == 1)      g_app.ledDraft.idle_style |= GD_LED_TXRX_TX_ONLY_BIT;
+                                  else if (sel == 2) g_app.ledDraft.idle_style |= GD_LED_MAIN_TXRX_OFF_BIT;
+                                });
+          cy += rowH + gapY;
 
-    drawButton(g, fBodyBold, rcInc, L"+5%", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_PRIMARY, false, true, []() {
-      g_app.ledDraft.brightness_pct = (uint8_t)std::clamp<int>((int)g_app.ledDraft.brightness_pct + 5, 10, 100);
-    });
+          // 3b. Main LED TX / RX Flash Color
+          drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
+                       L"Main LED TX / RX Flash Color",
+                       L"Pickable packet-activity strobe color (default #00C8FF Cyan; PREVIEW demonstrates live blinking)");
+          {
+            Gdiplus::RectF rcSwatch(ctrlX, cy + S(4), S(146), S(42));
+            Gdiplus::RectF rcHex(ctrlX + S(156), cy + S(4), S(162), S(42));
+            Gdiplus::RectF rcPrev(ctrlX + S(328), cy + S(4), ctrlW - S(328), S(42));
 
-    fillRoundRect(g, rcPct, S(7.0f), COL_EMERALD_BG, COL_EMERALD, S(1.0f));
-    wchar_t pbuf[16];
-    swprintf(pbuf, 16, L"%d%%", brightPct);
-    drawText(g, pbuf, fBodyBold, rcPct, COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
-  }
-  cy += rowH + gapY;
+            Gdiplus::GraphicsPath swPath;
+            addRoundedRectPath(swPath, rcSwatch, S(7.0f));
+            Gdiplus::SolidBrush swBr(rgb24ToColor(g_app.ledDraft.txrx_rgb));
+            g.FillPath(&swBr, &swPath);
+            Gdiplus::Pen swPen(argbToColor(COL_TEXT_PRIMARY), S(1.4f));
+            g.DrawPath(&swPen, &swPath);
+            drawText(g, L"PICK COLOR", fBodyBold, rcSwatch,
+                     (((g_app.ledDraft.txrx_rgb >> 8) & 0xFFU) > 155U) ? 0xFF101418 : COL_TEXT_PRIMARY,
+                     Gdiplus::StringAlignmentCenter);
+            registerHit(rcSwatch, false, []() {
+              pickRgbColorDialog(g_app.ledDraft.txrx_rgb, L"Main LED TX / RX Flash Color", true);
+            });
 
-  // 5. Main LED Idle Color
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"Main LED Idle Color", L"Click color swatch for Windows Color Picker or type #RRGGBB hex");
-  {
-    Gdiplus::RectF rcSwatch(ctrlX, cy + S(4), S(146), S(42));
-    Gdiplus::RectF rcHex(ctrlX + S(156), cy + S(4), S(162), S(42));
-    Gdiplus::RectF rcPrev(ctrlX + S(328), cy + S(4), ctrlW - S(328), S(42));
+            fillRoundRect(g, rcHex, S(7.0f), g_app.txrxHexEditing ? 0xFF1B2731 : COL_BG_CTRL,
+                          g_app.txrxHexEditing ? COL_CYAN : COL_BORDER_CARD, S(1.4f));
+            drawText(g, L"#" + g_app.txrxHexEditBuf + (g_app.txrxHexEditing ? L"|" : L""), fBodyBold, rcHex,
+                     COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
+            registerHit(rcHex, false, []() {
+              g_app.hexEditing     = false;
+              g_app.txrxHexEditing = true;
+              g_app.txrxHexEditBuf = formatHexRgb(g_app.ledDraft.txrx_rgb);
+              setStatus(L"Editing TX/RX Flash RGB Hex — type 6 hex digits (0-9, A-F) and press ENTER to strobe-preview on dongle.", COL_CYAN);
+            }, HIT_TXRX_HEX_INPUT);
 
-    Gdiplus::GraphicsPath swPath;
-    addRoundedRectPath(swPath, rcSwatch, S(7.0f));
-    Gdiplus::SolidBrush swBr(rgb24ToColor(g_app.ledDraft.idle_rgb));
-    g.FillPath(&swBr, &swPath);
-    Gdiplus::Pen swPen(argbToColor(COL_TEXT_PRIMARY), S(1.4f));
-    g.DrawPath(&swPen, &swPath);
-    drawText(g, L"PICK COLOR", fBodyBold, rcSwatch,
-             (((g_app.ledDraft.idle_rgb >> 8) & 0xFFU) > 155U) ? 0xFF101418 : COL_TEXT_PRIMARY,
-             Gdiplus::StringAlignmentCenter);
-    registerHit(rcSwatch, false, []() {
-      pickRgbColorDialog(g_app.ledDraft.idle_rgb, L"Main LED Idle Color");
-    });
+            drawButton(g, fBodyBold, rcPrev, L"PREVIEW", COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY, false, true, []() {
+              g_app.txrxHexEditing = false;
+              applyHexInputToTxrxRgb(true);
+              if (!g_app.isConnected) {
+                setStatus(L"Connect Gunk Dongle over USB-C to strobe-preview TX/RX color on hardware.", COL_AMBER);
+              }
+            });
+          }
+          cy += rowH + gapY;
 
-    fillRoundRect(g, rcHex, S(7.0f), g_app.hexEditing ? 0xFF1B2731 : COL_BG_CTRL,
-                  g_app.hexEditing ? COL_CYAN : COL_BORDER_CARD, S(1.4f));
-    drawText(g, L"#" + g_app.hexEditBuf + (g_app.hexEditing ? L"|" : L""), fBodyBold, rcHex,
-             COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
-    registerHit(rcHex, false, []() {
-      g_app.hexEditing = true;
-      g_app.hexEditBuf = formatHexRgb(g_app.ledDraft.idle_rgb);
-      setStatus(L"Editing Idle RGB Hex — type 6 hex digits (0-9, A-F) and press ENTER to preview on dongle.", COL_CYAN);
-    }, HIT_HEX_INPUT);
+          // 4. LED Brightness
+          int brightPct = std::clamp<int>(g_app.ledDraft.brightness_pct, 10, 100);
+          drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
+                       L"LED Brightness", L"10% to 100% quadratic/gamma dimming for BOTH Main RGB & BT LEDs");
+          {
+            const float btnStepW = S(52.0f);
+            const float pctBoxW  = S(80.0f);
+            Gdiplus::RectF rcDec(ctrlX, cy + S(4), btnStepW, S(42));
+            Gdiplus::RectF rcTrack(ctrlX + btnStepW + S(10), cy + S(17),
+                                   ctrlW - btnStepW * 2.0f - pctBoxW - S(28), S(16));
+            Gdiplus::RectF rcInc(rcTrack.X + rcTrack.Width + S(10), cy + S(4), btnStepW, S(42));
+            Gdiplus::RectF rcPct(ctrlX + ctrlW - pctBoxW, cy + S(4), pctBoxW, S(42));
 
-    drawButton(g, fBodyBold, rcPrev, L"PREVIEW", COL_BG_CTRL_HOVER, COL_TEAL, COL_TEXT_PRIMARY, false, true, []() {
-      g_app.hexEditing = false;
-      applyHexInputToIdleRgb(true);
-      if (!g_app.isConnected) {
-        setStatus(L"Connect Gunk Dongle over USB-C to preview RGB color on hardware.", COL_AMBER);
-      }
-    });
-  }
-  cy += rowH + gapY;
+            drawButton(g, fBodyBold, rcDec, L"−5%", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_PRIMARY, false, true, []() {
+              g_app.ledDraft.brightness_pct = (uint8_t)std::clamp<int>((int)g_app.ledDraft.brightness_pct - 5, 10, 100);
+            });
 
-  // 6. Main LED Idle Mode
-  const int idleModeIdx = ((g_app.ledDraft.idle_style & GD_LED_STYLE_STATIC_BIT) != 0U) ? 0 : 1;
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"Main LED Idle Mode", L"Steady solid glow vs smooth 3.2-second sine-wave breathing");
-  drawSegmentedSelector(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(300), cy + S(4), S(300), S(42)),
-                        {L"STATIC", L"PULSING"}, idleModeIdx, [](int sel) {
-                          if (sel == 0) g_app.ledDraft.idle_style |= GD_LED_STYLE_STATIC_BIT;
-                          else          g_app.ledDraft.idle_style &= (uint8_t)~GD_LED_STYLE_STATIC_BIT;
-                        });
-  cy += rowH + gapY;
+            g_app.sliderTrackRc = rcTrack;
+            fillRoundRect(g, rcTrack, S(8.0f), COL_BG_CTRL, COL_BORDER_CARD, S(1.0f));
+            const float tNorm = (float)(brightPct - 10) / 90.0f;
+            const float fillW = std::max(S(12.0f), rcTrack.Width * tNorm);
+            fillRoundRect(g, Gdiplus::RectF(rcTrack.X, rcTrack.Y, fillW, rcTrack.Height), S(8.0f), COL_EMERALD);
 
-  // 7. Blink w/ Comfort
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"Blink w/ Comfort", L"1:1 Amber (#FF9600) sync pulse during Comfort Blinkers");
-  drawPillToggle(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(190), cy + S(4), S(190), S(42)),
-                 g_app.ledDraft.blink_with_comfort != 0U, true, [](bool on) {
-                   g_app.ledDraft.blink_with_comfort = on ? 1U : 0U;
-                 });
-  cy += rowH + gapY;
+            const float knobR = S(11.0f);
+            const float knobX = rcTrack.X + rcTrack.Width * tNorm;
+            const float knobY = rcTrack.Y + rcTrack.Height * 0.5f;
+            Gdiplus::SolidBrush knobBr(argbToColor(COL_TEXT_PRIMARY));
+            g.FillEllipse(&knobBr, knobX - knobR, knobY - knobR, knobR * 2.0f, knobR * 2.0f);
 
-  // 8. Protocol LEDs
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"Protocol LEDs", L"Per-protocol active RGB colors across all 8 modem modes");
-  drawButton(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(340), cy + S(4), S(340), S(42)),
-             g_app.protoExpanded ? L"HIDE PROTOCOL COLORS ▲" : L"CUSTOMIZE PROTOCOL COLORS... ▼",
-             COL_BG_CTRL_HOVER, COL_TEAL, COL_TEXT_PRIMARY, false, true, []() {
-               g_app.protoExpanded = !g_app.protoExpanded;
-             });
-  cy += rowH + S(10.0f);
+            registerHit(Gdiplus::RectF(rcTrack.X - S(6), cy + S(2), rcTrack.Width + S(12), S(46)),
+                        false, nullptr, HIT_BRIGHT_SLIDER);
 
-  if (g_app.protoExpanded) {
-    fillRoundRect(g, Gdiplus::RectF(cx, cy, cw, S(222.0f)), S(9.0f), COL_BG_ROW_ALT, COL_BORDER_SUBTLE, S(1.0f));
-    const float colW  = (cw - S(36.0f)) * 0.5f;
-    const float itemH = S(46.0f);
-    for (int slot = 0; slot < 8; ++slot) {
-      const int col = slot % 2;
-      const int row = slot / 2;
-      const float ix = cx + S(12.0f) + (float)col * (colW + S(12.0f));
-      const float iy = cy + S(10.0f) + (float)row * (itemH + S(6.0f));
+            drawButton(g, fBodyBold, rcInc, L"+5%", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_PRIMARY, false, true, []() {
+              g_app.ledDraft.brightness_pct = (uint8_t)std::clamp<int>((int)g_app.ledDraft.brightness_pct + 5, 10, 100);
+            });
 
-      Gdiplus::RectF rcItem(ix, iy, colW, itemH);
-      fillRoundRect(g, rcItem, S(7.0f), COL_BG_CTRL, COL_BORDER_CARD, S(1.0f));
+            fillRoundRect(g, rcPct, S(7.0f), COL_EMERALD_BG, COL_EMERALD, S(1.0f));
+            wchar_t pbuf[16];
+            swprintf(pbuf, 16, L"%d%%", brightPct);
+            drawText(g, pbuf, fBodyBold, rcPct, COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
+          }
+          cy += rowH + gapY;
 
-      Gdiplus::RectF rcSw(ix + S(8), iy + S(7), S(46), itemH - S(14));
-      Gdiplus::GraphicsPath sp;
-      addRoundedRectPath(sp, rcSw, S(5.0f));
-      Gdiplus::SolidBrush sbr(rgb24ToColor(g_app.ledDraft.proto_rgb[slot]));
-      g.FillPath(&sbr, &sp);
-      Gdiplus::Pen spen(argbToColor(COL_TEXT_PRIMARY), S(1.0f));
-      g.DrawPath(&spen, &sp);
+          // 5. Main LED Idle Color
+          drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
+                       L"Main LED Idle Color", L"Click color swatch for Windows Color Picker or type #RRGGBB hex");
+          {
+            Gdiplus::RectF rcSwatch(ctrlX, cy + S(4), S(146), S(42));
+            Gdiplus::RectF rcHex(ctrlX + S(156), cy + S(4), S(162), S(42));
+            Gdiplus::RectF rcPrev(ctrlX + S(328), cy + S(4), ctrlW - S(328), S(42));
 
-      drawText(g, kProtoSlotNames[slot], fBody, Gdiplus::RectF(ix + S(62), iy, colW - S(156), itemH), COL_TEXT_PRIMARY);
-      drawText(g, L"#" + formatHexRgb(g_app.ledDraft.proto_rgb[slot]), fBodyBold,
-               Gdiplus::RectF(ix + colW - S(92), iy, S(84), itemH), COL_TEXT_SECONDARY, Gdiplus::StringAlignmentFar);
+            Gdiplus::GraphicsPath swPath;
+            addRoundedRectPath(swPath, rcSwatch, S(7.0f));
+            Gdiplus::SolidBrush swBr(rgb24ToColor(g_app.ledDraft.idle_rgb));
+            g.FillPath(&swBr, &swPath);
+            Gdiplus::Pen swPen(argbToColor(COL_TEXT_PRIMARY), S(1.4f));
+            g.DrawPath(&swPen, &swPath);
+            drawText(g, L"PICK COLOR", fBodyBold, rcSwatch,
+                     (((g_app.ledDraft.idle_rgb >> 8) & 0xFFU) > 155U) ? 0xFF101418 : COL_TEXT_PRIMARY,
+                     Gdiplus::StringAlignmentCenter);
+            registerHit(rcSwatch, false, []() {
+              pickRgbColorDialog(g_app.ledDraft.idle_rgb, L"Main LED Idle Color");
+            });
 
-      registerHit(rcItem, false, [slot]() {
-        pickRgbColorDialog(g_app.ledDraft.proto_rgb[slot], kProtoSlotNames[slot]);
-      });
-    }
-    cy += S(234.0f);
-  }
+            fillRoundRect(g, rcHex, S(7.0f), g_app.hexEditing ? 0xFF1B2731 : COL_BG_CTRL,
+                          g_app.hexEditing ? COL_CYAN : COL_BORDER_CARD, S(1.4f));
+            drawText(g, L"#" + g_app.hexEditBuf + (g_app.hexEditing ? L"|" : L""), fBodyBold, rcHex,
+                     COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
+            registerHit(rcHex, false, []() {
+              g_app.txrxHexEditing = false;
+              g_app.hexEditing     = true;
+              g_app.hexEditBuf     = formatHexRgb(g_app.ledDraft.idle_rgb);
+              setStatus(L"Editing Idle RGB Hex — type 6 hex digits (0-9, A-F) and press ENTER to preview on dongle.", COL_CYAN);
+            }, HIT_HEX_INPUT);
 
-  // 9. SAVE LED SETTINGS + RESET TO DEFAULTS
-  drawButton(g, fBodyBold, Gdiplus::RectF(cx, cy + S(4), S(260), S(46)),
-             L"SAVE LED SETTINGS", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, false, true, actionSaveLeds);
-  drawButton(g, fBodyBold, Gdiplus::RectF(cx + S(274), cy + S(4), S(260), S(46)),
-             L"RESET TO DEFAULTS", COL_BG_CTRL_HOVER, COL_AMBER, COL_TEXT_PRIMARY, false, true, actionResetLeds);
+            drawButton(g, fBodyBold, rcPrev, L"PREVIEW", COL_BG_CTRL_HOVER, COL_TEAL, COL_TEXT_PRIMARY, false, true, []() {
+              g_app.hexEditing = false;
+              applyHexInputToIdleRgb(true);
+              if (!g_app.isConnected) {
+                setStatus(L"Connect Gunk Dongle over USB-C to preview RGB color on hardware.", COL_AMBER);
+              }
+            });
+          }
+          cy += rowH + gapY;
 
-  y += cardAH + S(18.0f);
+          // 6. Main LED Idle Mode
+          const int idleModeIdx = ((g_app.ledDraft.idle_style & GD_LED_STYLE_STATIC_BIT) != 0U) ? 0 : 1;
+          drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
+                       L"Main LED Idle Mode", L"Steady solid glow vs smooth 3.2-second sine-wave breathing");
+          drawSegmentedSelector(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(300), cy + S(4), S(300), S(42)),
+                                {L"STATIC", L"PULSING"}, idleModeIdx, [](int sel) {
+                                  if (sel == 0) g_app.ledDraft.idle_style |= GD_LED_STYLE_STATIC_BIT;
+                                  else          g_app.ledDraft.idle_style &= (uint8_t)~GD_LED_STYLE_STATIC_BIT;
+                                });
+          cy += rowH + gapY;
 
-  // CARD B: STANDALONE WIRELESS & BLE ELM327 DIAGNOSTICS (WITH NO-FLASHING DISCLAIMER)
-  const float cardBH = S(262.0f);
-  fillRoundRect(g, Gdiplus::RectF(contentX, y, contentW, cardBH), S(11.0f), COL_BG_CARD, COL_BORDER_CARD, S(1.3f));
-  cy = y + S(18.0f);
-  renderCardHeader(g, fHdr, fSub, cx, cy, cw,
-                   L"STANDALONE WIRELESS & PAIRING  •  OPEN SINGLE-CLIENT BLE ELM327",
-                   L"Bluetooth auto-mutes whenever USB-C is active on a PC, and resumes 150 ms after USB-C unplug.",
-                   COL_CYAN);
-
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, cw - S(210), rowH,
-               L"Dongle Bluetooth (Standalone OBD-II)",
-               L"Master radio toggle when unplugged from USB-C (recoverable via USB-C or 3s BOOT reset)");
-  drawPillToggle(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(190), cy + S(4), S(190), S(42)),
-                 g_app.bleDraft.ble_enabled != 0U, true, actionToggleDongleBluetooth);
-  cy += rowH + gapY;
-
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, cw - S(280), rowH,
-               L"Clear Saved Phone Pairings",
-               L"Wipes bonded mobile BLE peers (clear_bonds = 2) and disconnects active ELM327 phone");
-  drawButton(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(260), cy + S(4), S(260), S(42)),
-             L"UNPAIR ALL PHONES", COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY, false, true, actionUnpairPhones);
-  cy += rowH + S(12.0f);
-
-  // Explicit BLE ELM327 No-Flashing Warning Callout
-  {
-    Gdiplus::RectF rcWarn(cx, cy, cw, S(46.0f));
-    fillRoundRect(g, rcWarn, S(8.0f), COL_AMBER_BG, COL_AMBER, S(1.3f));
-    drawText(g,
-             L"NOTE: Bluetooth operates as Generic BLE ELM327 OBD-II diagnostics ONLY (telemetry & DTCs). "
-             L"Do NOT flash ECUs over Bluetooth — use a verified USB-C cable.",
-             fSubBold, Gdiplus::RectF(rcWarn.X + S(14), rcWarn.Y, rcWarn.Width - S(28), rcWarn.Height),
-             COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter, false);
-  }
-
-  y += cardBH + S(18.0f);
-
-  // CARD C: BUILT-IN 200-FRAME USB-C CABLE TESTER
-  const float cardCH = S(268.0f);
-  fillRoundRect(g, Gdiplus::RectF(contentX, y, contentW, cardCH), S(11.0f), COL_BG_CARD, COL_BORDER_CARD, S(1.3f));
-  cy = y + S(18.0f);
-  renderCardHeader(g, fHdr, fSub, cx, cy, cw,
-                   L"BUILT-IN USB-C CABLE TESTER  •  200-FRAME FLASHING INTEGRITY BENCHMARK",
-                   L"Streams 200 ascending COBS frames (32 B to 1024 B) with bidirectional CRC-16 & IEEE CRC-32 echo verification.",
-                   COL_TEAL);
-
-  {
-    const float btnW = S(280.0f);
-    drawButton(g, fBodyBold, Gdiplus::RectF(cx, cy, btnW, S(46)),
-               g_app.cableRunning ? L"TESTING CABLE..." : L"RUN USB-C CABLE TEST",
-               COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, false, !g_app.busyWorker.load(),
-               actionRunCableTest);
-
-    Gdiplus::RectF rcProg(cx + btnW + S(18), cy + S(9), cw - btnW - S(18), S(28));
-    fillRoundRect(g, rcProg, S(8.0f), COL_BG_CTRL, COL_BORDER_CARD, S(1.0f));
-    float pct = g_app.cableRunning
-                    ? ((float)g_app.cableDone / (float)std::max(1U, g_app.cableTotal))
-                    : (g_app.cableRes.ran ? ((float)g_app.cableRes.frames_passed / 200.0f) : 0.0f);
-    if (pct > 0.0f) {
-      Gdiplus::ARGB pCol = g_app.cableRunning ? COL_CYAN
-                                              : (g_app.cableRes.passed ? COL_EMERALD
-                                                                       : (g_app.cableRes.warn ? COL_AMBER : COL_DANGER));
-      fillRoundRect(g, Gdiplus::RectF(rcProg.X, rcProg.Y, std::max(S(14.0f), rcProg.Width * pct), rcProg.Height),
-                    S(8.0f), pCol);
-    }
-    wchar_t progTxt[64];
-    if (g_app.cableRunning) swprintf(progTxt, 64, L"%u / %u FRAMES", g_app.cableDone, g_app.cableTotal);
-    else if (g_app.cableRes.ran) swprintf(progTxt, 64, L"%u / 200 FRAMES COMPLETE", g_app.cableRes.frames_passed);
-    else swprintf(progTxt, 64, L"READY (200-FRAME BURST)");
-    drawText(g, progTxt, fSub, rcProg, COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
-  }
-  cy += S(58.0f);
-
-  {
-    const float boxW = (cw - S(24.0f)) / 3.0f;
-    const float boxH = S(58.0f);
-    Gdiplus::RectF b1(cx, cy, boxW, boxH);
-    Gdiplus::RectF b2(cx + boxW + S(12), cy, boxW, boxH);
-    Gdiplus::RectF b3(cx + (boxW + S(12)) * 2.0f, cy, boxW, boxH);
-    fillRoundRect(g, b1, S(8.0f), COL_BG_CTRL, COL_BORDER_SUBTLE);
-    fillRoundRect(g, b2, S(8.0f), COL_BG_CTRL, COL_BORDER_SUBTLE);
-    fillRoundRect(g, b3, S(8.0f), COL_BG_CTRL, COL_BORDER_SUBTLE);
-
-    wchar_t v1[96] = L"— / 200  (0 CRC Errors)";
-    wchar_t v2[96] = L"Min — / Avg — / Max — ms";
-    wchar_t v3[96] = L"— KB/s";
-    if (g_app.cableRes.ran) {
-      swprintf(v1, 96, L"%u / %u  (%u CRC Errors)", g_app.cableRes.frames_passed, g_app.cableRes.frames_total, g_app.cableRes.crc_errors);
-      swprintf(v2, 96, L"%.2f / %.2f / %.2f ms", g_app.cableRes.min_rtt_ms, g_app.cableRes.avg_rtt_ms, g_app.cableRes.max_rtt_ms);
-      swprintf(v3, 96, L"%.1f KB/s", g_app.cableRes.throughput_kbps);
-    }
-
-    drawText(g, L"FRAMES PASSED & CRC", fSub, Gdiplus::RectF(b1.X + S(12), b1.Y + S(5), b1.Width - S(20), S(18)), COL_TEXT_SECONDARY);
-    drawText(g, v1, fBodyBold, Gdiplus::RectF(b1.X + S(12), b1.Y + S(25), b1.Width - S(20), S(26)), COL_TEXT_PRIMARY);
-
-    drawText(g, L"ROUND-TRIP LATENCY (MIN / AVG / MAX)", fSub, Gdiplus::RectF(b2.X + S(12), b2.Y + S(5), b2.Width - S(20), S(18)), COL_TEXT_SECONDARY);
-    drawText(g, v2, fBodyBold, Gdiplus::RectF(b2.X + S(12), b2.Y + S(25), b2.Width - S(20), S(26)), COL_TEXT_PRIMARY);
-
-    drawText(g, L"BIDIRECTIONAL THROUGHPUT", fSub, Gdiplus::RectF(b3.X + S(12), b3.Y + S(5), b3.Width - S(20), S(18)), COL_TEXT_SECONDARY);
-    drawText(g, v3, fBodyBold, Gdiplus::RectF(b3.X + S(12), b3.Y + S(25), b3.Width - S(20), S(26)), COL_TEXT_PRIMARY);
-  }
-  cy += S(68.0f);
-
-  {
-    Gdiplus::RectF rcVerd(cx, cy, cw, S(44.0f));
-    Gdiplus::ARGB vBg  = COL_BG_CTRL;
-    Gdiplus::ARGB vBdr = COL_BORDER_SUBTLE;
-    Gdiplus::ARGB vTxt = COL_TEXT_SECONDARY;
-    std::wstring vStr  = L"Click RUN USB-C CABLE TEST before ECU / SPS flashing to verify data pairs & latency.";
-    if (g_app.cableRes.ran) {
-      vStr = g_app.cableRes.verdict;
-      if (g_app.cableRes.passed)      { vBg = COL_EMERALD_BG; vBdr = COL_EMERALD; vTxt = COL_TEXT_PRIMARY; }
-      else if (g_app.cableRes.warn)   { vBg = COL_AMBER_BG;   vBdr = COL_AMBER;   vTxt = COL_TEXT_PRIMARY; }
-      else                            { vBg = COL_DANGER_BG;  vBdr = COL_DANGER;  vTxt = COL_TEXT_PRIMARY; }
-    }
-    fillRoundRect(g, rcVerd, S(8.0f), vBg, vBdr, S(1.3f));
-    drawText(g, vStr, fBodyBold, rcVerd, vTxt, Gdiplus::StringAlignmentCenter);
-  }
-
-  y += cardCH + S(24.0f);
-  return y - startY;
-}
-
-// ----------------------------------------------------------------------------
-// PAGE 2: SAAB 9-3 (2003–2006) VEHICLE FEATURES [IN DEBUGGING / EXPERIMENTAL]
-// ----------------------------------------------------------------------------
-float renderPage2Content(Gdiplus::Graphics &g, float contentX, float startY, float contentW,
-                         Gdiplus::Font *fHdr, Gdiplus::Font *fBody, Gdiplus::Font *fBodyBold,
-                         Gdiplus::Font *fSub) {
-  float y = startY;
-  const float pad  = S(22.0f);
-  const float rowH = S(50.0f);
-  const float gapY = S(7.0f);
-  const float cx   = contentX + pad;
-  const float cw   = contentW - pad * 2.0f;
-  const float ctrlW = std::min(S(440.0f), cw * 0.46f);
-  const float ctrlX = cx + cw - ctrlW;
-  const float lblW  = cw - ctrlW - S(16.0f);
-
-  // TOP BANNER CARD (2003–2006 ONLY & [IN DEBUGGING / EXPERIMENTAL])
-  const float barH = S(156.0f);
-  fillRoundRect(g, Gdiplus::RectF(contentX, y, contentW, barH), S(11.0f), COL_BG_CARD, COL_AMBER, S(1.4f));
-  float cy = y + S(16.0f);
-  renderCardHeader(
-      g, fHdr, fSub, cx, cy, cw,
-      L"SAAB 9-3 (2003–2006) VEHICLE FEATURES   [IN DEBUGGING / EXPERIMENTAL]",
-      L"Currently in active debugging for 2003–2006 Saab 9-3 (33.3 kbps I-Bus) ONLY. Automatically pauses in 0 ms whenever USB-C or any diagnostic scan tool is active.",
-      COL_AMBER);
-  {
-    const float bw = S(250.0f);
-    drawButton(g, fBodyBold, Gdiplus::RectF(cx, cy + S(4), bw, S(44)),
-               L"READ FROM DONGLE", COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY, false, true, actionReadVehicleCfg);
-    drawButton(g, fBodyBold, Gdiplus::RectF(cx + bw + S(14), cy + S(4), bw, S(44)),
-               L"SAVE VEHICLE FEATURES", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, false, true, actionSaveVehicleCfg);
-    drawButton(g, fBodyBold, Gdiplus::RectF(cx + (bw + S(14)) * 2.0f, cy + S(4), S(270.0f), S(44)),
-               L"RESET VEHICLE DEFAULTS", COL_BG_CTRL_HOVER, COL_AMBER, COL_TEXT_PRIMARY, false, true, actionResetVehicleDefaults);
-  }
-  y += barH + S(18.0f);
-
-  // CARD 1: COMFORT BLINKERS [IN DEBUGGING]
-  const float card1H = S(610.0f);
-  fillRoundRect(g, Gdiplus::RectF(contentX, y, contentW, card1H), S(11.0f), COL_BG_CARD, COL_BORDER_CARD, S(1.3f));
-  cy = y + S(18.0f);
-  renderCardHeader(g, fHdr, fSub, cx, cy, cw,
-                   L"COMFORT BLINKERS  •  2003–2006 SAAB 9-3 I-BUS (0x211 -> 0x370)",
-                   L"Monitors CIM turn-signal stalk contacts passively on 33.3k I-Bus; brief unlatched tap triggers smooth 380 ms OEM flashes.",
-                   COL_AMBER, L"[IN DEBUGGING]");
-
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"Comfort Blinkers", L"Enable tap-to-blink lane-change signal sequence (2003–2006 Saab 9-3)");
-  drawPillToggle(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(190), cy + S(4), S(190), S(42)),
-                 g_app.autoDraft.comfort_enable != 0U, true, [](bool on) {
-                   g_app.autoDraft.comfort_enable = on ? 1U : 0U;
-                 });
-  cy += rowH + gapY;
-
-  uint8_t flashes = std::clamp<uint8_t>(g_app.autoDraft.comfort_flashes, 2U, 7U);
-  wchar_t fLbl[32];
-  swprintf(fLbl, 32, L"%u FLASHES", (unsigned)flashes);
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"Tap-to-Blink Flash Count", L"Total turn-signal blinks per brief stalk tap (3 = OEM default)");
-  drawStepperControl(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(280), cy + S(4), S(280), S(42)),
-                     fLbl,
-                     []() { g_app.autoDraft.comfort_flashes = (uint8_t)std::clamp<int>((int)g_app.autoDraft.comfort_flashes - 1, 2, 7); },
-                     []() { g_app.autoDraft.comfort_flashes = (uint8_t)std::clamp<int>((int)g_app.autoDraft.comfort_flashes + 1, 2, 7); });
-  cy += rowH + gapY;
-
-  int tapUiIdx = (g_app.autoDraft.tap_window_mode == 1U) ? 0 : ((g_app.autoDraft.tap_window_mode == 2U) ? 2 : 1);
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"Turn-Stalk Tap Window", L"Maximum unlatched stalk press duration recognized as a lane-change tap");
-  drawSegmentedSelector(g, fBody, Gdiplus::RectF(ctrlX, cy + S(4), ctrlW, S(42)),
-                        {L"250 ms (FAST)", L"350 ms (OEM)", L"450 ms (WIDE)"}, tapUiIdx, [](int sel) {
-                          g_app.autoDraft.tap_window_mode = (sel == 0) ? 1U : ((sel == 2) ? 2U : 0U);
-                        });
-  cy += rowH + gapY;
-
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"Opposite Stalk Tap Cancels", L"Tapping the opposite direction immediately cancels active flashes");
-  drawPillToggle(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(190), cy + S(4), S(190), S(42)),
-                 g_app.autoDraft.opp_tap_cancel != 0U, true, [](bool on) {
-                   g_app.autoDraft.opp_tap_cancel = on ? 1U : 0U;
-                 });
-  cy += rowH + gapY;
-
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"Highway +2 Flashes (> 55 mph)", L"Adds 2 extra blinks automatically above 88.5 km/h (55 mph)");
-  drawPillToggle(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(190), cy + S(4), S(190), S(42)),
-                 g_app.autoDraft.highway_plus2 != 0U, true, [](bool on) {
-                   g_app.autoDraft.highway_plus2 = on ? 1U : 0U;
-                 });
-  cy += rowH + gapY;
-
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"Hazard / Full-Latch Abort", L"Yields immediately to OEM hazard switch or full turn-stalk latch");
-  drawPillToggle(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(190), cy + S(4), S(190), S(42)),
-                 g_app.autoDraft.hazard_abort != 0U, true, [](bool on) {
-                   g_app.autoDraft.hazard_abort = on ? 1U : 0U;
-                 });
-  cy += rowH + S(12.0f);
-
-  {
-    drawText(g, L"EXTERIOR ACCOMPANIMENT & 3RD BRAKE (CHMSL) OPTIONS  [IN DEBUGGING]", fSub,
-             Gdiplus::RectF(cx, cy, cw, S(20)), COL_AMBER);
-    cy += S(24.0f);
-
-    struct FlagItem { const wchar_t *label; uint8_t bit; };
-    static const FlagItem kFlags[6] = {
-      {L"Front Fog Cornering",       0x01U},
-      {L"Fog Low-Speed (<28 mph)",   0x20U},
-      {L"Rear Fog Accompaniment",    0x02U},
-      {L"Rear Brake Accompaniment",  0x04U},
-      {L"Reverse Accompaniment",     0x08U},
-      {L"CHMSL 3-Pulse Brake",       0x10U},
-    };
-    const float colW  = (cw - S(24.0f)) / 3.0f;
-    const float cellH = S(48.0f);
-    for (int i = 0; i < 6; ++i) {
-      const int c = i % 3;
-      const int r = i / 3;
-      const float fx = cx + (float)c * (colW + S(12.0f));
-      const float fy = cy + (float)r * (cellH + S(10.0f));
-      const bool active = ((g_app.autoDraft.extra_flags & kFlags[i].bit) != 0U);
-      Gdiplus::RectF rcCell(fx, fy, colW, cellH);
-      fillRoundRect(g, rcCell, S(8.0f), active ? COL_EMERALD_BG : COL_BG_CTRL,
-                    active ? COL_EMERALD : COL_BORDER_CARD, S(1.2f));
-      drawText(g, std::wstring(active ? L"[ON]  " : L"[OFF] ") + kFlags[i].label, fBody,
-               Gdiplus::RectF(fx + S(12), fy, colW - S(20), cellH),
-               active ? COL_TEXT_PRIMARY : COL_TEXT_SECONDARY);
-      const uint8_t bit = kFlags[i].bit;
-      registerHit(rcCell, false, [bit]() {
-        g_app.autoDraft.extra_flags ^= bit;
-      });
-    }
-  }
-
-  y += card1H + S(18.0f);
-
-  // CARD 2: ACC START [IN DEBUGGING]
-  const float card2H = S(856.0f);
-  fillRoundRect(g, Gdiplus::RectF(contentX, y, contentW, card2H), S(11.0f), COL_BG_CARD, COL_BORDER_CARD, S(1.3f));
-  cy = y + S(18.0f);
-  renderCardHeader(g, fHdr, fSub, cx, cy, cw,
-                   L"ACC START  •  2003–2006 SAAB 9-3 CLIMATE AUTO-START (0x310 I-BUS)",
-                   L"Fires 3.0s after engine start (0 -> >900 RPM on I-Bus 0x108), applying climate setpoints & optional coolant warmup stage.",
-                   COL_TEAL, L"[IN DEBUGGING]");
-
-  const bool unitF = (g_app.autoDraft.temp_unit_f != 0U);
-
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"ACC Start Master", L"Automatically apply custom climate settings 3.0s after engine start (2003–2006)");
-  drawPillToggle(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(190), cy + S(4), S(190), S(42)),
-                 g_app.autoDraft.acc_master_enable != 0U, true, [](bool on) {
-                   g_app.autoDraft.acc_master_enable = on ? 1U : 0U;
-                 });
-  cy += rowH + gapY;
-
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"Setpoint Display Units", L"Fahrenheit (°F) or Celsius (°C) formatting for ACC setpoints");
-  drawSegmentedSelector(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(320), cy + S(4), S(320), S(42)),
-                        {L"FAHRENHEIT (°F)", L"CELSIUS (°C)"}, unitF ? 0 : 1, [](int sel) {
-                          g_app.autoDraft.temp_unit_f = (sel == 0) ? 1U : 0U;
-                        });
-  cy += rowH + gapY;
-
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"Sync Both Climate Zones", L"Mirror Driver temperature setpoint automatically onto Passenger zone");
-  drawPillToggle(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(190), cy + S(4), S(190), S(42)),
-                 g_app.autoDraft.acc_zone_sync != 0U, true, [](bool on) {
-                   g_app.autoDraft.acc_zone_sync = on ? 1U : 0U;
-                   if (on) g_app.autoDraft.acc_passenger_temp = g_app.autoDraft.acc_driver_temp;
-                 });
-  cy += rowH + gapY;
-
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"Driver Temperature Setpoint", L"KEEP, LO, 15.0°C..27.0°C (59°F..81°F), or HI");
-  drawStepperControl(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(340), cy + S(4), S(340), S(42)),
-                     formatAccTempSetpoint(g_app.autoDraft.acc_driver_temp, unitF),
-                     []() {
-                       g_app.autoDraft.acc_driver_temp = stepAccTempCode(g_app.autoDraft.acc_driver_temp, -1);
-                       if (g_app.autoDraft.acc_zone_sync) g_app.autoDraft.acc_passenger_temp = g_app.autoDraft.acc_driver_temp;
-                     },
-                     []() {
-                       g_app.autoDraft.acc_driver_temp = stepAccTempCode(g_app.autoDraft.acc_driver_temp, +1);
-                       if (g_app.autoDraft.acc_zone_sync) g_app.autoDraft.acc_passenger_temp = g_app.autoDraft.acc_driver_temp;
+          // 7. Protocol LEDs
+          drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
+                       L"Protocol LEDs", L"Per-protocol active RGB colors across all 8 modem modes");
+          drawButton(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(340), cy + S(4), S(340), S(42)),
+                     g_app.protoExpanded ? L"HIDE PROTOCOL COLORS ▲" : L"CUSTOMIZE PROTOCOL COLORS... ▼",
+                     COL_BG_CTRL_HOVER, COL_TEAL, COL_TEXT_PRIMARY, false, true, []() {
+                       g_app.protoExpanded = !g_app.protoExpanded;
                      });
-  cy += rowH + gapY;
+          cy += rowH + S(10.0f);
 
-  const uint8_t pasVal = g_app.autoDraft.acc_zone_sync ? g_app.autoDraft.acc_driver_temp : g_app.autoDraft.acc_passenger_temp;
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"Passenger Temperature Setpoint",
-               g_app.autoDraft.acc_zone_sync ? L"Synced to Driver zone (turn off Sync Both Zones for dual-zone)" : L"Independent passenger climate target");
-  drawStepperControl(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(340), cy + S(4), S(340), S(42)),
-                     formatAccTempSetpoint(pasVal, unitF),
-                     []() { g_app.autoDraft.acc_passenger_temp = stepAccTempCode(g_app.autoDraft.acc_passenger_temp, -1); },
-                     []() { g_app.autoDraft.acc_passenger_temp = stepAccTempCode(g_app.autoDraft.acc_passenger_temp, +1); },
-                     g_app.autoDraft.acc_zone_sync == 0U);
-  cy += rowH + gapY;
+          if (g_app.protoExpanded) {
+            fillRoundRect(g, Gdiplus::RectF(cx, cy, cw, S(222.0f)), S(9.0f), COL_BG_ROW_ALT, COL_BORDER_SUBTLE, S(1.0f));
+            const float colW  = (cw - S(36.0f)) * 0.5f;
+            const float itemH = S(46.0f);
+            for (int slot = 0; slot < 8; ++slot) {
+              const int col = slot % 2;
+              const int row = slot / 2;
+              const float ix = cx + S(12.0f) + (float)col * (colW + S(12.0f));
+              const float iy = cy + S(10.0f) + (float)row * (itemH + S(6.0f));
 
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"Startup Fan Speed", L"KEEP, AUTO, or 10%..100% manual blower level");
-  drawStepperControl(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(300), cy + S(4), S(300), S(42)),
-                     formatAccFan(g_app.autoDraft.acc_start_fan),
-                     []() { g_app.autoDraft.acc_start_fan = (uint8_t)std::clamp<int>((int)g_app.autoDraft.acc_start_fan - 1, 0, 11); },
-                     []() { g_app.autoDraft.acc_start_fan = (uint8_t)std::clamp<int>((int)g_app.autoDraft.acc_start_fan + 1, 0, 11); });
-  cy += rowH + gapY;
+              Gdiplus::RectF rcItem(ix, iy, colW, itemH);
+              fillRoundRect(g, rcItem, S(7.0f), COL_BG_CTRL, COL_BORDER_CARD, S(1.0f));
 
-  uint8_t airIdx = std::clamp<uint8_t>(g_app.autoDraft.acc_start_airflow, 0U, 6U);
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"Startup Airflow Mode", L"Vent distribution requested after engine start");
-  drawStepperControl(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(300), cy + S(4), S(300), S(42)),
-                     kAirflowNames[airIdx],
-                     []() { g_app.autoDraft.acc_start_airflow = (uint8_t)std::clamp<int>((int)g_app.autoDraft.acc_start_airflow - 1, 0, 6); },
-                     []() { g_app.autoDraft.acc_start_airflow = (uint8_t)std::clamp<int>((int)g_app.autoDraft.acc_start_airflow + 1, 0, 6); });
-  cy += rowH + gapY;
+              Gdiplus::RectF rcSw(ix + S(8), iy + S(7), S(46), itemH - S(14));
+              Gdiplus::GraphicsPath sp;
+              addRoundedRectPath(sp, rcSw, S(5.0f));
+              Gdiplus::SolidBrush sbr(rgb24ToColor(g_app.ledDraft.proto_rgb[slot]));
+              g.FillPath(&sbr, &sp);
+              Gdiplus::Pen spen(argbToColor(COL_TEXT_PRIMARY), S(1.0f));
+              g.DrawPath(&spen, &sp);
 
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"A/C Compressor Mode", L"KEEP stored ACC state, force A/C ON, or ECON (A/C OFF)");
-  drawSegmentedSelector(g, fBody, Gdiplus::RectF(ctrlX, cy + S(4), ctrlW, S(42)),
-                        {L"KEEP", L"A/C ON", L"ECON (OFF)"},
-                        std::clamp<int>(g_app.autoDraft.acc_ac_mode, 0, 2),
-                        [](int sel) { g_app.autoDraft.acc_ac_mode = (uint8_t)sel; });
-  cy += rowH + gapY;
+              drawText(g, kProtoSlotNames[slot], fBody, Gdiplus::RectF(ix + S(62), iy, colW - S(156), itemH), COL_TEXT_PRIMARY);
+              drawText(g, L"#" + formatHexRgb(g_app.ledDraft.proto_rgb[slot]), fBodyBold,
+                       Gdiplus::RectF(ix + colW - S(92), iy, S(84), itemH), COL_TEXT_SECONDARY, Gdiplus::StringAlignmentFar);
 
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"Cabin Air Recirculation", L"Cabin intake flap request on engine start");
-  drawSegmentedSelector(g, fBody, Gdiplus::RectF(ctrlX, cy + S(4), ctrlW, S(42)),
-                        {L"KEEP", L"RECIRC", L"FRESH", L"AUTO"},
-                        std::clamp<int>(g_app.autoDraft.acc_recirc_mode, 0, 3),
-                        [](int sel) { g_app.autoDraft.acc_recirc_mode = (uint8_t)sel; });
-  cy += rowH + gapY;
+              registerHit(rcItem, false, [slot]() {
+                pickRgbColorDialog(g_app.ledDraft.proto_rgb[slot], kProtoSlotNames[slot]);
+              });
+            }
+            cy += S(234.0f);
+          }
 
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"Cold Weather Defrost Assist", L"Automatically engages Defrost when ambient temp <= 3°C (38°F)");
-  drawPillToggle(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(190), cy + S(4), S(190), S(42)),
-                 g_app.autoDraft.acc_cold_defrost != 0U, true, [](bool on) {
-                   g_app.autoDraft.acc_cold_defrost = on ? 1U : 0U;
-                 });
-  cy += rowH + gapY;
-
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"Driver Seat Heater Auto-Start", L"Automatic driver seat heat request on startup");
-  drawSegmentedSelector(g, fBody, Gdiplus::RectF(ctrlX, cy + S(4), ctrlW, S(42)),
-                        {L"KEEP", L"OFF", L"OEM AUTO", L"<=38°F HIGH"},
-                        std::clamp<int>(g_app.autoDraft.acc_seat_heat, 0, 3),
-                        [](int sel) { g_app.autoDraft.acc_seat_heat = (uint8_t)sel; });
-  cy += rowH + gapY;
-
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"Stage-2 Coolant Warmup Transition", L"Applies secondary fan/airflow stage once coolant reaches threshold");
-  drawPillToggle(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(190), cy + S(4), S(190), S(42)),
-                 g_app.autoDraft.acc_warmup_enable != 0U, true, [](bool on) {
-                   g_app.autoDraft.acc_warmup_enable = on ? 1U : 0U;
-                 });
-  cy += rowH + gapY;
-
-  uint8_t whc = std::clamp<uint8_t>(g_app.autoDraft.acc_warmup_half_c, 98U, 176U);
-  int wDegC   = whc / 2;
-  int wDegF   = (int)std::lround((double)wDegC * 9.0 / 5.0 + 32.0);
-  wchar_t wBuf[64];
-  if (unitF) swprintf(wBuf, 64, L"%d °F  (%d °C)", wDegF, wDegC);
-  else       swprintf(wBuf, 64, L"%d °C  (%d °F)", wDegC, wDegF);
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"Warmup Coolant Threshold", L"Engine coolant temperature (0x170) that triggers Stage-2 transition");
-  drawStepperControl(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(300), cy + S(4), S(300), S(42)),
-                     wBuf,
-                     []() { g_app.autoDraft.acc_warmup_half_c = (uint8_t)std::clamp<int>((int)g_app.autoDraft.acc_warmup_half_c - 2, 98, 176); },
-                     []() { g_app.autoDraft.acc_warmup_half_c = (uint8_t)std::clamp<int>((int)g_app.autoDraft.acc_warmup_half_c + 2, 98, 176); },
-                     g_app.autoDraft.acc_warmup_enable != 0U);
-  cy += rowH + gapY;
-
-  drawRowLabel(g, fBodyBold, fSub, cx, cy, lblW, rowH,
-               L"Warmup Stage-2 Fan & Airflow", L"Target blower speed & vent mode once engine coolant is warm");
-  {
-    const float halfCtrl = (ctrlW - S(10.0f)) * 0.5f;
-    drawStepperControl(g, fBody, Gdiplus::RectF(ctrlX, cy + S(4), halfCtrl, S(42)),
-                       formatAccFan(g_app.autoDraft.acc_warmup_fan),
-                       []() { g_app.autoDraft.acc_warmup_fan = (uint8_t)std::clamp<int>((int)g_app.autoDraft.acc_warmup_fan - 1, 0, 11); },
-                       []() { g_app.autoDraft.acc_warmup_fan = (uint8_t)std::clamp<int>((int)g_app.autoDraft.acc_warmup_fan + 1, 0, 11); },
-                       g_app.autoDraft.acc_warmup_enable != 0U);
-    uint8_t wAir = std::clamp<uint8_t>(g_app.autoDraft.acc_warmup_airflow, 0U, 6U);
-    drawStepperControl(g, fBody, Gdiplus::RectF(ctrlX + halfCtrl + S(10.0f), cy + S(4), halfCtrl, S(42)),
-                       kAirflowNames[wAir],
-                       []() { g_app.autoDraft.acc_warmup_airflow = (uint8_t)std::clamp<int>((int)g_app.autoDraft.acc_warmup_airflow - 1, 0, 6); },
-                       []() { g_app.autoDraft.acc_warmup_airflow = (uint8_t)std::clamp<int>((int)g_app.autoDraft.acc_warmup_airflow + 1, 0, 6); },
-                       g_app.autoDraft.acc_warmup_enable != 0U);
+          // 9. SAVE LED SETTINGS + RESET TO DEFAULTS
+          drawButton(g, fBodyBold, Gdiplus::RectF(cx, cy + S(4), S(260), S(46)),
+                     L"SAVE LED SETTINGS", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, false, true, actionSaveLeds);
+          drawButton(g, fBodyBold, Gdiplus::RectF(cx + S(274), cy + S(4), S(260), S(46)),
+                     L"RESET TO DEFAULTS", COL_BG_CTRL_HOVER, COL_AMBER, COL_TEXT_PRIMARY, false, true, actionResetLeds);
+          cy += S(50.0f);
+          return cy;
+        });
+    y += cardAH + S(18.0f);
   }
 
-  y += card2H + S(24.0f);
+  // CARD B: STANDALONE WIRELESS & PAIRING
+  {
+    const bool bleOn = (g_app.bleDraft.ble_enabled != 0U);
+    const std::wstring blePill   = bleOn ? L"BLE ON" : L"BLE OFF";
+    const Gdiplus::ARGB bleBg    = bleOn ? COL_EMERALD_BG : COL_AMBER_BG;
+    const Gdiplus::ARGB bleBdr   = bleOn ? COL_EMERALD : COL_AMBER;
+
+    const float cardBH = drawDynamicCard(
+        gTarget, gMeasure, contentX, y, contentW, COL_BORDER_CARD, S(1.3f),
+        g_app.p1BleExpanded ? S(20.0f) : S(14.0f),
+        [&](Gdiplus::Graphics &g) -> float {
+          float cy = y + S(16.0f);
+          renderAccordionHeader(
+              g, fHdr, fSub, fSubBold, cx, cy, cw, g_app.p1BleExpanded,
+              L"STANDALONE WIRELESS & PAIRING",
+              L"Open single-client BLE ELM327: auto-mutes whenever USB-C is active on a PC, and resumes 150 ms after unplug.",
+              COL_CYAN, blePill, bleBg, bleBdr, COL_TEXT_PRIMARY,
+              false, 0U, []() { g_app.p1BleExpanded = !g_app.p1BleExpanded; });
+          if (!g_app.p1BleExpanded) return cy;
+
+          drawRowLabel(g, fBodyBold, fSub, cx, cy, cw - S(210), rowH,
+                       L"Dongle Bluetooth (Standalone OBD-II)",
+                       L"Master radio toggle when unplugged from USB-C (recoverable via USB-C or 3s BOOT reset)");
+          drawPillToggle(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(190), cy + S(4), S(190), S(42)),
+                         g_app.bleDraft.ble_enabled != 0U, true, actionToggleDongleBluetooth);
+          cy += rowH + gapY;
+
+          drawRowLabel(g, fBodyBold, fSub, cx, cy, cw - S(280), rowH,
+                       L"Clear Saved Phone Pairings",
+                       L"Wipes bonded mobile BLE peers (clear_bonds = 2) and disconnects active ELM327 phone");
+          drawButton(g, fBodyBold, Gdiplus::RectF(ctrlX + ctrlW - S(260), cy + S(4), S(260), S(42)),
+                     L"UNPAIR ALL PHONES", COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY, false, true, actionUnpairPhones);
+          cy += rowH + S(12.0f);
+
+          const std::wstring warnStr =
+              L"NOTE: Bluetooth operates as Generic BLE ELM327 OBD-II diagnostics ONLY (telemetry & DTCs). "
+              L"Do NOT flash ECUs over Bluetooth — use a verified USB-C cable.";
+          const float warnH = std::max(S(46.0f), measureWrappedTextHeight(g, warnStr, fSubBold, cw - S(28.0f), S(24.0f)) + S(14.0f));
+          Gdiplus::RectF rcWarn(cx, cy, cw, warnH);
+          fillRoundRect(g, rcWarn, S(8.0f), COL_AMBER_BG, COL_AMBER, S(1.3f));
+          drawText(g, warnStr, fSubBold,
+                   Gdiplus::RectF(rcWarn.X + S(14), rcWarn.Y, rcWarn.Width - S(28), rcWarn.Height),
+                   COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter, false);
+          cy += warnH;
+          return cy;
+        });
+    y += cardBH + S(18.0f);
+  }
+
+  // CARD C: BUILT-IN USB-C CABLE TESTER
+  {
+    std::wstring cblPill  = L"READY";
+    Gdiplus::ARGB cblBg   = COL_BG_CTRL;
+    Gdiplus::ARGB cblBdr  = COL_TEAL;
+    if (g_app.cableRunning) {
+      cblPill = L"TESTING (" + std::to_wstring(g_app.cableDone) + L"/200)";
+      cblBg   = 0xFF122834;
+      cblBdr  = COL_CYAN;
+    } else if (g_app.cableRes.ran) {
+      if (g_app.cableRes.passed) {
+        cblPill = L"PASS (" + std::to_wstring(g_app.cableRes.frames_passed) + L"/200)";
+        cblBg   = COL_EMERALD_BG;
+        cblBdr  = COL_EMERALD;
+      } else if (g_app.cableRes.warn) {
+        cblPill = L"WARN (" + std::to_wstring(g_app.cableRes.frames_passed) + L"/200)";
+        cblBg   = COL_AMBER_BG;
+        cblBdr  = COL_AMBER;
+      } else {
+        cblPill = L"FAIL";
+        cblBg   = COL_DANGER_BG;
+        cblBdr  = COL_DANGER;
+      }
+    }
+
+    const float cardCH = drawDynamicCard(
+        gTarget, gMeasure, contentX, y, contentW, COL_BORDER_CARD, S(1.3f),
+        g_app.p1CableExpanded ? S(20.0f) : S(14.0f),
+        [&](Gdiplus::Graphics &g) -> float {
+          float cy = y + S(16.0f);
+          renderAccordionHeader(
+              g, fHdr, fSub, fSubBold, cx, cy, cw, g_app.p1CableExpanded,
+              L"BUILT-IN USB-C CABLE TESTER",
+              L"Streams 200 ascending COBS frames (32 B to 1024 B) with bidirectional CRC-16 & IEEE CRC-32 echo verification.",
+              COL_TEAL, cblPill, cblBg, cblBdr, COL_TEXT_PRIMARY,
+              false, 0U, []() { g_app.p1CableExpanded = !g_app.p1CableExpanded; });
+          if (!g_app.p1CableExpanded) return cy;
+
+          const float btnW = S(280.0f);
+          drawButton(g, fBodyBold, Gdiplus::RectF(cx, cy, btnW, S(46)),
+                     g_app.cableRunning ? L"TESTING CABLE..." : L"RUN USB-C CABLE TEST",
+                     COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, false,
+                     !g_app.busyWorker.load() && !g_app.tcm.isWorkerBusy(),
+                     actionRunCableTest);
+
+          Gdiplus::RectF rcProg(cx + btnW + S(18), cy + S(9), cw - btnW - S(18), S(28));
+          fillRoundRect(g, rcProg, S(8.0f), COL_BG_CTRL, COL_BORDER_CARD, S(1.0f));
+          float pct = g_app.cableRunning
+                          ? ((float)g_app.cableDone / (float)std::max(1U, g_app.cableTotal))
+                          : (g_app.cableRes.ran ? ((float)g_app.cableRes.frames_passed / 200.0f) : 0.0f);
+          if (pct > 0.0f) {
+            Gdiplus::ARGB pCol = g_app.cableRunning ? COL_CYAN
+                                                    : (g_app.cableRes.passed ? COL_EMERALD
+                                                                             : (g_app.cableRes.warn ? COL_AMBER : COL_DANGER));
+            fillRoundRect(g, Gdiplus::RectF(rcProg.X, rcProg.Y, std::max(S(14.0f), rcProg.Width * pct), rcProg.Height),
+                          S(8.0f), pCol);
+          }
+          wchar_t progTxt[64];
+          if (g_app.cableRunning) swprintf(progTxt, 64, L"%u / %u FRAMES", g_app.cableDone, g_app.cableTotal);
+          else if (g_app.cableRes.ran) swprintf(progTxt, 64, L"%u / 200 FRAMES COMPLETE", g_app.cableRes.frames_passed);
+          else swprintf(progTxt, 64, L"READY (200-FRAME BURST)");
+          drawText(g, progTxt, fSub, rcProg, COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
+          cy += S(58.0f);
+
+          {
+            const float boxW = (cw - S(24.0f)) / 3.0f;
+            const float boxH = S(58.0f);
+            Gdiplus::RectF b1(cx, cy, boxW, boxH);
+            Gdiplus::RectF b2(cx + boxW + S(12), cy, boxW, boxH);
+            Gdiplus::RectF b3(cx + (boxW + S(12)) * 2.0f, cy, boxW, boxH);
+            fillRoundRect(g, b1, S(8.0f), COL_BG_CTRL, COL_BORDER_SUBTLE);
+            fillRoundRect(g, b2, S(8.0f), COL_BG_CTRL, COL_BORDER_SUBTLE);
+            fillRoundRect(g, b3, S(8.0f), COL_BG_CTRL, COL_BORDER_SUBTLE);
+
+            wchar_t v1[96] = L"— / 200  (0 CRC Errors)";
+            wchar_t v2[96] = L"Min — / Avg — / Max — ms";
+            wchar_t v3[96] = L"— KB/s";
+            if (g_app.cableRes.ran) {
+              swprintf(v1, 96, L"%u / %u  (%u CRC Errors)", g_app.cableRes.frames_passed, g_app.cableRes.frames_total, g_app.cableRes.crc_errors);
+              swprintf(v2, 96, L"%.2f / %.2f / %.2f ms", g_app.cableRes.min_rtt_ms, g_app.cableRes.avg_rtt_ms, g_app.cableRes.max_rtt_ms);
+              swprintf(v3, 96, L"%.1f KB/s", g_app.cableRes.throughput_kbps);
+            }
+
+            drawText(g, L"FRAMES PASSED & CRC", fSub, Gdiplus::RectF(b1.X + S(12), b1.Y + S(5), b1.Width - S(20), S(18)), COL_TEXT_SECONDARY);
+            drawText(g, v1, fBodyBold, Gdiplus::RectF(b1.X + S(12), b1.Y + S(25), b1.Width - S(20), S(26)), COL_TEXT_PRIMARY);
+
+            drawText(g, L"ROUND-TRIP LATENCY (MIN / AVG / MAX)", fSub, Gdiplus::RectF(b2.X + S(12), b2.Y + S(5), b2.Width - S(20), S(18)), COL_TEXT_SECONDARY);
+            drawText(g, v2, fBodyBold, Gdiplus::RectF(b2.X + S(12), b2.Y + S(25), b2.Width - S(20), S(26)), COL_TEXT_PRIMARY);
+
+            drawText(g, L"BIDIRECTIONAL THROUGHPUT", fSub, Gdiplus::RectF(b3.X + S(12), b3.Y + S(5), b3.Width - S(20), S(18)), COL_TEXT_SECONDARY);
+            drawText(g, v3, fBodyBold, Gdiplus::RectF(b3.X + S(12), b3.Y + S(25), b3.Width - S(20), S(26)), COL_TEXT_PRIMARY);
+          }
+          cy += S(68.0f);
+
+          Gdiplus::RectF rcVerd(cx, cy, cw, S(44.0f));
+          Gdiplus::ARGB vBg  = COL_BG_CTRL;
+          Gdiplus::ARGB vBdr = COL_BORDER_SUBTLE;
+          Gdiplus::ARGB vTxt = COL_TEXT_SECONDARY;
+          std::wstring vStr  = L"Click RUN USB-C CABLE TEST before ECU / SPS flashing to verify data pairs & latency.";
+          if (g_app.cableRes.ran) {
+            vStr = g_app.cableRes.verdict;
+            if (g_app.cableRes.passed)      { vBg = COL_EMERALD_BG; vBdr = COL_EMERALD; vTxt = COL_TEXT_PRIMARY; }
+            else if (g_app.cableRes.warn)   { vBg = COL_AMBER_BG;   vBdr = COL_AMBER;   vTxt = COL_TEXT_PRIMARY; }
+            else                            { vBg = COL_DANGER_BG;  vBdr = COL_DANGER;  vTxt = COL_TEXT_PRIMARY; }
+          }
+          fillRoundRect(g, rcVerd, S(8.0f), vBg, vBdr, S(1.3f));
+          drawText(g, vStr, fBodyBold, rcVerd, vTxt, Gdiplus::StringAlignmentCenter);
+          cy += S(44.0f);
+          return cy;
+        });
+    y += cardCH + S(24.0f);
+  }
+
   return y - startY;
 }
 
 // ----------------------------------------------------------------------------
 // PAGE 3: COMMERCIAL WINDOWS INSTALLER, NATIVE D-PDU, K-LINE, GPIO0 VBAT & .BIN
 // ----------------------------------------------------------------------------
-float renderPage3Content(Gdiplus::Graphics &g, float contentX, float startY, float contentW,
+float renderPage3Content(Gdiplus::Graphics &gTarget, float contentX, float startY, float contentW,
                          Gdiplus::Font *fHdr, Gdiplus::Font *fBody, Gdiplus::Font *fBodyBold,
                          Gdiplus::Font *fSub, Gdiplus::Font *fSubBold) {
+  Gdiplus::Bitmap measureBmp(1, 1, PixelFormat32bppARGB);
+  Gdiplus::Graphics gMeasure(&measureBmp);
+  gMeasure.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+  gMeasure.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+
   float y = startY;
   const float pad = S(22.0f);
   const float cx  = contentX + pad;
   const float cw  = contentW - pad * 2.0f;
 
+  renderPageTopSubBar(
+      gTarget, fSubBold, fBodyBold, contentX, y, contentW,
+      L"32-Bit SAE J2534-1/2 + ISO 22900-2 Tech2Win D-PDU Drivers, Saab K-Line Routing, GPIO0 VBAT & ESP32-C6 Firmware.",
+      COL_CYAN,
+      []() { g_app.p5DiagExpanded = g_app.p5KlineExpanded = g_app.p5VbatExpanded = g_app.p5FwExpanded = true; },
+      []() {
+        g_app.p5DiagExpanded = g_app.p5KlineExpanded = g_app.p5VbatExpanded = g_app.p5FwExpanded = false;
+        g_app.fastInitEditing = g_app.r1Editing = g_app.r2Editing = false;
+      },
+      manual_ui::MAN_CH_USBC_BLE_YIELD);
+
+  const bool allDriversOk = g_app.j2534Status.registered && g_app.j2534Status.dpdu_registered;
+  const bool canRunDriver = !g_app.busyWorker.load() && !g_app.tcm.isWorkerBusy();
+
   // --------------------------------------------------------------------------
-  // v2.1.0 SAFETY NOTE BANNER
+  // TOP HERO CARD (ALWAYS VISIBLE): S(62.0f) 1-CLICK WINDOWS DRIVER INSTALLER
   // --------------------------------------------------------------------------
   {
-    Gdiplus::RectF rcSafe(contentX, y, contentW, S(46.0f));
-    fillRoundRect(g, rcSafe, S(9.0f), COL_DANGER_BG, COL_DANGER, S(1.5f));
-    drawText(g,
-             L"v2.1.0 SAFETY NOTE: Do NOT use for ECU flashing until live in-car Tech2Win / J2534 stress testing is completed.",
-             fBodyBold, Gdiplus::RectF(rcSafe.X + S(14), rcSafe.Y, rcSafe.Width - S(28), rcSafe.Height),
-             COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
-    y += S(58.0f);
+    const float heroH = drawDynamicCard(
+        gTarget, gMeasure, contentX, y, contentW,
+        allDriversOk ? COL_EMERALD : COL_CYAN, S(1.5f), S(18.0f),
+        [&](Gdiplus::Graphics &g) -> float {
+          float cy = y + S(16.0f);
+          renderCardHeader(
+              g, fHdr, fSub, cx, cy, cw,
+              L"ONE-CLICK WINDOWS DRIVER & STUDIO SUITE INSTALLER",
+              L"Registers 32-bit GunkDongleJ2534.dll (WOW64 PassThruSupport.04.04) + 32-bit GunkDongleDPDU.dll (Tech2Win ISO 22900-2 D-PDU).",
+              allDriversOk ? COL_EMERALD : COL_CYAN,
+              allDriversOk ? L"DRIVERS REGISTERED" : L"ACTION RECOMMENDED");
+
+          drawButton(g, fHdr, Gdiplus::RectF(cx, cy, cw, S(62.0f)),
+                     L"INSTALL APP & WINDOWS DRIVERS (32-BIT J2534 + TECH2WIN D-PDU)",
+                     COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
+                     false, canRunDriver, []() { actionInstallJ2534(true); });
+          cy += S(70.0f);
+
+          Gdiplus::RectF rcReg(cx, cy, cw, S(48.0f));
+          fillRoundRect(g, rcReg, S(8.0f), COL_BG_CTRL,
+                        allDriversOk ? COL_EMERALD : COL_AMBER, S(1.1f));
+          std::wstring regLine1;
+          if (allDriversOk) {
+            wchar_t rbuf[256];
+            swprintf(rbuf, 256,
+                     L"J2534: REGISTERED (v%ls)   •   TECH2WIN D-PDU: REGISTERED (%ls)   •   K-Line: %ls",
+                     g_app.j2534Status.dll_version.c_str(),
+                     g_app.j2534Status.dpdu_root_path.c_str(),
+                     g_app.j2534Status.kline_reg_enabled ? L"ON (1)" : L"CAN-ONLY (0)");
+            regLine1 = rbuf;
+          } else {
+            regLine1 = L"WINDOWS DRIVERS NOT FULLY REGISTERED  •  Click the large green hero button above to install 32-bit J2534 + Tech2Win D-PDU.";
+          }
+          drawText(g, regLine1, fSubBold,
+                   Gdiplus::RectF(rcReg.X + S(14), rcReg.Y, rcReg.Width - S(28), rcReg.Height),
+                   allDriversOk ? COL_EMERALD : COL_AMBER);
+          cy += S(48.0f);
+          return cy;
+        });
+    y += heroH + S(16.0f);
   }
 
   // --------------------------------------------------------------------------
-  // CARD A: COMMERCIAL WINDOWS APP, 32-BIT J2534 & NATIVE TECH2WIN D-PDU INSTALLER
+  // ACCORDION 1: DRIVER SELF-TEST PROBE & UNINSTALL (Default collapsed)
   // --------------------------------------------------------------------------
-  const float cardAH = S(428.0f);
-  fillRoundRect(g, Gdiplus::RectF(contentX, y, contentW, cardAH), S(11.0f), COL_BG_CARD, COL_BORDER_CARD, S(1.3f));
-  float cy = y + S(18.0f);
-  renderCardHeader(g, fHdr, fSub, cx, cy, cw,
-                   L"WINDOWS APP, 32-BIT J2534 & NATIVE TECH2WIN D-PDU (GunkDongleDPDU.dll) INSTALLER",
-                   L"Installs Studio to Program Files (x86) + Shortcuts, and GunkDongleJ2534.dll + GunkDongleDPDU.dll + gunk_pdu_root.xml (43 chars).",
-                   COL_EMERALD);
-
-  // Unified App + J2534 + D-PDU Registry Detection Info Box
   {
-    const bool allOk = g_app.j2534Status.app_installed && g_app.j2534Status.registered && g_app.j2534Status.dpdu_registered;
-    Gdiplus::RectF rcReg(cx, cy, cw, S(58.0f));
-    fillRoundRect(g, rcReg, S(8.0f), COL_BG_CTRL,
-                  allOk ? COL_EMERALD : (g_app.j2534Status.registered ? COL_AMBER : COL_BORDER_CARD), S(1.1f));
+    std::wstring diagPill = g_app.j2534Testing ? L"TESTING..."
+                          : (g_app.j2534Res.ran ? (g_app.j2534Res.passed ? L"PROBE PASS" : L"PROBE CHECK")
+                          : (allDriversOk ? L"J2534 + D-PDU OK" : L"NEEDS INSTALL"));
+    const float cardAH = drawDynamicCard(
+        gTarget, gMeasure, contentX, y, contentW, COL_BORDER_CARD, S(1.3f),
+        g_app.p5DiagExpanded ? S(20.0f) : S(14.0f),
+        [&](Gdiplus::Graphics &g) -> float {
+          float cy = y + S(16.0f);
+          renderAccordionHeader(
+              g, fHdr, fSub, fSubBold, cx, cy, cw, g_app.p5DiagExpanded,
+              L"DRIVER VERIFICATION PROBE (32-BIT WOW64) & UNINSTALL",
+              L"Runs live 32-bit GunkDongleJ2534Probe32.exe self-test across PassThru + ISO 22900-2 Tech2Win D-PDU.",
+              COL_EMERALD, diagPill,
+              allDriversOk ? COL_EMERALD_BG : COL_AMBER_BG,
+              allDriversOk ? COL_EMERALD    : COL_AMBER,
+              COL_TEXT_PRIMARY, false, 0U,
+              []() { g_app.p5DiagExpanded = !g_app.p5DiagExpanded; });
+          if (!g_app.p5DiagExpanded) return cy;
 
-    std::wstring regLine1;
-    if (g_app.j2534Status.registered && g_app.j2534Status.dpdu_registered) {
-      wchar_t rbuf[256];
-      swprintf(rbuf, 256,
-               L"APP: %ls   •   J2534: v%ls   •   TECH2WIN D-PDU: REGISTERED (%u/129 chars)   •   K-Line: %ls",
-               g_app.j2534Status.app_installed ? L"INSTALLED" : L"PORTABLE",
-               g_app.j2534Status.dll_version.c_str(),
-               (unsigned)g_app.j2534Status.dpdu_root_path.size(),
-               g_app.j2534Status.kline_reg_enabled ? L"ON (1)" : L"CAN-ONLY (0)");
-      regLine1 = rbuf;
-    } else if (g_app.j2534Status.registered) {
-      regLine1 = L"J2534: REGISTERED (v" + g_app.j2534Status.dll_version +
-                 L")   •   TECH2WIN D-PDU: NOT REGISTERED (Click INSTALL APP & DRIVERS TO WINDOWS)";
-    } else {
-      regLine1 = L"STATUS:  NOT INSTALLED   (Click INSTALL APP & DRIVERS TO WINDOWS for 1-click commercial setup)";
-    }
+          {
+            const float b1W = cw - S(210.0f);
+            const float b2W = S(198.0f);
+            drawButton(g, fBodyBold, Gdiplus::RectF(cx, cy, b1W, S(44)),
+                       g_app.j2534Testing ? L"TESTING J2534 + D-PDU..." : L"TEST DRIVERS (J2534 + TECH2WIN D-PDU)",
+                       0xFF12303B, COL_CYAN, COL_TEXT_PRIMARY,
+                       false, canRunDriver, actionRunJ2534LiveTest);
+            drawButton(g, fBodyBold, Gdiplus::RectF(cx + b1W + S(12), cy, b2W, S(44)),
+                       L"UNINSTALL DRIVERS", COL_BG_CTRL_HOVER, COL_BORDER_CARD, COL_TEXT_PRIMARY,
+                       false, canRunDriver, []() { actionInstallJ2534(false); });
+          }
+          cy += S(54.0f);
 
-    std::wstring regLine2;
-    if (g_app.j2534Status.registered && g_app.j2534Status.dpdu_registered) {
-      regLine2 = L"Root XML: " + g_app.j2534Status.dpdu_root_path + L"   •   App: " + g_app.j2534Status.app_exe_path;
-      if (g_app.j2534Status.mdi_backup_present) {
-        regLine2 += L"   (GM MDI Backup Saved)";
-      }
-    } else if (!g_app.j2534Status.dpdu_root_path.empty()) {
-      regLine2 = L"Current D-PDU API Root File (will be backed up automatically): " + g_app.j2534Status.dpdu_root_path;
-    } else {
-      regLine2 = L"Targets: C:\\Program Files (x86)\\Sanderson Tech\\Gunk Dongle Studio\\ + C:\\ProgramData\\GunkDongle\\";
-    }
+          {
+            Gdiplus::RectF rcLog(cx, cy, cw, S(168.0f));
+            fillRoundRect(g, rcLog, S(8.0f), COL_BG_CTRL, COL_BORDER_SUBTLE, S(1.0f));
+            if (!g_app.j2534Res.ran) {
+              drawText(g,
+                       L"Ready to verify 32-bit WOW64 J2534 + Native Tech2Win D-PDU chain:\n"
+                       L"  1. Studio auto-yields COM port (<25 ms via Local\\GunkDongleYieldComPort)\n"
+                       L"  2. Tests 32-bit GunkDongleJ2534.dll: Dual Raw CAN (HS 500k + SW 33.3k 0x8008) + MS-CAN 0x030B clean reject + 0x100 DLC-0 HVWU\n"
+                       L"  3. Tests 32-bit GunkDongleDPDU.dll: gunk_pdu_root.xml (43 chars) -> 88 ISO ObjectIds -> Gunk_Dongle == 0x8063 AVAIL",
+                       fSub, Gdiplus::RectF(rcLog.X + S(14), rcLog.Y + S(12), rcLog.Width - S(28), rcLog.Height - S(24)),
+                       COL_TEXT_SECONDARY, Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentNear, false);
+            } else {
+              float ly = rcLog.Y + S(7.0f);
+              const size_t maxLines = 8U;
+              const size_t startIdx = (g_app.j2534Res.lines.size() > maxLines)
+                                          ? (g_app.j2534Res.lines.size() - maxLines)
+                                          : 0U;
+              for (size_t i = startIdx; i < g_app.j2534Res.lines.size(); ++i) {
+                const auto &ln = g_app.j2534Res.lines[i];
+                Gdiplus::ARGB lCol = COL_TEXT_PRIMARY;
+                if (ln.rfind(L"[OK]", 0) == 0)        lCol = COL_EMERALD;
+                else if (ln.rfind(L"[WARN]", 0) == 0) lCol = COL_AMBER;
+                else if (ln.rfind(L"[FAIL]", 0) == 0) lCol = COL_DANGER;
+                drawText(g, ln, fSub, Gdiplus::RectF(rcLog.X + S(12), ly, rcLog.Width - S(24), S(19)), lCol);
+                ly += S(19.2f);
+              }
+            }
+          }
+          cy += S(176.0f);
 
-    drawText(g, regLine1, fBodyBold, Gdiplus::RectF(rcReg.X + S(14), rcReg.Y + S(5), rcReg.Width - S(28), S(24)),
-             allOk ? COL_EMERALD : COL_AMBER);
-    drawText(g, regLine2, fSub, Gdiplus::RectF(rcReg.X + S(14), rcReg.Y + S(31), rcReg.Width - S(28), S(21)),
-             COL_TEXT_SECONDARY);
+          Gdiplus::RectF rcJv(cx, cy, cw, S(42.0f));
+          Gdiplus::ARGB vBg  = COL_BG_CTRL;
+          Gdiplus::ARGB vBdr = COL_BORDER_SUBTLE;
+          std::wstring vStr  = L"Click TEST DRIVERS to verify both 32-bit GunkDongleJ2534.dll and 32-bit Native GunkDongleDPDU.dll.";
+          if (g_app.j2534Res.ran) {
+            vStr = g_app.j2534Res.verdict;
+            if (g_app.j2534Testing)              { vBg = 0xFF122834;     vBdr = COL_CYAN; }
+            else if (g_app.j2534Res.vehicle_live){ vBg = COL_EMERALD_BG; vBdr = COL_EMERALD; }
+            else if (g_app.j2534Res.passed)      { vBg = COL_AMBER_BG;   vBdr = COL_AMBER; }
+            else                                 { vBg = COL_DANGER_BG;  vBdr = COL_DANGER; }
+          }
+          fillRoundRect(g, rcJv, S(8.0f), vBg, vBdr, S(1.3f));
+          drawText(g, vStr, fBodyBold, rcJv, COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
+          cy += S(42.0f);
+          return cy;
+        });
+    y += cardAH + S(18.0f);
   }
-  cy += S(68.0f);
-
-  // 3 Action Buttons: INSTALL APP & DRIVERS TO WINDOWS | UNINSTALL | TEST DRIVERS
-  {
-    const float b1W = S(364.0f);
-    const float b2W = S(188.0f);
-    const float b3W = cw - b1W - b2W - S(24.0f);
-    drawButton(g, fBodyBold, Gdiplus::RectF(cx, cy, b1W, S(44)),
-               L"INSTALL APP & DRIVERS TO WINDOWS", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
-               false, !g_app.busyWorker.load(), []() { actionInstallJ2534(true); });
-    drawButton(g, fBodyBold, Gdiplus::RectF(cx + b1W + S(12), cy, b2W, S(44)),
-               L"UNINSTALL", COL_BG_CTRL_HOVER, COL_BORDER_CARD, COL_TEXT_PRIMARY,
-               false, !g_app.busyWorker.load(), []() { actionInstallJ2534(false); });
-    drawButton(g, fBodyBold, Gdiplus::RectF(cx + b1W + b2W + S(24), cy, b3W, S(44)),
-               g_app.j2534Testing ? L"TESTING J2534 + D-PDU..." : L"TEST DRIVERS (J2534 + TECH2WIN D-PDU)",
-               0xFF12303B, COL_CYAN, COL_TEXT_PRIMARY,
-               false, !g_app.busyWorker.load(), actionRunJ2534LiveTest);
-  }
-  cy += S(54.0f);
-
-  // Multi-line J2534 + D-PDU Live Transcript Box
-  {
-    Gdiplus::RectF rcLog(cx, cy, cw, S(168.0f));
-    fillRoundRect(g, rcLog, S(8.0f), COL_BG_CTRL, COL_BORDER_SUBTLE, S(1.0f));
-    if (!g_app.j2534Res.ran) {
-      drawText(g,
-               L"Ready to verify 32-bit WOW64 J2534 + Native Tech2Win D-PDU chain:\n"
-               L"  1. Studio auto-yields COM port (<25 ms via Local\\GunkDongleYieldComPort)\n"
-               L"  2. Tests 32-bit GunkDongleJ2534.dll: Dual Raw CAN (HS 500k + SW 33.3k 0x8008) + MS-CAN 0x030B clean reject + 0x100 DLC-0 HVWU\n"
-               L"  3. Tests 32-bit GunkDongleDPDU.dll: gunk_pdu_root.xml (43 chars) -> 88 ISO ObjectIds -> Gunk_Dongle == 0x8063 AVAIL",
-               fSub, Gdiplus::RectF(rcLog.X + S(14), rcLog.Y + S(12), rcLog.Width - S(28), rcLog.Height - S(24)),
-               COL_TEXT_SECONDARY, Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentNear, false);
-    } else {
-      float ly = rcLog.Y + S(7.0f);
-      const size_t maxLines = 8U;
-      const size_t startIdx = (g_app.j2534Res.lines.size() > maxLines)
-                                  ? (g_app.j2534Res.lines.size() - maxLines)
-                                  : 0U;
-      for (size_t i = startIdx; i < g_app.j2534Res.lines.size(); ++i) {
-        const auto &ln = g_app.j2534Res.lines[i];
-        Gdiplus::ARGB lCol = COL_TEXT_PRIMARY;
-        if (ln.rfind(L"[OK]", 0) == 0)        lCol = COL_EMERALD;
-        else if (ln.rfind(L"[WARN]", 0) == 0) lCol = COL_AMBER;
-        else if (ln.rfind(L"[FAIL]", 0) == 0) lCol = COL_DANGER;
-        drawText(g, ln, fSub, Gdiplus::RectF(rcLog.X + S(12), ly, rcLog.Width - S(24), S(19)), lCol);
-        ly += S(19.2f);
-      }
-    }
-  }
-  cy += S(176.0f);
-
-  // Driver Verdict Banner
-  {
-    Gdiplus::RectF rcJv(cx, cy, cw, S(42.0f));
-    Gdiplus::ARGB vBg  = COL_BG_CTRL;
-    Gdiplus::ARGB vBdr = COL_BORDER_SUBTLE;
-    std::wstring vStr  = L"Click TEST DRIVERS to verify both 32-bit GunkDongleJ2534.dll and 32-bit Native GunkDongleDPDU.dll.";
-    if (g_app.j2534Res.ran) {
-      vStr = g_app.j2534Res.verdict;
-      if (g_app.j2534Testing)              { vBg = 0xFF122834;     vBdr = COL_CYAN; }
-      else if (g_app.j2534Res.vehicle_live){ vBg = COL_EMERALD_BG; vBdr = COL_EMERALD; }
-      else if (g_app.j2534Res.passed)      { vBg = COL_AMBER_BG;   vBdr = COL_AMBER; }
-      else                                 { vBg = COL_DANGER_BG;  vBdr = COL_DANGER; }
-    }
-    fillRoundRect(g, rcJv, S(8.0f), vBg, vBdr, S(1.3f));
-    drawText(g, vStr, fBodyBold, rcJv, COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
-  }
-
-  y += cardAH + S(18.0f);
 
   // --------------------------------------------------------------------------
-  // CARD B: SAAB K-LINE PIN 7 / PIN 8 ROUTING & D-PDU LOG (gunkdongle.ini)
+  // ACCORDION 2: SAAB K-LINE PIN 7 / PIN 8 ROUTING & D-PDU LOG (Default collapsed)
   // --------------------------------------------------------------------------
-  const float cardBH = S(268.0f);
-  fillRoundRect(g, Gdiplus::RectF(contentX, y, contentW, cardBH), S(11.0f), COL_BG_CARD, COL_BORDER_CARD, S(1.3f));
-  cy = y + S(18.0f);
-  renderCardHeader(g, fHdr, fSub, cx, cy, cw,
-                   L"SAAB K-LINE PIN 7 / PIN 8 ROUTING & D-PDU LOG  •  C:\\ProgramData\\GunkDongle\\gunkdongle.ini",
-                   L"Out-of-the-box default auto-switches Saab OG9-3 / OG9-5 Pin 7 (DICE/Engine) & Pin 8 (0x28 ABS/ESP, 0x70 AHL).",
-                   COL_CYAN);
-
-  // Row 1: K-Line Hardware / Routing Profile Dropdown
   {
-    const float lblW = S(210.0f);
-    drawText(g, L"Hardware / Routing Profile", fBodyBold, Gdiplus::RectF(cx, cy, lblW, S(42)), COL_TEXT_PRIMARY);
-    Gdiplus::RectF rcProf(cx + lblW + S(12), cy, cw - lblW - S(12), S(42));
-    std::wstring profTxt = std::wstring(kKlineProfileLabels[std::clamp(g_app.dpduDraft.profile, 0, 3)]) + L"  ▾";
-    drawButton(g, fBodyBold, rcProf, profTxt, COL_BG_CTRL, COL_CYAN, COL_TEXT_PRIMARY,
-               false, !g_app.busyWorker.load(), [rcProf]() {
-                 openKlineProfilePopupMenu((int)rcProf.X, (int)(rcProf.Y + rcProf.Height));
-               });
-  }
-  cy += S(52.0f);
+    static const wchar_t *kShortProf[4] = {L"SAAB AUTO P7/P8", L"CAN-ONLY", L"FORCE PIN 7", L"CUSTOM PINS"};
+    std::wstring klPill = kShortProf[std::clamp(g_app.dpduDraft.profile, 0, 3)];
+    const float cardBH = drawDynamicCard(
+        gTarget, gMeasure, contentX, y, contentW, COL_BORDER_CARD, S(1.3f),
+        g_app.p5KlineExpanded ? S(20.0f) : S(14.0f),
+        [&](Gdiplus::Graphics &g) -> float {
+          float cy = y + S(16.0f);
+          renderAccordionHeader(
+              g, fHdr, fSub, fSubBold, cx, cy, cw, g_app.p5KlineExpanded,
+              L"SAAB K-LINE PIN 7 / PIN 8 ROUTING & D-PDU LOG",
+              L"Out-of-the-box default auto-switches Saab OG9-3 / OG9-5 Pin 7 (DICE/Engine) & Pin 8 (0x28 ABS/ESP, 0x70 AHL).",
+              COL_CYAN, klPill, COL_BG_CTRL, COL_CYAN, COL_TEXT_PRIMARY, false, 0U,
+              []() {
+                g_app.p5KlineExpanded = !g_app.p5KlineExpanded;
+                if (!g_app.p5KlineExpanded) g_app.fastInitEditing = false;
+              });
+          if (!g_app.p5KlineExpanded) return cy;
 
-  // Row 2: Pin 7 / Pin 8 / Pins 7+8 Map + FastInitPins Inline Editor
-  {
-    const float colW = (cw - S(30.0f)) / 4.0f;
-    auto drawPinMapBox = [&](int slotIdx, const wchar_t *askLbl, int &pinField) {
-      float bx = cx + (float)slotIdx * (colW + S(10.0f));
-      drawText(g, askLbl, fSubBold, Gdiplus::RectF(bx, cy, colW, S(18)), COL_TEXT_SECONDARY);
-      drawStepperControl(
-          g, fSubBold, Gdiplus::RectF(bx, cy + S(20), colW, S(38)),
-          formatKlinePinChoice(pinField),
-          [&pinField]() {
-            g_app.dpduDraft.profile           = KLINE_PROF_CUSTOM;
-            g_app.dpduDraft.kline_reg_enabled = true;
-            pinField                          = cycleKlinePinChoice(pinField, -1);
-            j2534::saveDpduConfig(g_app.dpduDraft);
-            setStatus(L"Updated custom K-Line pin mapping in C:\\ProgramData\\GunkDongle\\gunkdongle.ini.", COL_TEAL);
-          },
-          [&pinField]() {
-            g_app.dpduDraft.profile           = KLINE_PROF_CUSTOM;
-            g_app.dpduDraft.kline_reg_enabled = true;
-            pinField                          = cycleKlinePinChoice(pinField, +1);
-            j2534::saveDpduConfig(g_app.dpduDraft);
-            setStatus(L"Updated custom K-Line pin mapping in C:\\ProgramData\\GunkDongle\\gunkdongle.ini.", COL_TEAL);
-          },
-          true);
-    };
+          {
+            const float lblW = S(210.0f);
+            drawText(g, L"Hardware / Routing Profile", fBodyBold, Gdiplus::RectF(cx, cy, lblW, S(42)), COL_TEXT_PRIMARY);
+            Gdiplus::RectF rcProf(cx + lblW + S(12), cy, cw - lblW - S(12), S(42));
+            std::wstring profTxt = std::wstring(kKlineProfileLabels[std::clamp(g_app.dpduDraft.profile, 0, 3)]) + L"  ▾";
+            drawButton(g, fBodyBold, rcProf, profTxt, COL_BG_CTRL, COL_CYAN, COL_TEXT_PRIMARY,
+                       false, !g_app.busyWorker.load() && !g_app.tcm.isWorkerBusy(), [rcProf]() {
+                         openKlineProfilePopupMenu((int)rcProf.X, (int)(rcProf.Y + rcProf.Height));
+                       });
+          }
+          cy += S(52.0f);
 
-    drawPinMapBox(0, L"Tech2Win Asks Pin 7 ->",    g_app.dpduDraft.pin7);
-    drawPinMapBox(1, L"Tech2Win Asks Pin 8 ->",    g_app.dpduDraft.pin8);
-    drawPinMapBox(2, L"Tech2Win Asks Pins 7+8 ->", g_app.dpduDraft.pin7and8);
+          {
+            const float colW = (cw - S(30.0f)) / 4.0f;
+            auto drawPinMapBox = [&](int slotIdx, const wchar_t *askLbl, int &pinField) {
+              float bx = cx + (float)slotIdx * (colW + S(10.0f));
+              drawText(g, askLbl, fSubBold, Gdiplus::RectF(bx, cy, colW, S(18)), COL_TEXT_SECONDARY);
+              drawStepperControl(
+                  g, fSubBold, Gdiplus::RectF(bx, cy + S(20), colW, S(38)),
+                  formatKlinePinChoice(pinField),
+                  [&pinField]() {
+                    g_app.dpduDraft.profile           = KLINE_PROF_CUSTOM;
+                    g_app.dpduDraft.kline_reg_enabled = true;
+                    pinField                          = cycleKlinePinChoice(pinField, -1);
+                    j2534::saveDpduConfig(g_app.dpduDraft);
+                    setStatus(L"Updated custom K-Line pin mapping in C:\\ProgramData\\GunkDongle\\gunkdongle.ini.", COL_TEAL);
+                  },
+                  [&pinField]() {
+                    g_app.dpduDraft.profile           = KLINE_PROF_CUSTOM;
+                    g_app.dpduDraft.kline_reg_enabled = true;
+                    pinField                          = cycleKlinePinChoice(pinField, +1);
+                    j2534::saveDpduConfig(g_app.dpduDraft);
+                    setStatus(L"Updated custom K-Line pin mapping in C:\\ProgramData\\GunkDongle\\gunkdongle.ini.", COL_TEAL);
+                  },
+                  true);
+            };
 
-    // Column 4: FastInitPins (e.g. 24:8 28:8 70:8)
-    const float fx = cx + 3.0f * (colW + S(10.0f));
-    drawText(g, L"FastInitPins (Addr:Pin)", fSubBold, Gdiplus::RectF(fx, cy, colW, S(18)), COL_TEXT_SECONDARY);
-    Gdiplus::RectF rcFi(fx, cy + S(20), colW, S(38));
-    fillRoundRect(g, rcFi, S(7.0f), COL_BG_CTRL,
-                  g_app.fastInitEditing ? COL_CYAN : COL_BORDER_CARD,
-                  g_app.fastInitEditing ? S(1.8f) : S(1.1f));
-    std::wstring dispFi = g_app.fastInitEditing
-                              ? (g_app.fastInitEditBuf + L"|")
-                              : (g_app.fastInitEditBuf.empty() ? L"(empty / off)" : g_app.fastInitEditBuf);
-    drawText(g, dispFi, fSubBold, Gdiplus::RectF(rcFi.X + S(10), rcFi.Y, rcFi.Width - S(20), rcFi.Height),
-             g_app.fastInitEditBuf.empty() && !g_app.fastInitEditing ? COL_TEXT_MUTED : COL_TEXT_PRIMARY);
-    registerHit(rcFi, false, []() {
-      g_app.hexEditing                  = false;
-      g_app.r1Editing                   = false;
-      g_app.r2Editing                   = false;
-      g_app.fastInitEditing             = true;
-      g_app.dpduDraft.profile           = KLINE_PROF_CUSTOM;
-      g_app.dpduDraft.kline_reg_enabled = true;
-      setStatus(L"Editing FastInitPins (format: hex:pin, e.g. 24:8 28:8 70:8 — press Enter to save to gunkdongle.ini).", COL_CYAN);
-    }, HIT_FASTINIT_INPUT);
-  }
-  cy += S(68.0f);
+            drawPinMapBox(0, L"Tech2Win Asks Pin 7 ->",    g_app.dpduDraft.pin7);
+            drawPinMapBox(1, L"Tech2Win Asks Pin 8 ->",    g_app.dpduDraft.pin8);
+            drawPinMapBox(2, L"Tech2Win Asks Pins 7+8 ->", g_app.dpduDraft.pin7and8);
 
-  // Row 3: Tech2Win D-PDU Debug Log Toggle + [ OPEN D-PDU DEBUG LOG ] Button
-  {
-    drawRowLabel(g, fBodyBold, fSub, cx, cy, cw - S(430.0f), S(46.0f),
-                 L"Write Tech2Win D-PDU Debug Log (C:\\ProgramData\\GunkDongle\\dpdu_debug.log)",
-                 L"Records ISO 22900-2 link setup, K-Line Fast/5-Baud inits, and GMLAN frames for troubleshooting");
-    drawPillToggle(g, fBodyBold, Gdiplus::RectF(cx + cw - S(414.0f), cy + S(2), S(176.0f), S(42.0f)),
-                   g_app.dpduDraft.write_log, true, [](bool on) {
-                     g_app.dpduDraft.write_log = on;
-                     j2534::saveDpduConfig(g_app.dpduDraft);
-                     setStatus(on ? L"Enabled D-PDU Debug Log -> C:\\ProgramData\\GunkDongle\\dpdu_debug.log"
-                                  : L"Disabled D-PDU Debug Log in C:\\ProgramData\\GunkDongle\\gunkdongle.ini",
-                               COL_TEAL);
-                   });
-    drawButton(g, fBodyBold, Gdiplus::RectF(cx + cw - S(224.0f), cy + S(2), S(224.0f), S(42.0f)),
-               L"OPEN D-PDU LOG", COL_BG_CTRL_HOVER, COL_BORDER_CARD, COL_TEXT_PRIMARY,
-               false, true, actionOpenTech2WinLog);
-  }
+            const float fx = cx + 3.0f * (colW + S(10.0f));
+            drawText(g, L"FastInitPins (Addr:Pin)", fSubBold, Gdiplus::RectF(fx, cy, colW, S(18)), COL_TEXT_SECONDARY);
+            Gdiplus::RectF rcFi(fx, cy + S(20), colW, S(38));
+            fillRoundRect(g, rcFi, S(7.0f), COL_BG_CTRL,
+                          g_app.fastInitEditing ? COL_CYAN : COL_BORDER_CARD,
+                          g_app.fastInitEditing ? S(1.8f) : S(1.1f));
+            std::wstring dispFi = g_app.fastInitEditing
+                                      ? (g_app.fastInitEditBuf + L"|")
+                                      : (g_app.fastInitEditBuf.empty() ? L"(empty / off)" : g_app.fastInitEditBuf);
+            drawText(g, dispFi, fSubBold, Gdiplus::RectF(rcFi.X + S(10), rcFi.Y, rcFi.Width - S(20), rcFi.Height),
+                     g_app.fastInitEditBuf.empty() && !g_app.fastInitEditing ? COL_TEXT_MUTED : COL_TEXT_PRIMARY);
+            registerHit(rcFi, false, []() {
+              g_app.hexEditing                  = false;
+              g_app.r1Editing                   = false;
+              g_app.r2Editing                   = false;
+              g_app.fastInitEditing             = true;
+              g_app.dpduDraft.profile           = KLINE_PROF_CUSTOM;
+              g_app.dpduDraft.kline_reg_enabled = true;
+              setStatus(L"Editing FastInitPins (format: hex:pin, e.g. 24:8 28:8 70:8 — press Enter to save to gunkdongle.ini).", COL_CYAN);
+            }, HIT_FASTINIT_INPUT);
+          }
+          cy += S(68.0f);
 
-  y += cardBH + S(18.0f);
-
-  // --------------------------------------------------------------------------
-  // CARD C: OFFICIAL GPIO0 220k / 15k VBAT DIVIDER PRESET & NVS CALIBRATION
-  // --------------------------------------------------------------------------
-  const float cardVbH = S(286.0f);
-  fillRoundRect(g, Gdiplus::RectF(contentX, y, contentW, cardVbH), S(11.0f), COL_BG_CARD, COL_BORDER_CARD, S(1.3f));
-  cy = y + S(18.0f);
-  renderCardHeader(g, fHdr, fSub, cx, cy, cw,
-                   L"GPIO0 VBAT DIVIDER PRESET  •  OFFICIAL CAPLESS 220k / 15k HARDWARE ADC STANDARD",
-                   L"Auto-selects GPIO0 attenuation (>=15x: 2.5dB, 10-14.99x: 6dB, <10x: 11dB). Honest 0 mV on unpowered USB bench.",
-                   COL_EMERALD);
-
-  // Row 1: GPIO0 VBAT Divider Preset Dropdown + Live Readout Badge
-  {
-    const float lblW  = S(210.0f);
-    const float liveW = S(310.0f);
-    drawText(g, L"GPIO0 VBAT Divider Preset", fBodyBold, Gdiplus::RectF(cx, cy, lblW, S(42)), COL_TEXT_PRIMARY);
-    Gdiplus::RectF rcVp(cx + lblW + S(12), cy, cw - lblW - liveW - S(24), S(42));
-    std::wstring vpTxt = std::wstring(kVbatPresets[std::clamp(g_app.vbatPresetIdx, 0, 7)].label) + L"  ▾";
-    drawButton(g, fBodyBold, rcVp, vpTxt, COL_BG_CTRL, COL_EMERALD, COL_TEXT_PRIMARY,
-               false, !g_app.busyWorker.load(), [rcVp]() {
-                 openVbatPresetPopupMenu((int)rcVp.X, (int)(rcVp.Y + rcVp.Height));
-               });
-
-    Gdiplus::RectF rcLive(cx + cw - liveW, cy, liveW, S(42));
-    fillRoundRect(g, rcLive, S(7.0f), COL_BG_CTRL, COL_BORDER_CARD, S(1.1f));
-    const wchar_t *attStr = (g_app.vbatCalDraft.ratio_milli >= 15000UL)
-                                ? L"2.5dB"
-                                : ((g_app.vbatCalDraft.ratio_milli >= 10000UL) ? L"6dB" : L"11dB");
-    wchar_t liveBuf[128];
-    if (g_app.isConnected) {
-      swprintf(liveBuf, 128, L"GPIO0: %u mV (%ls)  ->  %.2f V",
-               (unsigned)g_app.vbatCalDraft.raw_adc_mv, attStr,
-               (double)g_app.telem.vbat_mv / 1000.0);
-    } else {
-      swprintf(liveBuf, 128, L"Ratio: %.2fx (%ls)  •  USB Offline",
-               (double)g_app.vbatCalDraft.ratio_milli / 1000.0, attStr);
-    }
-    drawText(g, liveBuf, fSubBold, rcLive, g_app.isConnected ? COL_EMERALD : COL_TEXT_SECONDARY,
-             Gdiplus::StringAlignmentCenter);
-  }
-  cy += S(52.0f);
-
-  // Row 2: Custom R1 (kOhm) | Custom R2 (kOhm) | Diode Offset (0..600 mV) | Save / Reset Buttons
-  {
-    const float boxW = S(148.0f);
-    // R1 (kOhm)
-    drawText(g, L"Top R1 (+12V->GPIO0)", fSubBold, Gdiplus::RectF(cx, cy, boxW, S(18)), COL_TEXT_SECONDARY);
-    Gdiplus::RectF rcR1(cx, cy + S(20), boxW, S(38));
-    fillRoundRect(g, rcR1, S(7.0f), COL_BG_CTRL, g_app.r1Editing ? COL_CYAN : COL_BORDER_CARD, S(1.2f));
-    drawText(g, g_app.r1EditBuf + (g_app.r1Editing ? L"|" : L" kΩ"), fSubBold, rcR1,
-             COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
-    registerHit(rcR1, false, []() {
-      g_app.hexEditing = g_app.fastInitEditing = g_app.r2Editing = false;
-      g_app.r1Editing  = true;
-      g_app.vbatPresetIdx = 7;
-      setStatus(L"Editing Custom Top Resistor R1 in kOhms (press Enter to compute ratio).", COL_CYAN);
-    }, HIT_CUSTOM_R1_INPUT);
-
-    // R2 (kOhm)
-    const float r2X = cx + boxW + S(12);
-    drawText(g, L"Bottom R2 (GPIO0->GND)", fSubBold, Gdiplus::RectF(r2X, cy, boxW, S(18)), COL_TEXT_SECONDARY);
-    Gdiplus::RectF rcR2(r2X, cy + S(20), boxW, S(38));
-    fillRoundRect(g, rcR2, S(7.0f), COL_BG_CTRL, g_app.r2Editing ? COL_CYAN : COL_BORDER_CARD, S(1.2f));
-    drawText(g, g_app.r2EditBuf + (g_app.r2Editing ? L"|" : L" kΩ"), fSubBold, rcR2,
-             COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
-    registerHit(rcR2, false, []() {
-      g_app.hexEditing = g_app.fastInitEditing = g_app.r1Editing = false;
-      g_app.r2Editing  = true;
-      g_app.vbatPresetIdx = 7;
-      setStatus(L"Editing Custom Bottom Resistor R2 in kOhms (press Enter to compute ratio).", COL_CYAN);
-    }, HIT_CUSTOM_R2_INPUT);
-
-    // Diode Offset mV (0..600 mV)
-    const float dX = r2X + boxW + S(12);
-    const float dW = S(224.0f);
-    drawText(g, L"Diode Drop Offset (0..600 mV)", fSubBold, Gdiplus::RectF(dX, cy, dW, S(18)), COL_TEXT_SECONDARY);
-    wchar_t dLbl[32];
-    swprintf(dLbl, 32, L"+%u mV", (unsigned)g_app.vbatCalDraft.diode_offset_mv);
-    drawStepperControl(
-        g, fSubBold, Gdiplus::RectF(dX, cy + S(20), dW, S(38)), dLbl,
-        []() {
-          int v = (int)g_app.vbatCalDraft.diode_offset_mv - 25;
-          g_app.vbatCalDraft.diode_offset_mv = (uint16_t)std::clamp(v, 0, 600);
-        },
-        []() {
-          int v = (int)g_app.vbatCalDraft.diode_offset_mv + 25;
-          g_app.vbatCalDraft.diode_offset_mv = (uint16_t)std::clamp(v, 0, 600);
-        },
-        true);
-
-    // Save & Reset Default Buttons
-    const float actX = dX + dW + S(14);
-    const float actW = (cw - (actX - cx) - S(10)) * 0.5f;
-    drawButton(g, fSubBold, Gdiplus::RectF(actX, cy + S(20), actW, S(38)),
-               L"SAVE VBAT PRESET", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
-               false, !g_app.busyWorker.load(), []() { actionSaveVbatCal(false); });
-    drawButton(g, fSubBold, Gdiplus::RectF(actX + actW + S(10), cy + S(20), actW, S(38)),
-               L"RESET 220k/15k", COL_BG_CTRL_HOVER, COL_AMBER, COL_TEXT_PRIMARY,
-               false, !g_app.busyWorker.load(), []() { actionSaveVbatCal(true); });
-  }
-  cy += S(68.0f);
-
-  // Row 3: Mandatory B+ / B- LiPo Pad Warning
-  {
-    Gdiplus::RectF rcBwarn(cx, cy, cw, S(38.0f));
-    fillRoundRect(g, rcBwarn, S(7.0f), COL_AMBER_BG, COL_AMBER, S(1.2f));
-    drawText(g,
-             L"WARNING: Wire divider strictly to left-edge pad 0 (GPIO0). NEVER wire +12V to the round underside B+/B- LiPo charger pads!",
-             fSubBold, Gdiplus::RectF(rcBwarn.X + S(12), rcBwarn.Y, rcBwarn.Width - S(24), rcBwarn.Height),
-             COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
+          drawRowLabel(g, fBodyBold, fSub, cx, cy, cw - S(430.0f), S(46.0f),
+                       L"Write Tech2Win D-PDU Debug Log (C:\\ProgramData\\GunkDongle\\dpdu_debug.log)",
+                       L"Records ISO 22900-2 link setup, K-Line Fast/5-Baud inits, and GMLAN frames for troubleshooting");
+          drawPillToggle(g, fBodyBold, Gdiplus::RectF(cx + cw - S(414.0f), cy + S(2), S(176.0f), S(42.0f)),
+                         g_app.dpduDraft.write_log, true, [](bool on) {
+                           g_app.dpduDraft.write_log = on;
+                           j2534::saveDpduConfig(g_app.dpduDraft);
+                           setStatus(on ? L"Enabled D-PDU Debug Log -> C:\\ProgramData\\GunkDongle\\dpdu_debug.log"
+                                        : L"Disabled D-PDU Debug Log in C:\\ProgramData\\GunkDongle\\gunkdongle.ini",
+                                     COL_TEAL);
+                         });
+          drawButton(g, fBodyBold, Gdiplus::RectF(cx + cw - S(224.0f), cy + S(2), S(224.0f), S(42.0f)),
+                     L"OPEN D-PDU LOG", COL_BG_CTRL_HOVER, COL_BORDER_CARD, COL_TEXT_PRIMARY,
+                     false, true, actionOpenTech2WinLog);
+          cy += S(46.0f);
+          return cy;
+        });
+    y += cardBH + S(18.0f);
   }
 
-  y += cardVbH + S(18.0f);
-
   // --------------------------------------------------------------------------
-  // CARD D: ESP32-C6 FIRMWARE UPDATER (.BIN)
+  // ACCORDION 3: OFFICIAL GPIO0 220k / 15k VBAT DIVIDER PRESET (Default collapsed)
   // --------------------------------------------------------------------------
-  const float cardCH = S(138.0f);
-  fillRoundRect(g, Gdiplus::RectF(contentX, y, contentW, cardCH), S(11.0f), COL_BG_CARD, COL_BORDER_CARD, S(1.3f));
-  cy = y + S(18.0f);
-  renderCardHeader(g, fHdr, fSub, cx, cy, cw,
-                   L"ESP32-C6 FIRMWARE UPDATER  •  ZERO-DEPENDENCY USB-C ROM SLIP FLASHER",
-                   L"Auto-detects 0x10000 (.app.bin) vs 0x00000 (.merged.bin), flashes over USB-C, and verifies v2.1.0 reboot.",
-                   COL_AMBER);
   {
-    const float btnW = S(334.0f);
-    drawButton(g, fBodyBold, Gdiplus::RectF(cx, cy, btnW, S(46)),
-               g_app.flashRunning ? L"FLASHING ESP32-C6..." : L"UPDATE DONGLE FIRMWARE (.BIN)...",
-               COL_BG_CTRL_HOVER, COL_AMBER, COL_TEXT_PRIMARY, false, !g_app.busyWorker.load(),
-               actionUpdateFirmwareBin);
+    wchar_t vbPill[64];
+    if (g_app.isConnected) swprintf(vbPill, 64, L"%.2fV • %.2fx", (double)g_app.telem.vbat_mv / 1000.0, (double)g_app.vbatCalDraft.ratio_milli / 1000.0);
+    else swprintf(vbPill, 64, L"%.2fx (220k/15k)", (double)g_app.vbatCalDraft.ratio_milli / 1000.0);
 
-    Gdiplus::RectF rcFProg(cx + btnW + S(16), cy + S(4), cw - btnW - S(16), S(38));
-    fillRoundRect(g, rcFProg, S(8.0f), COL_BG_CTRL, COL_BORDER_CARD, S(1.0f));
-    if (g_app.flashPct > 0) {
-      float fp = std::clamp((float)g_app.flashPct / 100.0f, 0.0f, 1.0f);
-      fillRoundRect(g, Gdiplus::RectF(rcFProg.X, rcFProg.Y, std::max(S(16.0f), rcFProg.Width * fp), rcFProg.Height),
-                    S(8.0f), COL_EMERALD_DARK);
-    }
-    drawText(g, g_app.flashStatus, fSub,
-             Gdiplus::RectF(rcFProg.X + S(12), rcFProg.Y, rcFProg.Width - S(24), rcFProg.Height),
-             COL_TEXT_PRIMARY, Gdiplus::StringAlignmentNear);
+    const float cardVbH = drawDynamicCard(
+        gTarget, gMeasure, contentX, y, contentW, COL_BORDER_CARD, S(1.3f),
+        g_app.p5VbatExpanded ? S(20.0f) : S(14.0f),
+        [&](Gdiplus::Graphics &g) -> float {
+          float cy = y + S(16.0f);
+          renderAccordionHeader(
+              g, fHdr, fSub, fSubBold, cx, cy, cw, g_app.p5VbatExpanded,
+              L"GPIO0 VBAT DIVIDER PRESET (220k / 15k HARDWARE ADC)",
+              L"Auto-selects GPIO0 attenuation (>=15x: 2.5dB, 10-14.99x: 6dB, <10x: 11dB). Honest 0 mV on unpowered USB bench.",
+              COL_EMERALD, vbPill, COL_BG_CTRL, COL_EMERALD, COL_TEXT_PRIMARY, false, 0U,
+              []() {
+                g_app.p5VbatExpanded = !g_app.p5VbatExpanded;
+                if (!g_app.p5VbatExpanded) g_app.r1Editing = g_app.r2Editing = false;
+              });
+          if (!g_app.p5VbatExpanded) return cy;
+
+          {
+            const float lblW  = S(210.0f);
+            const float liveW = S(310.0f);
+            drawText(g, L"GPIO0 VBAT Divider Preset", fBodyBold, Gdiplus::RectF(cx, cy, lblW, S(42)), COL_TEXT_PRIMARY);
+            Gdiplus::RectF rcVp(cx + lblW + S(12), cy, cw - lblW - liveW - S(24), S(42));
+            std::wstring vpTxt = std::wstring(kVbatPresets[std::clamp(g_app.vbatPresetIdx, 0, 7)].label) + L"  ▾";
+            drawButton(g, fBodyBold, rcVp, vpTxt, COL_BG_CTRL, COL_EMERALD, COL_TEXT_PRIMARY,
+                       false, !g_app.busyWorker.load() && !g_app.tcm.isWorkerBusy(), [rcVp]() {
+                         openVbatPresetPopupMenu((int)rcVp.X, (int)(rcVp.Y + rcVp.Height));
+                       });
+
+            Gdiplus::RectF rcLive(cx + cw - liveW, cy, liveW, S(42));
+            fillRoundRect(g, rcLive, S(7.0f), COL_BG_CTRL, COL_BORDER_CARD, S(1.1f));
+            const wchar_t *attStr = (g_app.vbatCalDraft.ratio_milli >= 15000UL)
+                                        ? L"2.5dB"
+                                        : ((g_app.vbatCalDraft.ratio_milli >= 10000UL) ? L"6dB" : L"11dB");
+            wchar_t liveBuf[128];
+            if (g_app.isConnected) {
+              swprintf(liveBuf, 128, L"GPIO0: %u mV (%ls)  ->  %.2f V",
+                       (unsigned)g_app.vbatCalDraft.raw_adc_mv, attStr,
+                       (double)g_app.telem.vbat_mv / 1000.0);
+            } else {
+              swprintf(liveBuf, 128, L"Ratio: %.2fx (%ls)  •  USB Offline",
+                       (double)g_app.vbatCalDraft.ratio_milli / 1000.0, attStr);
+            }
+            drawText(g, liveBuf, fSubBold, rcLive, g_app.isConnected ? COL_EMERALD : COL_TEXT_SECONDARY,
+                     Gdiplus::StringAlignmentCenter);
+          }
+          cy += S(52.0f);
+
+          {
+            const float boxW = S(148.0f);
+            drawText(g, L"Top R1 (+12V->GPIO0)", fSubBold, Gdiplus::RectF(cx, cy, boxW, S(18)), COL_TEXT_SECONDARY);
+            Gdiplus::RectF rcR1(cx, cy + S(20), boxW, S(38));
+            fillRoundRect(g, rcR1, S(7.0f), COL_BG_CTRL, g_app.r1Editing ? COL_CYAN : COL_BORDER_CARD, S(1.2f));
+            drawText(g, g_app.r1EditBuf + (g_app.r1Editing ? L"|" : L" kΩ"), fSubBold, rcR1,
+                     COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
+            registerHit(rcR1, false, []() {
+              g_app.hexEditing = g_app.fastInitEditing = g_app.r2Editing = false;
+              g_app.r1Editing  = true;
+              g_app.vbatPresetIdx = 7;
+              setStatus(L"Editing Custom Top Resistor R1 in kOhms (press Enter to compute ratio).", COL_CYAN);
+            }, HIT_CUSTOM_R1_INPUT);
+
+            const float r2X = cx + boxW + S(12);
+            drawText(g, L"Bottom R2 (GPIO0->GND)", fSubBold, Gdiplus::RectF(r2X, cy, boxW, S(18)), COL_TEXT_SECONDARY);
+            Gdiplus::RectF rcR2(r2X, cy + S(20), boxW, S(38));
+            fillRoundRect(g, rcR2, S(7.0f), COL_BG_CTRL, g_app.r2Editing ? COL_CYAN : COL_BORDER_CARD, S(1.2f));
+            drawText(g, g_app.r2EditBuf + (g_app.r2Editing ? L"|" : L" kΩ"), fSubBold, rcR2,
+                     COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
+            registerHit(rcR2, false, []() {
+              g_app.hexEditing = g_app.fastInitEditing = g_app.r1Editing = false;
+              g_app.r2Editing  = true;
+              g_app.vbatPresetIdx = 7;
+              setStatus(L"Editing Custom Bottom Resistor R2 in kOhms (press Enter to compute ratio).", COL_CYAN);
+            }, HIT_CUSTOM_R2_INPUT);
+
+            const float dX = r2X + boxW + S(12);
+            const float dW = S(224.0f);
+            drawText(g, L"Diode Drop Offset (0..600 mV)", fSubBold, Gdiplus::RectF(dX, cy, dW, S(18)), COL_TEXT_SECONDARY);
+            wchar_t dLbl[32];
+            swprintf(dLbl, 32, L"+%u mV", (unsigned)g_app.vbatCalDraft.diode_offset_mv);
+            drawStepperControl(
+                g, fSubBold, Gdiplus::RectF(dX, cy + S(20), dW, S(38)), dLbl,
+                []() {
+                  int v = (int)g_app.vbatCalDraft.diode_offset_mv - 25;
+                  g_app.vbatCalDraft.diode_offset_mv = (uint16_t)std::clamp(v, 0, 600);
+                },
+                []() {
+                  int v = (int)g_app.vbatCalDraft.diode_offset_mv + 25;
+                  g_app.vbatCalDraft.diode_offset_mv = (uint16_t)std::clamp(v, 0, 600);
+                },
+                true);
+
+            const float actX = dX + dW + S(14);
+            const float actW = (cw - (actX - cx) - S(10)) * 0.5f;
+            drawButton(g, fSubBold, Gdiplus::RectF(actX, cy + S(20), actW, S(38)),
+                       L"SAVE VBAT PRESET", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
+                       false, !g_app.busyWorker.load() && !g_app.tcm.isWorkerBusy(), []() { actionSaveVbatCal(false); });
+            drawButton(g, fSubBold, Gdiplus::RectF(actX + actW + S(10), cy + S(20), actW, S(38)),
+                       L"RESET 220k/15k", COL_BG_CTRL_HOVER, COL_AMBER, COL_TEXT_PRIMARY,
+                       false, !g_app.busyWorker.load() && !g_app.tcm.isWorkerBusy(), []() { actionSaveVbatCal(true); });
+          }
+          cy += S(68.0f);
+
+          const std::wstring bwarnStr =
+              L"WARNING: Wire divider strictly to left-edge pad 0 (GPIO0). NEVER wire +12V to the round underside B+/B- LiPo charger pads!";
+          const float bwarnH = std::max(S(38.0f), measureWrappedTextHeight(g, bwarnStr, fSubBold, cw - S(24.0f), S(20.0f)) + S(12.0f));
+          Gdiplus::RectF rcBwarn(cx, cy, cw, bwarnH);
+          fillRoundRect(g, rcBwarn, S(7.0f), COL_AMBER_BG, COL_AMBER, S(1.2f));
+          drawText(g, bwarnStr, fSubBold,
+                   Gdiplus::RectF(rcBwarn.X + S(12), rcBwarn.Y, rcBwarn.Width - S(24), rcBwarn.Height),
+                   COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter, false);
+          cy += bwarnH;
+          return cy;
+        });
+    y += cardVbH + S(18.0f);
   }
 
-  y += cardCH + S(18.0f);
-
   // --------------------------------------------------------------------------
-  // CARD E: HARDWARE FACTORY RESET (GPIO9 BOOT) & SANDERSON TECH LLC DRIVER SUITE
+  // ACCORDION 4: ESP32-C6 FIRMWARE UPDATER (.BIN) & BOOT FACTORY RESET (Default collapsed)
   // --------------------------------------------------------------------------
-  const float cardDH = S(168.0f);
-  fillRoundRect(g, Gdiplus::RectF(contentX, y, contentW, cardDH), S(11.0f), COL_BG_CARD, COL_BORDER_CARD, S(1.3f));
-  cy = y + S(18.0f);
-  renderCardHeader(g, fHdr, fSub, cx, cy, cw,
-                   L"HARDWARE FACTORY RESET (GPIO9 BOOT) & NATIVE ISO 22900-2 ARCHITECTURE",
-                   L"Physical recovery procedure, TLIN1027 K1/K2 echo verification, and clean-room Sanderson Tech LLC drivers.",
-                   COL_TEAL);
+  {
+    std::wstring fwPill = g_app.flashRunning ? (L"FLASHING " + std::to_wstring(g_app.flashPct) + L"%")
+                        : (!g_app.stagedFirmwareBinPath.empty() ? L"STAGED .BIN READY" : L"ROM SLIP READY");
+    const float cardCH = drawDynamicCard(
+        gTarget, gMeasure, contentX, y, contentW, COL_BORDER_CARD, S(1.3f),
+        g_app.p5FwExpanded ? S(20.0f) : S(14.0f),
+        [&](Gdiplus::Graphics &g) -> float {
+          float cy = y + S(16.0f);
+          renderAccordionHeader(
+              g, fHdr, fSub, fSubBold, cx, cy, cw, g_app.p5FwExpanded,
+              L"ESP32-C6 FIRMWARE UPDATER (.BIN) & 3s BOOT RESET",
+              L"Auto-detects 0x10000 (.app.bin) vs 0x00000 (.merged.bin) or drop any 0xE9 ESP32-C6 .bin directly onto Studio.",
+              COL_AMBER, fwPill,
+              !g_app.stagedFirmwareBinPath.empty() ? COL_EMERALD_BG : COL_BG_CTRL,
+              !g_app.stagedFirmwareBinPath.empty() ? COL_EMERALD    : COL_AMBER,
+              COL_TEXT_PRIMARY, false, 0U,
+              []() { g_app.p5FwExpanded = !g_app.p5FwExpanded; });
+          if (!g_app.p5FwExpanded) return cy;
 
-  drawText(g,
-           L"• 3-SECOND BOOT BUTTON FACTORY RESET: Hold internal BOOT (GPIO9) for 3.0s (Amber blink -> bright Green) to wipe "
-           L"experimental vehicle features OFF and restore default LEDs, 220k/15k GPIO0 VBAT & Bluetooth ON.",
-           fSub, Gdiplus::RectF(cx, cy, cw, S(40)), COL_TEXT_PRIMARY,
-           Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentNear, false);
-  cy += S(44.0f);
+          const bool hasStaged = !g_app.stagedFirmwareBinPath.empty();
+          const float btnW = hasStaged ? S(250.0f) : S(334.0f);
+          drawButton(g, fBodyBold, Gdiplus::RectF(cx, cy, btnW, S(46)),
+                     g_app.flashRunning ? L"FLASHING ESP32-C6..." : L"BROWSE FIRMWARE (.BIN)...",
+                     COL_BG_CTRL_HOVER, COL_AMBER, COL_TEXT_PRIMARY, false,
+                     !g_app.busyWorker.load() && !g_app.tcm.isWorkerBusy(),
+                     actionUpdateFirmwareBin);
 
-  Gdiplus::RectF rcKNote(cx, cy, cw, S(38.0f));
-  fillRoundRect(g, rcKNote, S(7.0f), COL_EMERALD_BG, COL_EMERALD, S(1.1f));
-  drawText(g,
-           L"100% Original Sanderson Tech LLC Driver Suite: GunkDongleJ2534.dll (SAE J2534-1/2) + GunkDongleDPDU.dll (ISO 22900-2 v2.2.0).",
-           fSubBold, Gdiplus::RectF(rcKNote.X + S(12), rcKNote.Y, rcKNote.Width - S(24), rcKNote.Height),
-           COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
+          float progX = cx + btnW + S(12);
+          if (hasStaged) {
+            const float stgW = S(236.0f);
+            drawButton(g, fBodyBold, Gdiplus::RectF(progX, cy, stgW, S(46)),
+                       L"FLASH STAGED .BIN", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, false,
+                       !g_app.busyWorker.load() && !g_app.tcm.isWorkerBusy(),
+                       []() { startEsp32FirmwareFlash(g_app.stagedFirmwareBinPath); });
+            progX += stgW + S(12);
+          }
 
-  y += cardDH + S(24.0f);
+          Gdiplus::RectF rcFProg(progX, cy + S(4), (cx + cw) - progX, S(38));
+          fillRoundRect(g, rcFProg, S(8.0f), COL_BG_CTRL, COL_BORDER_CARD, S(1.0f));
+          if (g_app.flashPct > 0) {
+            float fp = std::clamp((float)g_app.flashPct / 100.0f, 0.0f, 1.0f);
+            fillRoundRect(g, Gdiplus::RectF(rcFProg.X, rcFProg.Y, std::max(S(16.0f), rcFProg.Width * fp), rcFProg.Height),
+                          S(8.0f), COL_EMERALD_DARK);
+          }
+          drawText(g, g_app.flashStatus, fSub,
+                   Gdiplus::RectF(rcFProg.X + S(12), rcFProg.Y, rcFProg.Width - S(24), rcFProg.Height),
+                   COL_TEXT_PRIMARY, Gdiplus::StringAlignmentNear);
+          cy += S(54.0f);
+
+          const std::wstring bootTxt =
+              L"• 3-SECOND BOOT BUTTON FACTORY RESET: Hold internal BOOT (GPIO9) for 3.0s (Amber blink -> bright Green) to restore "
+              L"default LEDs, 220k/15k GPIO0 VBAT & Bluetooth ON without erasing firmware.";
+          const float bootH = measureWrappedTextHeight(g, bootTxt, fSub, cw, S(36.0f));
+          drawText(g, bootTxt, fSub, Gdiplus::RectF(cx, cy, cw, bootH), COL_TEXT_SECONDARY,
+                   Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentNear, false);
+          cy += bootH;
+          return cy;
+        });
+    y += cardCH + S(24.0f);
+  }
+
   (void)fBody;
   return y - startY;
 }
@@ -2198,9 +2250,10 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
   g_app.hits.clear();
   g_app.nextAutoHitId = 100;
 
-  // Oversized Saab ICM2 typography hierarchy
+  // Oversized Saab ICM2 typography hierarchy (16pt = 21.33px Bold 6-Tab Top Bar!)
   auto fTitle    = makeFont(28.5f, Gdiplus::FontStyleBold);    // 28.5 px Banner
-  auto fTabHdr   = makeFont(22.5f, Gdiplus::FontStyleBold);    // 22.5 px Tabs & Section Headers
+  auto fTabHdr   = makeFont(22.5f, Gdiplus::FontStyleBold);    // 22.5 px Section Headers
+  auto fTabNav   = makeFont(21.3f, Gdiplus::FontStyleBold);    // 16pt Bold 6-Tab Top Navigation Bar
   auto fBody     = makeFont(18.5f, Gdiplus::FontStyleRegular); // 18.5 px Controls & Labels
   auto fBodyBold = makeFont(18.5f, Gdiplus::FontStyleBold);    // 18.5 px Bold Buttons & Values
   auto fSub      = makeFont(15.5f, Gdiplus::FontStyleRegular); // 15.5 px Helpers & Transcript
@@ -2224,15 +2277,125 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
   const float scrollBarReserve = S(14.0f);
   const float contentW = std::max(S(640.0f), (float)clientW - marginX * 2.0f - scrollBarReserve);
 
+  const bool inSetupHandheld =
+      (g_app.activePage == PAGE_LOCAL_VAULT || g_app.activePage == PAGE_DONGLE_SETUP ||
+       g_app.activePage == PAGE_DRIVERS_FW  || g_app.activePage == PAGE_MANUAL_GUIDE ||
+       g_app.activePage == PAGE_SID_CUSTOM);
+
   g.SetClip(Gdiplus::RectF(0.0f, viewTop, (float)clientW, viewH));
-  const float startY = viewTop + S(16.0f) - g_app.scrollY;
+  float startY = viewTop + S(16.0f) - g_app.scrollY;
+  float setupBarH = 0.0f;
+
+  // Setup & Handheld Sub-Navigation + Bench Mode Toggle Bar
+  if (inSetupHandheld) {
+    const float barH = S(44.0f);
+    fillRoundRect(g, Gdiplus::RectF(marginX, startY, contentW, barH), S(9.0f), COL_BG_CARD, COL_BORDER_CARD, S(1.2f));
+    const float gap = S(6.0f);
+    const float benchW = S(178.0f);
+    const bool benchOn = g_app.gunkFw.isBenchMode();
+    drawButton(g, fSubBold.get(), Gdiplus::RectF(marginX + S(8), startY + S(5), benchW, S(34)),
+               benchOn ? L"[✓] BENCH MODE: ON" : L"[  ] BENCH MODE: OFF",
+               benchOn ? COL_AMBER_BG : COL_BG_CTRL,
+               benchOn ? COL_AMBER    : COL_BORDER_CARD,
+               benchOn ? COL_AMBER    : COL_TEXT_PRIMARY, false, true, []() {
+                 const bool next = !g_app.gunkFw.isBenchMode();
+                 g_app.gunkFw.setBenchMode(next);
+                 setStatus(next
+                               ? L"Bench Mode: ON — Extra Factory Options unlocked offline for desk testing."
+                               : L"Bench Mode: OFF — Extra Factory Options gated on verified GUNKED car modules.",
+                           next ? COL_AMBER : COL_TEAL);
+               });
+
+    struct SubViewItem { const wchar_t *lbl; int pg; };
+    const SubViewItem kSubs[4] = {
+      {L"Handheld & Local Vault",  PAGE_LOCAL_VAULT},
+      {L"Dongle TX/RX LEDs & BLE", PAGE_DONGLE_SETUP},
+      {L"1-Click Drivers & C6 FW", PAGE_DRIVERS_FW},
+      {L"User Manual",             PAGE_MANUAL_GUIDE},
+    };
+    const float sx0 = marginX + S(16) + benchW;
+    const float sw  = (contentW - S(24) - benchW - gap * 3.0f) / 4.0f;
+    for (int s = 0; s < 4; ++s) {
+      const bool sel = (g_app.activePage == kSubs[s].pg);
+      drawButton(g, fSubBold.get(), Gdiplus::RectF(sx0 + (float)s * (sw + gap), startY + S(5), sw, S(34)),
+                 kSubs[s].lbl,
+                 sel ? COL_EMERALD_DARK : COL_BG_CTRL_HOVER,
+                 sel ? COL_EMERALD      : COL_BORDER_CARD,
+                 COL_TEXT_PRIMARY, false, true, [pg = kSubs[s].pg]() {
+                   g_app.activePage = pg;
+                   g_app.scrollY    = 0.0f;
+                   InvalidateRect(g_app.hwnd, nullptr, FALSE);
+                 });
+    }
+    setupBarH = barH + S(12.0f);
+    startY += setupBarH;
+  }
+
   float totalContentH = 0.0f;
-  if (g_app.activePage == 0) {
-    totalContentH = renderPage1Content(g, marginX, startY, contentW, fTabHdr.get(), fBody.get(), fBodyBold.get(), fSub.get(), fSubBold.get());
-  } else if (g_app.activePage == 1) {
-    totalContentH = renderPage2Content(g, marginX, startY, contentW, fTabHdr.get(), fBody.get(), fBodyBold.get(), fSub.get());
+  if (g_app.activePage == PAGE_GUNK_FW) {
+    gunk_fw::GunkFwUiFonts gfwFonts{fTabHdr.get(), fBody.get(), fBodyBold.get(), fSub.get(), fSubBold.get()};
+    totalContentH = g_app.gunkFw.renderTab(
+        g, marginX, startY, contentW, g_app.scale, gfwFonts,
+        g_app.hello, g_app.telem, g_app.isConnected,
+        [](const Gdiplus::RectF &rc, std::function<void()> onClick) {
+          return registerHit(rc, false, std::move(onClick));
+        });
+  } else if (g_app.activePage == PAGE_EXTRA_FACTORY) {
+    extra_factory::ExtraOptFonts eFonts{fTabHdr.get(), fBody.get(), fBodyBold.get(), fSub.get(), fSubBold.get()};
+    totalContentH = g_app.extraFactory.renderTab(
+        g, marginX, startY, contentW, g_app.scale, eFonts, g_app.isConnected,
+        [](const Gdiplus::RectF &rc, std::function<void()> onClick) {
+          return registerHit(rc, false, std::move(onClick));
+        });
+  } else if (g_app.activePage == PAGE_TCM_SUITE) {
+    tcm_suite::TcmUiFonts tcmFonts{fTabHdr.get(), fBody.get(), fBodyBold.get(), fSub.get(), fSubBold.get()};
+    totalContentH = g_app.tcm.renderTab(
+        g, marginX, startY, contentW, g_app.scale, tcmFonts,
+        g_app.hello, g_app.telem, g_app.isConnected,
+        [](const Gdiplus::RectF &rc, std::function<void()> onClick) {
+          return registerHit(rc, false, std::move(onClick));
+        });
+  } else if (g_app.activePage == PAGE_CIM_SUITE) {
+    cim_suite::CimUiFonts cimFonts{fTabHdr.get(), fBody.get(), fBodyBold.get(), fSub.get(), fSubBold.get()};
+    totalContentH = g_app.cim.renderTab(
+        g, marginX, startY, contentW, g_app.scale, cimFonts,
+        g_app.hello, g_app.telem, g_app.isConnected,
+        [](const Gdiplus::RectF &rc, std::function<void()> onClick) {
+          return registerHit(rc, false, std::move(onClick));
+        });
+  } else if (g_app.activePage == PAGE_DIAG_SPS) {
+    diag_sps::DiagSpsUiFonts dspsFonts{fTabHdr.get(), fBody.get(), fBodyBold.get(), fSub.get(), fSubBold.get()};
+    totalContentH = g_app.diagSps.renderTab(
+        g, marginX, startY, contentW, g_app.scale, dspsFonts,
+        g_app.hello, g_app.telem, g_app.isConnected,
+        [](const Gdiplus::RectF &rc, std::function<void()> onClick) {
+          return registerHit(rc, false, std::move(onClick));
+        });
+  } else if (g_app.activePage == PAGE_LOCAL_VAULT) {
+    local_vault_ui::VaultUiFonts vFonts{fTabHdr.get(), fBody.get(), fBodyBold.get(), fSub.get(), fSubBold.get()};
+    totalContentH = setupBarH + g_app.vaultUi.renderTab(
+        g, marginX, startY, contentW, g_app.scale, vFonts,
+        [](const Gdiplus::RectF &rc, std::function<void()> onClick) {
+          return registerHit(rc, false, std::move(onClick));
+        });
+  } else if (g_app.activePage == PAGE_DONGLE_SETUP) {
+    totalContentH = setupBarH + renderPage1Content(g, marginX, startY, contentW, fTabHdr.get(), fBody.get(), fBodyBold.get(), fSub.get(), fSubBold.get());
+  } else if (g_app.activePage == PAGE_DRIVERS_FW) {
+    totalContentH = setupBarH + renderPage3Content(g, marginX, startY, contentW, fTabHdr.get(), fBody.get(), fBodyBold.get(), fSub.get(), fSubBold.get());
+  } else if (g_app.activePage == PAGE_SID_CUSTOM) {
+    sid_custom::SidCustomFonts sFonts{fTabHdr.get(), fBody.get(), fBodyBold.get(), fSub.get(), fSubBold.get()};
+    totalContentH = setupBarH + g_app.sidCustom.renderTab(
+        g, marginX, startY, contentW, g_app.scale, sFonts, g_app.isConnected,
+        [](const Gdiplus::RectF &rc, std::function<void()> onClick) {
+          return registerHit(rc, false, std::move(onClick));
+        });
   } else {
-    totalContentH = renderPage3Content(g, marginX, startY, contentW, fTabHdr.get(), fBody.get(), fBodyBold.get(), fSub.get(), fSubBold.get());
+    manual_ui::ManualUiFonts mFonts{fTabHdr.get(), fBody.get(), fBodyBold.get(), fSub.get(), fSubBold.get()};
+    totalContentH = setupBarH + g_app.manualUi.renderTab(
+        g, marginX, startY, contentW, g_app.scale, mFonts,
+        [](const Gdiplus::RectF &rc, std::function<void()> onClick) {
+          return registerHit(rc, false, std::move(onClick));
+        });
   }
   g_app.maxScrollY = std::max(0.0f, totalContentH + S(20.0f) - viewH);
   if (g_app.scrollY > g_app.maxScrollY) {
@@ -2257,7 +2420,7 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
   g.ResetClip();
 
   // ==========================================================================
-  // 2. PERSISTENT TOP CONNECTION, AUTO-YIELD, TELEMETRY & 3-PAGE HEADER
+  // 2. PERSISTENT TOP CONNECTION, AUTO-YIELD, TELEMETRY & 4-PAGE HEADER
   // ==========================================================================
   {
     Gdiplus::SolidBrush hdrBr(argbToColor(COL_BG_HEADER));
@@ -2268,6 +2431,7 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
 
   const float hdrW = (float)clientW - marginX * 2.0f;
   float hy = S(12.0f);
+  const bool headerActionsEnabled = !g_app.busyWorker.load() && !isAnySuiteWorkerBusy();
 
   // Row 1: App Title + Connected Banner | [x] Auto-Yield COM + COM Dropdown + Refresh + Connect
   {
@@ -2280,29 +2444,49 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
                g_app.hello.fw_major, g_app.hello.fw_minor, g_app.hello.fw_patch);
       banner += ver;
     } else {
-      banner += L" • v2.1.0";
+      banner += L" \u2022 v2.4.6";
     }
 
     Gdiplus::ARGB dotCol = g_app.isConnected ? COL_EMERALD
-                                             : ((g_app.yieldState != YIELD_NONE) ? COL_AMBER : COL_TEXT_MUTED);
+                                             : ((isAnySuiteJobOrPauseActive() || g_app.yieldState != YIELD_NONE)
+                                                    ? COL_AMBER
+                                                    : COL_TEXT_MUTED);
     Gdiplus::SolidBrush dotBr(argbToColor(dotCol));
     g.FillEllipse(&dotBr, marginX, hy + S(12), S(14), S(14));
 
-    const float rightControlsW = S(740.0f);
+    const float rightControlsW = S(854.0f);
+    const float garagePillW    = std::min(S(310.0f), std::max(S(180.0f), (hdrW - rightControlsW) * 0.52f));
+    const float titleAvailW    = std::max(S(150.0f), hdrW - rightControlsW - garagePillW - S(28.0f));
     drawText(g, banner, fTitle.get(),
-             Gdiplus::RectF(marginX + S(20), hy, std::max(S(220.0f), hdrW - rightControlsW - S(16)), S(40)),
+             Gdiplus::RectF(marginX + S(20), hy, titleAvailW, S(40)),
              COL_TEXT_PRIMARY);
 
+    // Clickable "My Garage" Pill (opens Garage Switcher + Read-Only Vehicle & 93LC66A Snapshot Viewer)
+    Gdiplus::RectF rcGarage(marginX + S(24) + titleAvailW, hy + S(3), garagePillW, S(34));
+    drawButton(g, fSubBold.get(), rcGarage, g_app.garage.getTopBarPillText(),
+               COL_CYAN_BG, COL_CYAN, COL_TEXT_PRIMARY, true, true, []() {
+                 g_app.garage.toggleViewerOpen();
+               });
+
     const float rx = marginX + hdrW - rightControlsW;
-    Gdiplus::RectF rcTray(rx, hy + S(1), S(96), S(40));
-    Gdiplus::RectF rcYield(rx + S(104), hy + S(1), S(166), S(40));
-    Gdiplus::RectF rcCom(rx + S(278), hy + S(1), S(216), S(40));
-    Gdiplus::RectF rcRef(rx + S(502), hy + S(1), S(102), S(40));
-    Gdiplus::RectF rcCon(rx + S(612), hy + S(1), S(128), S(40));
+    Gdiplus::RectF rcTheme(rx, hy + S(1), S(140), S(40));
+    Gdiplus::RectF rcTray(rx + S(146), hy + S(1), S(86), S(40));
+    Gdiplus::RectF rcYield(rx + S(238), hy + S(1), S(156), S(40));
+    Gdiplus::RectF rcCom(rx + S(400), hy + S(1), S(214), S(40));
+    Gdiplus::RectF rcRef(rx + S(620), hy + S(1), S(100), S(40));
+    Gdiplus::RectF rcCon(rx + S(726), hy + S(1), S(128), S(40));
+
+    // v2.4.6 [Theme ▾] 5 Trademark-Clean Cockpit Themes Picker
+    std::wstring themeText = std::wstring(L"Theme: ") +
+                             gd_studio::theme_v246::activeStudioThemeShortName() + L" \u25BE";
+    drawButton(g, fSubBold.get(), rcTheme, themeText,
+               COL_BG_CTRL, COL_CYAN, COL_TEXT_PRIMARY, true, true, [rcTheme]() {
+                 openThemePopupMenu((int)rcTheme.X, (int)(rcTheme.Y + rcTheme.Height));
+               });
 
     // Compact [x] Tray (Minimize-to-Tray) toggle
     drawButton(g, fSubBold.get(), rcTray,
-               g_app.minToTray ? L"[✓] Tray" : L"[  ] Tray",
+               g_app.minToTray ? L"[\u2713] Tray" : L"[  ] Tray",
                g_app.minToTray ? COL_EMERALD_BG : COL_BG_CTRL,
                g_app.minToTray ? COL_EMERALD : COL_BORDER_CARD,
                COL_TEXT_PRIMARY, true, true, []() {
@@ -2315,29 +2499,29 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
 
     // Compact [x] Auto-Yield COM toggle
     drawButton(g, fSubBold.get(), rcYield,
-               g_app.autoYieldOnUnfocus ? L"[✓] Auto-Yield COM" : L"[  ] Auto-Yield COM",
+               g_app.autoYieldOnUnfocus ? L"[\u2713] Auto-Yield COM" : L"[  ] Auto-Yield COM",
                g_app.autoYieldOnUnfocus ? COL_EMERALD_BG : COL_BG_CTRL,
                g_app.autoYieldOnUnfocus ? COL_EMERALD : COL_BORDER_CARD,
                COL_TEXT_PRIMARY, true, true, []() {
                  g_app.autoYieldOnUnfocus = !g_app.autoYieldOnUnfocus;
                  setStatus(g_app.autoYieldOnUnfocus
-                               ? L"Auto-Yield COM When Unfocused: ON (frees COM port automatically when switching to other apps)."
-                               : L"Auto-Yield COM When Unfocused: OFF (J2534 cooperative preemption remains active).",
+                               ? L"Auto-Yield COM When Unfocused: ON (auto-suppressed during active TCM Read/Flash/Pause jobs)."
+                               : L"Auto-Yield COM When Unfocused: OFF (J2534 cooperative preemption remains active when idle).",
                            COL_TEAL);
                });
 
-    std::wstring portText = L"SELECT COM PORT ▾";
+    std::wstring portText = L"SELECT COM PORT \u25BE";
     if (g_app.selectedPortIdx >= 0 && g_app.selectedPortIdx < (int)g_app.ports.size()) {
       const auto &pe = g_app.ports[(size_t)g_app.selectedPortIdx];
-      portText = (pe.is_vid_303a ? (pe.port + L" (Gunk Dongle) ▾") : (pe.port + L" ▾"));
+      portText = (pe.is_vid_303a ? (pe.port + L" (Gunk Dongle) \u25BE") : (pe.port + L" \u25BE"));
     }
     drawButton(g, fBodyBold.get(), rcCom, portText, COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_PRIMARY,
-               true, !g_app.busyWorker.load(), [rcCom]() {
+               true, headerActionsEnabled, [rcCom]() {
                  openComPortPopupMenu((int)rcCom.X, (int)(rcCom.Y + rcCom.Height));
                });
 
     drawButton(g, fBodyBold.get(), rcRef, L"REFRESH", COL_BG_CTRL_HOVER, COL_BORDER_CARD, COL_TEXT_PRIMARY,
-               true, !g_app.busyWorker.load(), []() {
+               true, headerActionsEnabled, []() {
                  refreshPortsList(true);
                  setStatus(L"Refreshed Windows USB COM port list.", COL_TEXT_SECONDARY);
                });
@@ -2346,7 +2530,7 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
                g_app.isConnected ? L"DISCONNECT" : L"CONNECT",
                g_app.isConnected ? COL_DANGER_BG : COL_EMERALD_DARK,
                g_app.isConnected ? COL_DANGER : COL_EMERALD,
-               COL_TEXT_PRIMARY, true, !g_app.busyWorker.load(), []() {
+               COL_TEXT_PRIMARY, true, headerActionsEnabled, []() {
                  if (g_app.isConnected) disconnectPort();
                  else connectSelectedPort(false);
                });
@@ -2402,10 +2586,18 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
               hasK2 ? COL_EMERALD_BG : COL_BG_CTRL, hasK2 ? COL_EMERALD : COL_BORDER_SUBTLE,
               hasK2 ? COL_TEXT_PRIMARY : COL_TEXT_MUTED);
 
-    // Link Priority / Cooperative Yield Status Badge
+    // Link Priority / Power-Loss Hold / Cooperative Yield Status Badge
     const float remW = std::max(S(260.0f), marginX + hdrW - bx);
     Gdiplus::RectF rcLink(bx, hy, remW, bh);
-    if (g_app.isConnected) {
+    if (!g_app.isConnected && isAnySuiteJobOrPauseActive()) {
+      fillRoundRect(g, rcLink, S(7.0f), COL_AMBER_BG, COL_AMBER, S(1.3f));
+      drawText(g, L"PAUSED — USB-C UNPLUGGED (DONGLE HOLDING $3E)", fSubBold.get(), rcLink,
+               COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
+    } else if (g_app.isConnected && isAnySuiteJobOrPauseActive()) {
+      fillRoundRect(g, rcLink, S(7.0f), 0xFF122834, COL_CYAN, S(1.3f));
+      drawText(g, L"FLASH / DIAG JOB LOCK ACTIVE • YIELD SUPPRESSED", fSubBold.get(), rcLink,
+               COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
+    } else if (g_app.isConnected) {
       std::wstring bleSaved = (g_app.bleDraft.ble_enabled != 0U) ? L" • OBD BLE: ON" : L" • OBD BLE: OFF";
       fillRoundRect(g, rcLink, S(7.0f), COL_EMERALD_BG, COL_EMERALD, S(1.2f));
       drawText(g, L"USB-C ACTIVE • BLE AUTO-MUTED" + bleSaved, fSubBold.get(), rcLink,
@@ -2432,49 +2624,53 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
   }
   hy += S(46.0f);
 
-  // Row 3: Prominent 3-Page Navigation Bar
+  // Row 3: Clean 16pt Bold 6-Tab Top Navigation Bar (0 ms Tab Switch — Zero COM/CAN/Disk I/O!)
   {
+    static constexpr int kNavSlotCount = 6;
     const float tabH   = S(46.0f);
-    const float tabGap = S(12.0f);
-    const float tabW   = (hdrW - tabGap * 2.0f) / 3.0f;
+    const float tabGap = S(6.0f);
+    const float tabW   = (hdrW - tabGap * (float)(kNavSlotCount - 1)) / (float)kNavSlotCount;
 
-    auto renderPageTab = [&](int pageIdx, const std::wstring &title) {
-      Gdiplus::RectF rc(marginX + (float)pageIdx * (tabW + tabGap), hy, tabW, tabH);
-      const bool active = (g_app.activePage == pageIdx);
-      fillRoundRect(g, rc, S(9.0f),
-                    active ? 0xFF1A2923 : COL_BG_CTRL,
-                    active ? COL_EMERALD : COL_BORDER_CARD,
-                    active ? S(1.8f) : S(1.1f));
-      if (active) {
-        Gdiplus::RectF bar(rc.X + S(16), rc.Y + rc.Height - S(4.5f), rc.Width - S(32), S(3.5f));
-        fillRoundRect(g, bar, S(2.0f), COL_EMERALD);
+    const auto switchToPage = [](int pageIdx) {
+      g_app.hexEditing     = false;
+      g_app.txrxHexEditing = false;
+      g_app.r1Editing      = false;
+      g_app.r2Editing      = false;
+      g_app.tcm.cancelInlineEdits();
+      g_app.manualUi.clearSearchFocus();
+      if (g_app.fastInitEditing) {
+        g_app.fastInitEditing = false;
+        commitFastInitPinsEdit(false);
       }
-      drawText(g, title, fTabHdr.get(), rc, active ? COL_TEXT_PRIMARY : COL_TEXT_SECONDARY,
-               Gdiplus::StringAlignmentCenter);
-      registerHit(rc, true, [pageIdx]() {
-        if (g_app.activePage != pageIdx) {
-          g_app.hexEditing      = false;
-          g_app.r1Editing       = false;
-          g_app.r2Editing       = false;
-          if (g_app.fastInitEditing) {
-            g_app.fastInitEditing = false;
-            commitFastInitPinsEdit(false);
-          }
-          g_app.activePage = pageIdx;
-          g_app.scrollY    = 0.0f;
-          if (pageIdx == 2) {
-            g_app.j2534Status     = j2534::queryStatus();
-            g_app.dpduDraft       = j2534::loadDpduConfig();
-            g_app.fastInitEditBuf = utf8ToWide(g_app.dpduDraft.fast_init_pins.c_str());
-          }
-          InvalidateRect(g_app.hwnd, nullptr, FALSE);
-        }
-      });
+      g_app.activePage = pageIdx;
+      g_app.scrollY    = 0.0f;
+      InvalidateRect(g_app.hwnd, nullptr, FALSE);
     };
 
-    renderPageTab(0, L"1. DONGLE LEDS & TOOLS");
-    renderPageTab(1, L"2. VEHICLE FEATURES");
-    renderPageTab(2, L"3. DRIVERS, TECH2WIN & FIRMWARE");
+    auto renderNavSlot = [&](int slotIdx, const std::wstring &title, bool active,
+                             Gdiplus::ARGB tabAccent, std::function<void()> onSlotClick) {
+      Gdiplus::RectF rc(marginX + (float)slotIdx * (tabW + tabGap), hy, tabW, tabH);
+      fillRoundRect(g, rc, S(9.0f),
+                    active ? ((tabAccent == COL_CYAN) ? 0xFF142731 : 0xFF1A2923) : COL_BG_CTRL,
+                    active ? tabAccent : COL_BORDER_CARD,
+                    active ? S(1.8f) : S(1.1f));
+      if (active) {
+        Gdiplus::RectF bar(rc.X + S(12), rc.Y + rc.Height - S(4.5f), rc.Width - S(24), S(3.5f));
+        fillRoundRect(g, bar, S(2.0f), tabAccent);
+      }
+      drawText(g, title, fTabNav.get(), rc, active ? COL_TEXT_PRIMARY : COL_TEXT_SECONDARY,
+               Gdiplus::StringAlignmentCenter);
+      registerHit(rc, true, std::move(onSlotClick));
+    };
+
+    renderNavSlot(0, L"Gunk Modules",          g_app.activePage == PAGE_GUNK_FW,       COL_EMERALD, [&]() { switchToPage(PAGE_GUNK_FW); });
+    renderNavSlot(1, L"Extra Factory Options", g_app.activePage == PAGE_EXTRA_FACTORY, COL_EMERALD, [&]() { switchToPage(PAGE_EXTRA_FACTORY); });
+    renderNavSlot(2, L"TCM Editor",            g_app.activePage == PAGE_TCM_SUITE,     COL_CYAN,    [&]() { switchToPage(PAGE_TCM_SUITE); });
+    renderNavSlot(3, L"CIM & Keys",            g_app.activePage == PAGE_CIM_SUITE,     COL_EMERALD, [&]() { switchToPage(PAGE_CIM_SUITE); });
+    renderNavSlot(4, L"Diagnostics",           g_app.activePage == PAGE_DIAG_SPS,      COL_CYAN,    [&]() { switchToPage(PAGE_DIAG_SPS); });
+    renderNavSlot(5, L"Setup & Handheld",      inSetupHandheld,                        COL_EMERALD, [&]() {
+      if (!inSetupHandheld) switchToPage(PAGE_LOCAL_VAULT);
+    });
   }
 
   // ==========================================================================
@@ -2492,6 +2688,18 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
     drawText(g, L"UI Font: " + g_app.loadedFontName + L" (System)", fSub.get(),
              Gdiplus::RectF(marginX + hdrW - S(270), fy, S(270), footerH),
              COL_TEXT_MUTED, Gdiplus::StringAlignmentFar);
+  }
+
+  // ==========================================================================
+  // 4. MY GARAGE MODAL OVERLAY & READ-ONLY 93LC66A SNAPSHOT VIEWER
+  // ==========================================================================
+  if (g_app.garage.isViewerOpen()) {
+    garage::GarageUiFonts gFonts{fTabHdr.get(), fBody.get(), fBodyBold.get(), fSub.get(), fSubBold.get()};
+    g_app.garage.renderOverlayModal(
+        g, clientW, clientH, g_app.scale, gFonts,
+        [](const Gdiplus::RectF &rc, std::function<void()> onClick) {
+          return registerHit(rc, true, std::move(onClick));
+        });
   }
 }
 
@@ -2544,7 +2752,7 @@ void ensureTrayIcon(HWND hwnd, bool add) {
   nid.uFlags           = NIF_MESSAGE | NIF_ICON | NIF_TIP;
   nid.uCallbackMessage = WM_APP_TRAY_ICON;
   nid.hIcon            = g_app.hAppIconSmall ? g_app.hAppIconSmall : LoadIconW(nullptr, IDI_APPLICATION);
-  wcscpy_s(nid.szTip, L"Gunk Dongle Studio v2.1.0 — Sanderson Tech LLC");
+  wcscpy_s(nid.szTip, L"Gunk Dongle Studio v2.2.0 — Sanderson Tech LLC");
 
   if (add && !g_app.trayIconAdded) {
     if (Shell_NotifyIconW(NIM_ADD, &nid)) {
@@ -2553,6 +2761,232 @@ void ensureTrayIcon(HWND hwnd, bool add) {
   } else if (!add && g_app.trayIconAdded) {
     Shell_NotifyIconW(NIM_DELETE, &nid);
     g_app.trayIconAdded = false;
+  }
+}
+
+void handleGlobalDropFiles(HWND hwnd, HDROP hDrop) {
+  if (!hDrop) return;
+  const UINT count = DragQueryFileW(hDrop, 0xFFFFFFFFU, nullptr, 0);
+
+  auto folderHasSpsModules = [](const std::wstring &dir) -> bool {
+    WIN32_FIND_DATAW ffd = {};
+    HANDLE hf = FindFirstFileW((dir + L"\\*").c_str(), &ffd);
+    if (hf == INVALID_HANDLE_VALUE) return false;
+    bool found = false;
+    do {
+      if (wcscmp(ffd.cFileName, L".") == 0 || wcscmp(ffd.cFileName, L"..") == 0) continue;
+      if (wcsstr(ffd.cFileName, L"ghidra") != nullptr || wcsstr(ffd.cFileName, L"Ghidra") != nullptr) continue;
+      const size_t n = wcslen(ffd.cFileName);
+      if ((ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        if (n >= 4U && (_wcsicmp(ffd.cFileName + n - 4U, L".gbf") == 0 ||
+                        _wcsicmp(ffd.cFileName + n - 4U, L".utl") == 0)) {
+          found = true;
+          break;
+        }
+      } else {
+        WIN32_FIND_DATAW subFfd = {};
+        HANDLE hs = FindFirstFileW((dir + L"\\" + ffd.cFileName + L"\\*.gbf").c_str(), &subFfd);
+        if (hs != INVALID_HANDLE_VALUE) {
+          FindClose(hs);
+          found = true;
+          break;
+        }
+      }
+    } while (FindNextFileW(hf, &ffd));
+    FindClose(hf);
+    return found;
+  };
+
+  for (UINT i = 0; i < count; ++i) {
+    wchar_t pathBuf[MAX_PATH] = {};
+    if (DragQueryFileW(hDrop, i, pathBuf, MAX_PATH) == 0) continue;
+    std::wstring path(pathBuf);
+
+    WIN32_FILE_ATTRIBUTE_DATA fad = {};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad)) continue;
+
+    // 1. Dropped Directory -> SPS Dump Folder (.gbf/.utl, skipping *ghidra*/*.rep) or TIS/GlobalTIS Folder
+    if ((fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+      g_app.activePage = PAGE_LOCAL_VAULT;
+      g_app.scrollY    = 0.0f;
+      if (folderHasSpsModules(path)) {
+        g_app.vaultUi.ingestSpsFolder(path, nullptr);
+      } else {
+        g_app.vaultUi.ingestTisFolder(path, nullptr);
+      }
+      continue;
+    }
+
+    const uint64_t fsz = ((uint64_t)fad.nFileSizeHigh << 32) | (uint64_t)fad.nFileSizeLow;
+    const size_t sl    = path.find_last_of(L"\\/");
+    std::wstring bn    = (sl != std::wstring::npos) ? path.substr(sl + 1U) : path;
+    std::wstring bnLow = bn;
+    for (wchar_t &c : bnLow) c = (wchar_t)towlower((wint_t)c);
+
+    uint8_t head[32]{};
+    DWORD rd = 0;
+    HANDLE hf = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf != INVALID_HANDLE_VALUE) {
+      (void)ReadFile(hf, head, sizeof(head), &rd, nullptr);
+      CloseHandle(hf);
+    }
+
+    const bool isMagic64k = (fsz == TCM_AW55_CAL_SIZE && rd >= 4U && tcmGetBe32(head) == TCM_AW55_MAGIC_BE);
+    const bool isMod03Gbf = (fsz == TCM_AW55_GBF_TOTAL_SIZE && rd >= 24U &&
+                             tcmValidateGbfHeader20(head) && tcmGetBe32(head + 20U) == TCM_AW55_MAGIC_BE);
+
+    // 2. 65,536 B (0x12345678) or 65,556 B Module-03 .gbf -> TCM Suite!
+    if (isMagic64k || isMod03Gbf) {
+      g_app.activePage = PAGE_TCM_SUITE;
+      g_app.scrollY    = 0.0f;
+      g_app.tcm.loadCalibrationFile(path);
+      continue;
+    }
+
+    // 2b. 512 B or 544 B CIM 93LC66A EEPROM backup (.bin) -> CIM & Body Suite!
+    if ((fsz == 512ULL || fsz == 544ULL) &&
+        bnLow.size() >= 4U && bnLow.substr(bnLow.size() - 4U) == L".bin") {
+      g_app.activePage = PAGE_CIM_SUITE;
+      g_app.scrollY    = 0.0f;
+      g_app.cim.loadEepromFile(path);
+      continue;
+    }
+
+    // 2b2. 524,288 B (512 KB) Trionic 7 .bin -> Custom SID (Trionic 7 OpenSID Customizer)!
+    if (fsz == 524288ULL &&
+        bnLow.size() >= 4U && bnLow.substr(bnLow.size() - 4U) == L".bin") {
+      if (g_app.sidCustom.loadT7BinFromPath(path)) {
+        g_app.activePage = PAGE_SID_CUSTOM;
+        g_app.scrollY    = 0.0f;
+        continue;
+      }
+    }
+
+    // 2b3. 01_ECM Trionic 8 / MCP binary files are read-only in v2.4.5
+    if ((fsz == 1048576ULL || fsz == 262400ULL) &&
+        bnLow.size() >= 4U && bnLow.substr(bnLow.size() - 4U) == L".bin") {
+      setStatus(L"01_ECM (Trionic 8 / MCP) flashing is removed in v2.4.5 — ECM is read-only ($1A ID & DTCs in Diagnostics).", COL_AMBER);
+      continue;
+    }
+
+    // 2c. SPS .zip archive -> Diagnostics & SPS All-Module Flasher!
+    if (bnLow.size() >= 4U && bnLow.substr(bnLow.size() - 4U) == L".zip") {
+      g_app.activePage = PAGE_DIAG_SPS;
+      g_app.scrollY    = 0.0f;
+      g_app.diagSps.loadSpsZipPackage(path);
+      continue;
+    }
+
+    // 3. dllsecurity.dll / *security*.dll / .jar / .ssa -> Offline Security Vault!
+    const bool isJar = (bnLow.size() >= 4U && bnLow.substr(bnLow.size() - 4U) == L".jar");
+    const bool isDll = (bnLow.size() >= 4U && bnLow.substr(bnLow.size() - 4U) == L".dll");
+    const bool isSsa = (bnLow.size() >= 4U && bnLow.substr(bnLow.size() - 4U) == L".ssa");
+    if (isJar || isDll || isSsa) {
+      g_app.activePage = PAGE_LOCAL_VAULT;
+      g_app.scrollY    = 0.0f;
+      g_app.vaultUi.ingestSecurityLibraryPath(path, nullptr);
+      continue;
+    }
+
+    // 4. 33,554,432 B .bin -> Tech 2 32 MB Card + SAS scan
+    if (fsz == 33554432ULL) {
+      g_app.activePage = PAGE_LOCAL_VAULT;
+      g_app.scrollY    = 0.0f;
+      g_app.vaultUi.ingestTech2Card32mPath(path, nullptr);
+      continue;
+    }
+
+    // 5. 262,144 B .bin (non-0xE9 ESP32 header) -> Tech 2 256 KB Boot ROM (eprom.bin)
+    if (fsz == 262144ULL && (rd == 0U || head[0] != 0xE9U)) {
+      g_app.activePage = PAGE_LOCAL_VAULT;
+      g_app.scrollY    = 0.0f;
+      g_app.vaultUi.ingestEprom256kPath(path, nullptr);
+      continue;
+    }
+
+    // 6. ESP32-C6 Firmware .bin (0xE9 magic) -> Drivers & Firmware
+    const bool isBin = (bnLow.size() >= 4U && bnLow.substr(bnLow.size() - 4U) == L".bin");
+    if (isBin && rd >= 1U && head[0] == 0xE9U) {
+      g_app.activePage            = PAGE_DRIVERS_FW;
+      g_app.p5FwExpanded          = true;
+      g_app.scrollY               = 0.0f;
+      g_app.stagedFirmwareBinPath = path;
+      g_app.flashStatus           = L"Staged ESP32-C6 image: " + bn + L" — click [FLASH STAGED .BIN] to flash.";
+      setStatus(L"Routed ESP32-C6 firmware (" + bn + L", 0xE9 magic) -> Drivers & Firmware.", COL_EMERALD);
+      continue;
+    }
+
+    // 7. Other .gbf / .utl -> index parent SPS directory into Packages\*.zip
+    if (bnLow.size() >= 4U &&
+        (bnLow.substr(bnLow.size() - 4U) == L".gbf" || bnLow.substr(bnLow.size() - 4U) == L".utl")) {
+      if (sl != std::wstring::npos) {
+        g_app.activePage = PAGE_LOCAL_VAULT;
+        g_app.scrollY    = 0.0f;
+        g_app.vaultUi.ingestSpsFolder(path.substr(0, sl), nullptr);
+      }
+      continue;
+    }
+
+    setStatus(L"Unrecognized dropped item: " + bn + L" (expected 64 KB TCM .bin/.gbf, TIS .dll/.jar, 32 MB tech2.bin, 256 KB eprom.bin, SPS folder, or 0xE9 ESP32-C6 .bin).", COL_AMBER);
+  }
+
+  DragFinish(hDrop);
+  InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+void runStartupDriverPromptIfNeeded(HWND hwnd) {
+  if (!g_app.screenshotPath.empty()) return;
+  g_app.j2534Status = j2534::queryStatus();
+  if (g_app.j2534Status.registered && g_app.j2534Status.dpdu_registered) return;
+
+  std::wstring iniPath = local_vault_ui::getStudioPrefsIniPath(false);
+  if (!iniPath.empty() && GetPrivateProfileIntW(L"Drivers", L"DismissStartupPrompt", 0, iniPath.c_str()) != 0) {
+    return;
+  }
+
+  g_app.inModalDialog = true;
+  int pressedBtn = IDNO;
+  BOOL dontAskAgain = FALSE;
+
+  TASKDIALOGCONFIG tdc = {};
+  tdc.cbSize              = sizeof(tdc);
+  tdc.hwndParent          = hwnd;
+  tdc.dwFlags             = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+  tdc.dwCommonButtons     = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON;
+  tdc.pszWindowTitle      = L"Gunk Dongle Studio v2.2 — Windows Driver Setup";
+  tdc.pszMainIcon         = TD_INFORMATION_ICON;
+  tdc.pszMainInstruction  = L"Install 32-Bit SAE J2534 & Tech2Win D-PDU Drivers Now?";
+  tdc.pszContent          = L"Windows 32-bit SAE J2534-1/2 (GunkDongleJ2534.dll) or Native Tech2Win ISO 22900-2 D-PDU "
+                            L"(GunkDongleDPDU.dll) is not registered yet.\n\n"
+                            L"Would you like to install and register the Windows drivers now?";
+  tdc.pszVerificationText = L"Don't ask again";
+  tdc.nDefaultButton      = IDYES;
+
+  HRESULT hr = TaskDialogIndirect(&tdc, &pressedBtn, nullptr, &dontAskAgain);
+  if (FAILED(hr)) {
+    int mb = MessageBoxW(
+        hwnd,
+        L"Windows 32-bit SAE J2534 or Tech2Win D-PDU drivers are not registered yet.\n\n"
+        L"• Click [Yes] to install the Windows drivers now\n"
+        L"• Click [No] to skip for now\n"
+        L"• Click [Cancel] to skip and don't ask again",
+        L"Gunk Dongle Studio v2.2 — Windows Driver Setup",
+        MB_ICONQUESTION | MB_YESNOCANCEL);
+    pressedBtn   = (mb == IDYES) ? IDYES : IDNO;
+    dontAskAgain = (mb == IDCANCEL) ? TRUE : FALSE;
+  }
+  g_app.inModalDialog = false;
+
+  if (dontAskAgain) {
+    std::wstring saveIni = local_vault_ui::getStudioPrefsIniPath(true);
+    if (!saveIni.empty()) {
+      WritePrivateProfileStringW(L"Drivers", L"DismissStartupPrompt", L"1", saveIni.c_str());
+    }
+  }
+  if (pressedBtn == IDYES) {
+    actionInstallJ2534(true);
+    InvalidateRect(hwnd, nullptr, FALSE);
   }
 }
 
@@ -2586,7 +3020,7 @@ UINT queryWindowDpi(HWND hwnd) {
 LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   if (g_wmActivateInstance != 0 && msg == g_wmActivateInstance) {
     restoreStudioWindow(hwnd);
-    setStatus(L"Focused existing Gunk Dongle Studio v2.1.0 window.", COL_TEAL);
+    setStatus(L"Focused existing Gunk Dongle Studio v2.2.0 window.", COL_TEAL);
     return 1;
   }
 
@@ -2599,24 +3033,77 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       if (g_app.hAppIconBig)   SendMessageW(hwnd, WM_SETICON, ICON_BIG,   (LPARAM)g_app.hAppIconBig);
       if (g_app.hAppIconSmall) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)g_app.hAppIconSmall);
       ensureTrayIcon(hwnd, true);
+      DragAcceptFiles(hwnd, TRUE);
 
       if (g_app.screenshotPath.empty()) {
         startJ2534YieldWatcher(hwnd);
       }
 
+      syncDraftsFromSession();
+
+      g_app.manualUi.init(hwnd, [](const std::wstring &m, Gdiplus::ARGB col) { setStatus(m, col); });
+      g_app.vaultUi.init(
+          hwnd,
+          [](const std::wstring &m, Gdiplus::ARGB col) { setStatus(m, col); },
+          [](bool enteringModal) { g_app.inModalDialog = enteringModal; },
+          []() { jumpToManualChapter(manual_ui::MAN_CH_OFFLINE_VAULT); });
+      g_app.tcm.init(
+          hwnd, &g_app.session,
+          [](const std::wstring &m, Gdiplus::ARGB col) { setStatus(m, col); },
+          [](bool enteringModal) { g_app.inModalDialog = enteringModal; },
+          []() {
+            g_app.activePage = PAGE_LOCAL_VAULT;
+            g_app.scrollY    = 0.0f;
+            g_app.vaultUi.refreshConnectedHandheldAndDrives();
+            if (g_app.hwnd) InvalidateRect(g_app.hwnd, nullptr, FALSE);
+          },
+          []() { jumpToManualChapter(manual_ui::MAN_CH_AW55_TCM_SUITE); });
+      g_app.cim.init(
+          hwnd, &g_app.session,
+          [](const std::wstring &m, Gdiplus::ARGB col) { setStatus(m, col); },
+          [](bool enteringModal) { g_app.inModalDialog = enteringModal; },
+          []() {
+            g_app.activePage = PAGE_LOCAL_VAULT;
+            g_app.scrollY    = 0.0f;
+            g_app.vaultUi.refreshConnectedHandheldAndDrives();
+            if (g_app.hwnd) InvalidateRect(g_app.hwnd, nullptr, FALSE);
+          },
+          []() { jumpToManualChapter(manual_ui::MAN_CH_CIM_BODY_SUITE); });
+      g_app.gunkFw.init(
+          hwnd, &g_app.session, &g_app.cim,
+          [](const std::wstring &m, Gdiplus::ARGB col) { setStatus(m, col); },
+          [](bool enteringModal) { g_app.inModalDialog = enteringModal; });
+      g_app.diagSps.init(
+          hwnd, &g_app.session,
+          [](const std::wstring &m, Gdiplus::ARGB col) { setStatus(m, col); },
+          [](bool enteringModal) { g_app.inModalDialog = enteringModal; });
+      g_app.garage.init(
+          hwnd, [](const std::wstring &m, Gdiplus::ARGB col) { setStatus(m, col); });
+      g_app.extraFactory.init(
+          hwnd, &g_app.session, &g_app.garage, &g_app.gunkFw,
+          [](const std::wstring &m, Gdiplus::ARGB col) { setStatus(m, col); },
+          [](bool enteringModal) { g_app.inModalDialog = enteringModal; });
+      g_app.sidCustom.init(
+          hwnd, &g_app.session, &g_app.garage,
+          [](const std::wstring &m, Gdiplus::ARGB col) { setStatus(m, col); },
+          [](bool enteringModal) { g_app.inModalDialog = enteringModal; });
+      if (!g_app.initCalPath.empty()) {
+        g_app.tcm.loadCalibrationFile(g_app.initCalPath, g_app.initTcmView, g_app.initTcmPreset);
+      }
+
       g_app.j2534Status     = j2534::queryStatus();
       g_app.dpduDraft       = j2534::loadDpduConfig();
       g_app.fastInitEditBuf = utf8ToWide(g_app.dpduDraft.fast_init_pins.c_str());
-      refreshPortsList(true);
-      if (g_app.selectedPortIdx >= 0 && g_app.ports[(size_t)g_app.selectedPortIdx].is_vid_303a) {
-        connectSelectedPort(false);
-      }
       SetTimer(hwnd, TIMER_TELEM_POLL, 600, nullptr);
 
       if (g_app.initScrollLogical > 0.0f) {
         g_app.scrollY = S(g_app.initScrollLogical);
       }
       if (!g_app.screenshotPath.empty()) {
+        refreshPortsList(true);
+        if (g_app.selectedPortIdx >= 0 && g_app.ports[(size_t)g_app.selectedPortIdx].is_vid_303a) {
+          connectSelectedPort(false);
+        }
         if (g_app.autoCableForShot && g_app.isConnected) {
           g_app.cableRes = g_app.session.runCableTest200();
           setStatus(g_app.cableRes.verdict, COL_EMERALD);
@@ -2632,6 +3119,9 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           setStatus(g_app.j2534Res.verdict, g_app.j2534Res.passed ? COL_EMERALD : COL_DANGER);
         }
         SetTimer(hwnd, TIMER_SCREENSHOT, 350, nullptr);
+      } else {
+        PostMessageW(hwnd, WM_APP_DEFERRED_AUTOCONNECT, 0, 0);
+        PostMessageW(hwnd, WM_APP_STARTUP_DRIVER_PROMPT, 0, 0);
       }
       return 0;
     }
@@ -2660,23 +3150,55 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_DEVICECHANGE: {
-      if ((wp == DBT_DEVNODES_CHANGED || wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE) &&
-          !g_app.busyWorker.load() && !g_app.flashRunning && !g_app.j2534Testing) {
-        const size_t prevCount = g_app.ports.size();
-        refreshPortsList(true);
-        if (!g_app.isConnected && g_app.ports.size() > prevCount &&
-            g_app.selectedPortIdx >= 0 && IsWindowVisible(hwnd) && !IsIconic(hwnd) &&
-            GetForegroundWindow() == hwnd) {
-          connectSelectedPort(false);
-        } else if (g_app.ports.size() != prevCount) {
-          setStatus(g_app.ports.empty()
-                        ? L"USB hotplug: No Gunk Dongle (VID_303A) COM ports attached."
-                        : (L"USB hotplug: Detected " + g_app.ports[0].port + L" (VID_303A)."),
-                    g_app.ports.empty() ? COL_AMBER : COL_TEAL);
+      if (wp == DBT_DEVNODES_CHANGED || wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE) {
+        g_app.vaultUi.refreshConnectedHandheldAndDrives();
+        if (isAnySuiteJobOrPauseActive()) {
+          refreshPortsList(true);
+          pollAllSuiteHotplugWatchers();
+          const bool nowConn = g_app.session.isConnected();
+          if (g_app.isConnected != nowConn) {
+            g_app.isConnected = nowConn;
+            if (nowConn) syncDraftsFromSession();
+          }
+          InvalidateRect(hwnd, nullptr, FALSE);
+          return TRUE;
         }
-        InvalidateRect(hwnd, nullptr, FALSE);
+        if (!g_app.busyWorker.load() && !g_app.flashRunning && !g_app.j2534Testing) {
+          const size_t prevCount = g_app.ports.size();
+          refreshPortsList(true);
+          if (!g_app.isConnected && g_app.ports.size() > prevCount &&
+              g_app.selectedPortIdx >= 0 && IsWindowVisible(hwnd) && !IsIconic(hwnd) &&
+              GetForegroundWindow() == hwnd) {
+            connectSelectedPort(false);
+          } else if (g_app.ports.size() != prevCount) {
+            setStatus(g_app.ports.empty()
+                          ? L"USB hotplug: No Gunk Dongle (VID_303A) COM ports attached."
+                          : (L"USB hotplug: Detected " + g_app.ports[0].port + L" (VID_303A)."),
+                      g_app.ports.empty() ? COL_AMBER : COL_TEAL);
+          }
+          InvalidateRect(hwnd, nullptr, FALSE);
+        }
       }
       return TRUE;
+    }
+
+    case WM_DROPFILES: {
+      handleGlobalDropFiles(hwnd, reinterpret_cast<HDROP>(wp));
+      return 0;
+    }
+
+    case WM_APP_DEFERRED_AUTOCONNECT: {
+      refreshPortsList(true);
+      if (g_app.selectedPortIdx >= 0 && g_app.ports[(size_t)g_app.selectedPortIdx].is_vid_303a) {
+        connectSelectedPort(false);
+      }
+      InvalidateRect(hwnd, nullptr, FALSE);
+      return 0;
+    }
+
+    case WM_APP_STARTUP_DRIVER_PROMPT: {
+      runStartupDriverPromptIfNeeded(hwnd);
+      return 0;
     }
 
     case WM_APP_TRAY_ICON: {
@@ -2686,7 +3208,7 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         POINT pt = {};
         GetCursorPos(&pt);
         HMENU hMenu = CreatePopupMenu();
-        AppendMenuW(hMenu, MF_STRING, 4001, L"Open Gunk Dongle Studio v2.1.0");
+        AppendMenuW(hMenu, MF_STRING, 4001, L"Open Gunk Dongle Studio v2.2.0");
         AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(hMenu, MF_STRING, 4002, L"Exit");
         SetForegroundWindow(hwnd);
@@ -2754,6 +3276,11 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       const float mx = (float)GET_X_LPARAM(lp);
       const float my = (float)GET_Y_LPARAM(lp);
 
+      if (g_app.activePage == PAGE_TCM_SUITE && g_app.tcm.onMouseMove(mx, my, g_app.headerHeightPx)) {
+        SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+        return 0;
+      }
+
       if (g_app.draggingSlider) {
         updateBrightnessFromMouseX(mx);
         return 0;
@@ -2816,6 +3343,7 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_app.fastInitEditing = false;
             g_app.r1Editing       = false;
             g_app.r2Editing       = false;
+            g_app.tcm.cancelInlineEdits();
             g_app.draggingSlider  = true;
             SetCapture(hwnd);
             updateBrightnessFromMouseX(mx);
@@ -2837,11 +3365,27 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           if (it->id == HIT_CUSTOM_R2_INPUT) hitR2 = true;
           if (!hitR1 && g_app.r1Editing) { g_app.r1Editing = false; commitCustomVbatEdit(); }
           if (!hitR2 && g_app.r2Editing) { g_app.r2Editing = false; commitCustomVbatEdit(); }
+          if (g_app.activePage == PAGE_TCM_SUITE && g_app.tcm.isEditingCell()) {
+            g_app.tcm.cancelInlineEdits();
+          }
+          if (g_app.activePage == PAGE_MANUAL_GUIDE && g_app.manualUi.isSearchFocused()) {
+            g_app.manualUi.clearSearchFocus();
+          }
           auto cb = it->onClick;
           if (cb) cb();
           InvalidateRect(hwnd, nullptr, FALSE);
           return 0;
         }
+      }
+
+      if (g_app.activePage == PAGE_MANUAL_GUIDE && g_app.manualUi.isSearchFocused()) {
+        g_app.manualUi.clearSearchFocus();
+        InvalidateRect(hwnd, nullptr, FALSE);
+      }
+
+      if (g_app.activePage == PAGE_TCM_SUITE && g_app.tcm.onMouseDown(mx, my, g_app.headerHeightPx)) {
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
       }
 
       if (!hitHex && g_app.hexEditing) {
@@ -2858,6 +3402,11 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_LBUTTONUP: {
+      const float mx = (float)GET_X_LPARAM(lp);
+      const float my = (float)GET_Y_LPARAM(lp);
+      if (g_app.activePage == PAGE_TCM_SUITE && g_app.tcm.onMouseUp(mx, my)) {
+        return 0;
+      }
       if (g_app.draggingSlider || g_app.draggingScroll) {
         g_app.draggingSlider = false;
         g_app.draggingScroll = false;
@@ -2866,8 +3415,34 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     }
 
+    case WM_RBUTTONDOWN: {
+      SetFocus(hwnd);
+      const float mx = (float)GET_X_LPARAM(lp);
+      const float my = (float)GET_Y_LPARAM(lp);
+      if (g_app.activePage == PAGE_TCM_SUITE && g_app.tcm.onRightMouseDown(mx, my, g_app.headerHeightPx)) {
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+      }
+      return 0;
+    }
+
+    case WM_RBUTTONUP: {
+      const float mx = (float)GET_X_LPARAM(lp);
+      const float my = (float)GET_Y_LPARAM(lp);
+      if (g_app.activePage == PAGE_TCM_SUITE && g_app.tcm.onRightMouseUp(mx, my)) {
+        return 0;
+      }
+      return 0;
+    }
+
     case WM_MOUSEWHEEL: {
       int delta = GET_WHEEL_DELTA_WPARAM(wp);
+      POINT ptWheel = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+      ScreenToClient(hwnd, &ptWheel);
+      if (g_app.activePage == PAGE_TCM_SUITE &&
+          g_app.tcm.onMouseWheel((float)ptWheel.x, (float)ptWheel.y, g_app.headerHeightPx, delta)) {
+        return 0;
+      }
       g_app.scrollY = std::clamp(g_app.scrollY - ((float)delta / 120.0f) * S(72.0f),
                                  0.0f, g_app.maxScrollY);
       InvalidateRect(hwnd, nullptr, FALSE);
@@ -2875,6 +3450,13 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_KEYDOWN: {
+      if (g_app.activePage == PAGE_TCM_SUITE && g_app.tcm.onKeyDown(wp)) {
+        return 0;
+      }
+      if (g_app.activePage == PAGE_MANUAL_GUIDE && g_app.manualUi.onKeyDown(wp)) {
+        return 0;
+      }
+
       if (g_app.r1Editing || g_app.r2Editing) {
         std::wstring &buf = g_app.r1Editing ? g_app.r1EditBuf : g_app.r2EditBuf;
         if (wp == VK_RETURN || wp == VK_ESCAPE) {
@@ -2934,20 +3516,23 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
       }
 
-      if (g_app.hexEditing) {
+      if (g_app.hexEditing || g_app.txrxHexEditing) {
+        const bool isTxrx = g_app.txrxHexEditing;
+        std::wstring &hbuf = isTxrx ? g_app.txrxHexEditBuf : g_app.hexEditBuf;
         if (wp == VK_RETURN) {
-          g_app.hexEditing = false;
-          applyHexInputToIdleRgb(true);
+          g_app.hexEditing = g_app.txrxHexEditing = false;
+          if (isTxrx) applyHexInputToTxrxRgb(true);
+          else        applyHexInputToIdleRgb(true);
           return 0;
         }
         if (wp == VK_ESCAPE) {
-          g_app.hexEditing = false;
-          g_app.hexEditBuf = formatHexRgb(g_app.ledDraft.idle_rgb);
+          g_app.hexEditing = g_app.txrxHexEditing = false;
+          hbuf = formatHexRgb(isTxrx ? g_app.ledDraft.txrx_rgb : g_app.ledDraft.idle_rgb);
           InvalidateRect(hwnd, nullptr, FALSE);
           return 0;
         }
         if (wp == VK_BACK) {
-          if (!g_app.hexEditBuf.empty()) g_app.hexEditBuf.pop_back();
+          if (!hbuf.empty()) hbuf.pop_back();
           InvalidateRect(hwnd, nullptr, FALSE);
           return 0;
         }
@@ -2962,13 +3547,16 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                   wchar_t c = (wchar_t)towupper(pTxt[i]);
                   if ((c >= L'0' && c <= L'9') || (c >= L'A' && c <= L'F')) hex.push_back(c);
                 }
-                if (!hex.empty()) g_app.hexEditBuf = hex;
+                if (!hex.empty()) hbuf = hex;
                 GlobalUnlock(hData);
               }
             }
             CloseClipboard();
           }
-          if (g_app.hexEditBuf.size() == 6U) applyHexInputToIdleRgb(true);
+          if (hbuf.size() == 6U) {
+            if (isTxrx) applyHexInputToTxrxRgb(true);
+            else        applyHexInputToIdleRgb(true);
+          }
           InvalidateRect(hwnd, nullptr, FALSE);
           return 0;
         }
@@ -2992,6 +3580,12 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_CHAR: {
+      if (g_app.activePage == PAGE_TCM_SUITE && g_app.tcm.onChar(wp)) {
+        return 0;
+      }
+      if (g_app.activePage == PAGE_MANUAL_GUIDE && g_app.manualUi.onChar(wp)) {
+        return 0;
+      }
       if (g_app.r1Editing || g_app.r2Editing) {
         std::wstring &buf = g_app.r1Editing ? g_app.r1EditBuf : g_app.r2EditBuf;
         wchar_t c = (wchar_t)wp;
@@ -3013,13 +3607,16 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
       }
-      if (g_app.hexEditing) {
+      if (g_app.hexEditing || g_app.txrxHexEditing) {
+        const bool isTxrx = g_app.txrxHexEditing;
+        std::wstring &hbuf = isTxrx ? g_app.txrxHexEditBuf : g_app.hexEditBuf;
         wchar_t c = (wchar_t)towupper((wint_t)wp);
         if ((c >= L'0' && c <= L'9') || (c >= L'A' && c <= L'F')) {
-          if (g_app.hexEditBuf.size() >= 6U) g_app.hexEditBuf.clear();
-          g_app.hexEditBuf.push_back(c);
-          if (g_app.hexEditBuf.size() == 6U) {
-            applyHexInputToIdleRgb(true);
+          if (hbuf.size() >= 6U) hbuf.clear();
+          hbuf.push_back(c);
+          if (hbuf.size() == 6U) {
+            if (isTxrx) applyHexInputToTxrxRgb(true);
+            else        applyHexInputToIdleRgb(true);
           }
           InvalidateRect(hwnd, nullptr, FALSE);
         }
@@ -3029,6 +3626,19 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_TIMER: {
       if (wp == TIMER_TELEM_POLL) {
+        if (isAnySuiteJobOrPauseActive()) {
+          pollAllSuiteHotplugWatchers();
+          const bool nowConn = g_app.session.isConnected();
+          if (g_app.isConnected != nowConn) {
+            g_app.isConnected = nowConn;
+            if (nowConn) {
+              refreshPortsList(true);
+              syncDraftsFromSession();
+            }
+            InvalidateRect(hwnd, nullptr, FALSE);
+          }
+          return 0;
+        }
         if (g_app.isConnected && !g_app.busyWorker.load()) {
           GunkHelloInfoRsp h = {};
           GunkDongTelemetryRsp t = {};
@@ -3054,6 +3664,22 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         DestroyWindow(hwnd);
         return 0;
       }
+      return 0;
+    }
+
+    case tcm_suite::WM_APP_TCM_REFRESH:
+    case cim_suite::WM_APP_CIM_REFRESH:
+    case gunk_fw::WM_APP_GUNK_FW_REFRESH:
+    case diag_sps::WM_APP_DIAG_SPS_REFRESH: {
+      const bool nowConn = g_app.session.isConnected();
+      if (g_app.isConnected != nowConn) {
+        g_app.isConnected = nowConn;
+        if (nowConn) {
+          refreshPortsList(true);
+          syncDraftsFromSession();
+        }
+      }
+      InvalidateRect(hwnd, nullptr, FALSE);
       return 0;
     }
 
@@ -3137,6 +3763,11 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       KillTimer(hwnd, TIMER_TELEM_POLL);
       ensureTrayIcon(hwnd, false);
       stopJ2534YieldWatcher();
+      g_app.tcm.shutdown();
+      g_app.cim.shutdown();
+      g_app.gunkFw.shutdown();
+      g_app.diagSps.shutdown();
+      g_app.extraFactory.shutdown();
       g_app.session.disconnect();
       PostQuitMessage(0);
       return 0;
@@ -3158,9 +3789,64 @@ void enablePerMonitorDpiV2() {
   SetProcessDPIAware();
 }
 
+LRESULT CALLBACK SplashWndProc(HWND hSplash, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_PAINT) {
+    PAINTSTRUCT ps = {};
+    HDC hdc = BeginPaint(hSplash, &ps);
+    RECT rc = {};
+    GetClientRect(hSplash, &rc);
+    Gdiplus::Graphics g(hdc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+    Gdiplus::SolidBrush bg(Gdiplus::Color(0xFF, 0x0D, 0x13, 0x18));
+    g.FillRectangle(&bg, 0, 0, rc.right, rc.bottom);
+    Gdiplus::Pen bdr(Gdiplus::Color(0xFF, 0x14, 0xB8, 0x66), 2.0f);
+    g.DrawRectangle(&bdr, 1, 1, rc.right - 3, rc.bottom - 3);
+    if (g_app.fontFamily) {
+      Gdiplus::Font fBig(g_app.fontFamily.get(), 24.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+      Gdiplus::Font fSub(g_app.fontFamily.get(), 15.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+      Gdiplus::StringFormat fmt;
+      fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
+      fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+      Gdiplus::SolidBrush fg1(Gdiplus::Color(0xFF, 0xEC, 0xF2, 0xF6));
+      Gdiplus::SolidBrush fg2(Gdiplus::Color(0xFF, 0x00, 0xC8, 0xFF));
+      g.DrawString(L"GUNK DONGLE STUDIO  v2.4.6", -1, &fBig,
+                   Gdiplus::RectF(12.0f, 24.0f, (float)rc.right - 24.0f, 44.0f), &fmt, &fg1);
+      g.DrawString(L"Zero-DTC 2003\u20132006 Saab 9-3 Suite  \u2022  Loading 1,712 SPS Packages Async...",
+                   -1, &fSub, Gdiplus::RectF(12.0f, 76.0f, (float)rc.right - 24.0f, 34.0f), &fmt, &fg2);
+    }
+    EndPaint(hSplash, &ps);
+    return 0;
+  }
+  return DefWindowProcW(hSplash, msg, wp, lp);
+}
+
+HWND createImmediateSplashWindow(HINSTANCE hInst, float sc) {
+  WNDCLASSEXW swc = {};
+  swc.cbSize        = sizeof(swc);
+  swc.lpfnWndProc   = SplashWndProc;
+  swc.hInstance     = hInst;
+  swc.hCursor       = LoadCursorW(nullptr, IDC_WAIT);
+  swc.lpszClassName = L"GunkDongleStudioSplashWnd";
+  RegisterClassExW(&swc);
+
+  const int sw = (int)(540.0f * sc);
+  const int sh = (int)(138.0f * sc);
+  const int sx = (GetSystemMetrics(SM_CXSCREEN) - sw) / 2;
+  const int sy = (GetSystemMetrics(SM_CYSCREEN) - sh) / 2;
+  HWND hSplash = CreateWindowExW(
+      WS_EX_TOPMOST | WS_EX_TOOLWINDOW, swc.lpszClassName, L"Gunk Dongle Studio v2.4.6",
+      WS_POPUP | WS_VISIBLE, sx, sy, sw, sh, nullptr, nullptr, hInst, nullptr);
+  if (hSplash) {
+    UpdateWindow(hSplash);
+  }
+  return hSplash;
+}
+
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
+  gd_studio::theme_v246::loadPersistedStudioTheme();
   int argc = 0;
   LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   bool silentSetupFlag = false;
@@ -3198,9 +3884,29 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
       }
       if (_wcsicmp(argv[i], L"--selftest") == 0) {
         std::wstring comArg = (i + 1 < argc) ? argv[i + 1] : L"AUTO";
-        int rc = runCliSelfTest(comArg);
+        int rc = selftest_v24::runCoexistenceAndAntiBrickAudit(true, comArg);
         LocalFree(argv);
         return rc;
+      }
+      if (_wcsicmp(argv[i], L"--quicksync-2006") == 0) {
+        std::wstring comArg = (i + 1 < argc) ? argv[i + 1] : L"AUTO";
+        gd_studio::local_vault_ui::LocalVaultUiController cliVault;
+        int rc = cliVault.runCliQuickSync2006(comArg);
+        LocalFree(argv);
+        return rc;
+      }
+      if (_wcsicmp(argv[i], L"--extract-globaltis") == 0) {
+        globaltis_import::CatalogSummary cat{};
+        std::wstring msg;
+        const bool ok = globaltis_import::extractAllSaab1998To2011FromGlobalTis(L"", nullptr, cat, msg);
+        HANDLE hStd = GetStdHandle(STD_OUTPUT_HANDLE);
+        if (hStd && hStd != INVALID_HANDLE_VALUE) {
+          std::string out = (ok ? "[OK] " : "[ERR] ") + wideToUtf8(msg) + "\n";
+          DWORD wr = 0;
+          WriteFile(hStd, out.data(), (DWORD)out.size(), &wr, nullptr);
+        }
+        LocalFree(argv);
+        return ok ? 0 : 1;
       }
       if (_wcsicmp(argv[i], L"--flash-bin") == 0 && (i + 2 < argc)) {
         std::wstring comArg = argv[i + 1];
@@ -3229,11 +3935,26 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
         g_app.screenshotPath = argv[++i];
       } else if (_wcsicmp(argv[i], L"--page") == 0 && (i + 1 < argc)) {
         int pg = _wtoi(argv[++i]);
-        g_app.activePage = std::clamp(pg - 1, 0, 2);
+        g_app.activePage = std::clamp(pg - 1, 0, PAGE_COUNT - 1);
+      } else if (_wcsicmp(argv[i], L"--expand-led") == 0) {
+        g_app.p1LedExpanded = true;
       } else if (_wcsicmp(argv[i], L"--expand-proto") == 0) {
+        g_app.p1LedExpanded = true;
         g_app.protoExpanded = true;
       } else if (_wcsicmp(argv[i], L"--scroll") == 0 && (i + 1 < argc)) {
         g_app.initScrollLogical = (float)_wtof(argv[++i]);
+      } else if (_wcsicmp(argv[i], L"--load-cal") == 0 && (i + 1 < argc)) {
+        g_app.initCalPath = argv[++i];
+      } else if (_wcsicmp(argv[i], L"--tcm-view") == 0 && (i + 1 < argc)) {
+        const wchar_t *v = argv[++i];
+        if (_wcsicmp(v, L"heatmap") == 0) g_app.initTcmView = 1;
+        else if (_wcsicmp(v, L"2d") == 0) g_app.initTcmView = 2;
+        else g_app.initTcmView = 0;
+      } else if (_wcsicmp(argv[i], L"--tcm-preset") == 0 && (i + 1 < argc)) {
+        const wchar_t *p = argv[++i];
+        if (_wcsicmp(p, L"oem") == 0) g_app.initTcmPreset = 1;
+        else if (_wcsicmp(p, L"sport1") == 0) g_app.initTcmPreset = 2;
+        else g_app.initTcmPreset = 0;
       } else if (_wcsicmp(argv[i], L"--run-cable") == 0) {
         g_app.autoCableForShot = true;
       } else if (_wcsicmp(argv[i], L"--run-j2534") == 0) {
@@ -3323,7 +4044,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
 
   const UINT sysDpi = queryWindowDpi(nullptr);
   const float sc    = (float)sysDpi / 96.0f;
-  RECT wr = {0, 0, (LONG)(1340.0f * sc), (LONG)(960.0f * sc)};
+
+  // Immediate <200 ms Splash Window while background std::thread loads 1,712 SPS .zip packages
+  HWND hSplash = nullptr;
+  if (g_app.screenshotPath.empty()) {
+    hSplash = createImmediateSplashWindow(hInst, sc);
+  }
+
+  RECT wr = {0, 0, (LONG)(1380.0f * sc), (LONG)(960.0f * sc)};
   AdjustWindowRectEx(&wr, WS_OVERLAPPEDWINDOW, FALSE, 0);
   int initW = wr.right - wr.left;
   int initH = wr.bottom - wr.top;
@@ -3335,13 +4063,17 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
 
   HWND hwnd = CreateWindowExW(
       0, wc.lpszClassName,
-      L"Gunk Dongle Studio v2.1.0  —  Sanderson Tech LLC",
+      L"Gunk Dongle Studio v2.4.6  \u2014  Sanderson Tech LLC",
       WS_OVERLAPPEDWINDOW,
       CW_USEDEFAULT, CW_USEDEFAULT, initW, initH,
       nullptr, nullptr, hInst, nullptr);
 
   ShowWindow(hwnd, g_app.screenshotPath.empty() ? nCmdShow : SW_SHOWNOACTIVATE);
   UpdateWindow(hwnd);
+  if (hSplash) {
+    DestroyWindow(hSplash);
+    hSplash = nullptr;
+  }
 
   MSG m;
   while (GetMessageW(&m, nullptr, 0, 0) > 0) {

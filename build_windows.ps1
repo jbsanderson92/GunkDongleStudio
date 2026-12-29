@@ -11,6 +11,31 @@ $DistDir   = Join-Path $RepoRoot "dist"
 New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
 New-Item -ItemType Directory -Force -Path $DistDir  | Out-Null
 
+# Gracefully close any running tray instance of GunkDongleStudio.exe before linking
+Stop-Process -Name "GunkDongleStudio" -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 150
+
+# [0/6] Clean-Room Pre-Publish Scanner (zero OEM .gbf/.utl/ROMs/WADs/$27 tables/Duke3D/Private Shop paths)
+Write-Host "[0/6] Running Clean-Room & Commercial IP Pre-Publish Scanner..."
+$ForbiddenExts = @(".gbf", ".utl", ".jar", ".wad", ".grp", ".phd", ".gbc", ".gb")
+$ForbiddenNames = @("rfile000.000", "tech2.bin", "eprom.bin", "sas.bin", "sec_vault.bin", "sec_tables.bin", "dllsecurity_tables.h", "saabofflinesas.h", "buildlic.txt")
+$SrcScanDirs = @($StudioDir, $IncDir, $J2534Dir, $DpduDir)
+foreach ($sd in $SrcScanDirs) {
+    if (-not (Test-Path $sd)) { continue }
+    $badFiles = Get-ChildItem -Path $sd -Recurse -File | Where-Object {
+        ($_.Extension.ToLowerInvariant() -in $ForbiddenExts) -or
+        ($_.Name.ToLowerInvariant() -in $ForbiddenNames) -or
+        ($_.Name -match "(?i)duke3d|buildlic|wizard_cim_reman_private")
+    }
+    if ($badFiles) {
+        throw ("CLEAN-ROOM VIOLATION: Forbidden file(s) in source tree: " + (($badFiles | Select-Object -ExpandProperty FullName) -join ", "))
+    }
+}
+$privPathHits = Select-String -Path "$StudioDir\*.cpp","$StudioDir\*.h","$StudioDir\*.c","$IncDir\*.h" -Pattern "GunkDiag_Private_Shop|dllsecurity_tables" -ErrorAction SilentlyContinue
+if ($privPathHits) {
+    throw ("CLEAN-ROOM VIOLATION: Private shop reference found in Studio source: " + (($privPathHits | ForEach-Object { "$($_.Path):$($_.LineNumber)" }) -join ", "))
+}
+
 # Locate LLVM-MinGW / MinGW-w64 if not already in PATH
 if (-not (Get-Command "x86_64-w64-mingw32-g++.exe" -ErrorAction SilentlyContinue)) {
     $pkg = Get-ChildItem "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\MartinStorsjo.LLVM-MinGW.UCRT*" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -61,19 +86,46 @@ try {
     Pop-Location
 }
 
-Write-Host "[5/6] Compiling standalone zero-dependency GunkDongleStudio.exe (v2.1.0)..."
+Write-Host "[5/6] Compiling standalone zero-dependency GunkDongleStudio.exe (v2.4.6)..."
+& x86_64-w64-mingw32-gcc.exe -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter `
+    -finput-charset=UTF-8 -fexec-charset=UTF-8 `
+    -I"$StudioDir" -I"$IncDir" `
+    -c "$StudioDir\cim_nvm_93lc66.c" `
+    -o "$BuildDir\cim_nvm_93lc66.o"
+if ($LASTEXITCODE -ne 0) { throw "cim_nvm_93lc66.c build failed" }
+
+$StudioSources = @(
+    "$StudioDir\GunkDongleStudio.cpp",
+    "$StudioDir\tcm_aw55_codec.cpp",
+    "$StudioDir\cim_93lc66_codec.cpp",
+    "$StudioDir\dtc_decoder.cpp",
+    "$StudioDir\studio_sec_local.cpp",
+    "$StudioDir\studio_globaltis_import.cpp",
+    "$StudioDir\studio_garage.cpp",
+    "$StudioDir\studio_og95_kw82.cpp",
+    "$StudioDir\studio_extra_factory.cpp",
+    "$StudioDir\studio_sid_custom.cpp",
+    "$StudioDir\studio_tcm.cpp",
+    "$StudioDir\studio_cim.cpp",
+    "$StudioDir\studio_gunk_fw.cpp",
+    "$StudioDir\studio_diag_sps.cpp",
+    "$StudioDir\studio_local_vault_ui.cpp",
+    "$StudioDir\studio_manual.cpp"
+)
 $StudioLibs = @("-lgdiplus", "-lgdi32", "-luser32", "-lkernel32", "-ladvapi32", "-lsetupapi",
                 "-lshell32", "-lcomdlg32", "-lcomctl32", "-lole32", "-luuid", "-lshlwapi", "-ldwmapi", "-luxtheme", "-lversion")
 & x86_64-w64-mingw32-g++.exe -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter `
+    -finput-charset=UTF-8 -fexec-charset=UTF-8 `
     -static -municode -mwindows `
     -I"$StudioDir" -I"$IncDir" `
-    "$StudioDir\GunkDongleStudio.cpp" `
+    @StudioSources `
+    "$BuildDir\cim_nvm_93lc66.o" `
     "$BuildDir\studio_res.o" `
     @StudioLibs `
     -o "$BuildDir\GunkDongleStudio.exe"
 if ($LASTEXITCODE -ne 0) { throw "GunkDongleStudio.exe build failed" }
 
-Write-Host "[6/6] Compiling commercial Windows installer dist\GunkDongleSetup_v2.1.0.exe..."
+Write-Host "[6/6] Compiling commercial Windows installer dist\GunkDongleSetup_v2.4.6.exe..."
 Push-Location $StudioDir
 try {
     & x86_64-w64-mingw32-windres.exe -DGUNKDONGLE_SETUP_BUILD=1 "studio.rc" -O coff -o "$BuildDir\setup_res.o"
@@ -83,13 +135,15 @@ try {
 }
 
 & x86_64-w64-mingw32-g++.exe -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter `
+    -finput-charset=UTF-8 -fexec-charset=UTF-8 `
     -DGUNKDONGLE_SETUP_BUILD=1 -static -municode -mwindows `
     -I"$StudioDir" -I"$IncDir" `
-    "$StudioDir\GunkDongleStudio.cpp" `
+    @StudioSources `
+    "$BuildDir\cim_nvm_93lc66.o" `
     "$BuildDir\setup_res.o" `
     @StudioLibs `
-    -o "$DistDir\GunkDongleSetup_v2.1.0.exe"
-if ($LASTEXITCODE -ne 0) { throw "GunkDongleSetup_v2.1.0.exe build failed" }
+    -o "$DistDir\GunkDongleSetup_v2.4.6.exe"
+if ($LASTEXITCODE -ne 0) { throw "GunkDongleSetup_v2.4.6.exe build failed" }
 
 Get-ChildItem $BuildDir, $DistDir -File | Where-Object { $_.Extension -in @(".exe", ".dll") } | Select-Object Name, Length | Format-Table -AutoSize
-Write-Host "[SUCCESS] Built GunkDongleStudio.exe, GunkDongleSetup_v2.1.0.exe, GunkDongleJ2534.dll, GunkDongleDPDU.dll, and GunkDongleJ2534Probe32.exe cleanly."
+Write-Host "[SUCCESS] Built GunkDongleStudio.exe, GunkDongleSetup_v2.4.6.exe, GunkDongleJ2534.dll, GunkDongleDPDU.dll, and GunkDongleJ2534Probe32.exe cleanly."

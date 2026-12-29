@@ -21,6 +21,9 @@
 #ifndef _UNICODE
 #define _UNICODE
 #endif
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0601
+#endif
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 
@@ -34,11 +37,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <set>
@@ -51,6 +57,9 @@
 #include "gunkdong_cobs_proto.h"
 
 namespace gd_studio {
+
+static constexpr uint8_t GD_BUS_PBUS_500K = 0U;
+static constexpr uint8_t GD_BUS_IBUS_33K3 = 1U;
 
 static constexpr const wchar_t *kYieldComEventNameW = L"Local\\GunkDongleYieldComPort";
 
@@ -355,10 +364,11 @@ inline void fillPrngBytes(uint8_t *dst, uint16_t len, uint32_t seed) {
   }
 }
 
-inline HANDLE openSerialNoReset(const std::wstring &comPort, DWORD baud = 115200, DWORD *outWinErr = nullptr) {
+inline HANDLE openSerialNoReset(const std::wstring &comPort, DWORD baud = 115200, DWORD *outWinErr = nullptr,
+                                bool overlapped = false) {
   std::wstring path = L"\\\\.\\" + comPort;
   HANDLE h = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                         OPEN_EXISTING, 0, nullptr);
+                         OPEN_EXISTING, overlapped ? FILE_FLAG_OVERLAPPED : 0, nullptr);
   if (h == INVALID_HANDLE_VALUE) {
     if (outWinErr) *outWinErr = GetLastError();
     return INVALID_HANDLE_VALUE;
@@ -384,7 +394,7 @@ inline HANDLE openSerialNoReset(const std::wstring &comPort, DWORD baud = 115200
   COMMTIMEOUTS to = {};
   to.ReadIntervalTimeout         = MAXDWORD;
   to.ReadTotalTimeoutMultiplier  = MAXDWORD;
-  to.ReadTotalTimeoutConstant    = 2;
+  to.ReadTotalTimeoutConstant    = overlapped ? 15 : 2;
   to.WriteTotalTimeoutMultiplier = 0;
   to.WriteTotalTimeoutConstant   = 250;
   SetCommTimeouts(h, &to);
@@ -417,38 +427,98 @@ inline void makeFactoryLedDefaults(GdLedConfig &c) {
   c.proto_rgb[5]       = 0x14B8A6UL; // GVRET
   c.proto_rgb[6]       = 0xEC4899UL; // K-Line
   c.proto_rgb[7]       = 0xEAB308UL; // Passthrough
+  c.txrx_rgb           = 0x00C8FFUL; // Universal TX/RX Strobe - Cyan
 }
 
 inline void makeFactoryAutoDefaults(GdAutonomousConfig &c) {
   memset(&c, 0, sizeof(c));
-  c.acc_master_enable  = 0U;
-  c.acc_zone_sync      = 1U;
-  c.acc_driver_temp    = 44U; // 22.0 C
-  c.acc_passenger_temp = 44U;
-  c.acc_start_fan      = 1U;  // AUTO
-  c.acc_start_airflow  = 1U;  // AUTO
-  c.acc_ac_mode        = 0U;
-  c.acc_recirc_mode    = 0U;
-  c.acc_warmup_enable  = 0U;
-  c.acc_warmup_half_c  = 120U; // 60.0 C
-  c.acc_warmup_fan     = 1U;
-  c.acc_warmup_airflow = 1U;
-  c.acc_cold_defrost   = 0U;
-  c.acc_seat_heat      = 0U;
-  c.temp_unit_f        = 1U;
+  c.acc_master_enable   = 0U;
+  c.acc_zone_sync       = 1U;
+  c.acc_driver_temp     = 44U; // 22.0 C
+  c.acc_passenger_temp  = 44U;
+  c.acc_start_fan       = 1U;  // AUTO
+  c.acc_start_airflow   = 1U;  // AUTO
+  c.acc_ac_mode         = 0U;
+  c.acc_recirc_mode     = 0U;
+  c.acc_warmup_enable   = 0U;
+  c.acc_warmup_half_c   = 120U; // 60.0 C
+  c.acc_warmup_fan      = 1U;
+  c.acc_warmup_airflow  = 1U;
+  c.acc_cold_defrost    = 0U;
+  c.acc_seat_heat       = 0U;
+  c.temp_unit_f         = 1U;
 
-  c.comfort_enable     = 0U;
-  c.comfort_flashes    = 3U;
-  c.tap_window_mode    = 0U;  // 350 ms
-  c.opp_tap_cancel     = 1U;
-  c.highway_plus2      = 0U;
-  c.hazard_abort       = 1U;
-  c.extra_flags        = 0U;
-  c.trigger_test_acc   = 0U;
+  c.comfort_enable      = 0U;
+  c.comfort_flashes     = 3U;
+  c.tap_window_mode     = 0U;  // 350 ms
+  c.opp_tap_cancel      = 1U;
+  c.highway_plus2       = 0U;
+  c.hazard_abort        = 1U;
+  c.extra_flags         = 0U;
+  c.trigger_test_acc    = 0U;
+
+  c.win_mask            = 0x01U;
+  c.win_open_mode       = GD_WIN_OPEN_OFF;
+  c.win_parked_only     = 1U;
+  c.native_gunk_fw_mask = 0U;
+}
+
+// Mandatory First-Click Duration & Battery Tender Gate across ALL Flash / Programming Wizards
+inline bool confirmFlashDurationAndBatteryTenderGate(
+    HWND hwndOwner,
+    const std::wstring &wizardTitle,
+    const std::wstring &estimatedDuration,
+    uint16_t liveVbatMv,
+    const std::function<void(bool)> &modalGuard = nullptr) {
+  wchar_t vbatLine[160];
+  if (liveVbatMv > 0U) {
+    const double v = static_cast<double>(liveVbatMv) / 1000.0;
+    if (liveVbatMv < 11800U) {
+      swprintf(vbatLine, 160,
+               L"Live OBD VBAT: %.2f V  [WARNING: BELOW 11.80 V HARD FLOOR!]", v);
+    } else if (liveVbatMv < 12000U) {
+      swprintf(vbatLine, 160,
+               L"Live OBD VBAT: %.2f V  [CAUTION: Below 12.00 V recommended tender level]", v);
+    } else {
+      swprintf(vbatLine, 160, L"Live OBD VBAT: %.2f V  (OK)", v);
+    }
+  } else {
+    swprintf(vbatLine, 160, L"Live OBD VBAT: Pending / USB Bench Check");
+  }
+
+  std::wstring msg = L"[CAUTION] PRE-CAR VERIFICATION BUILD (v2.4.6) — LIVE IN-VEHICLE RE-TESTING STILL REQUIRED!\n"
+                     L"  Offline Ghidra disassembly, hard bootloader whitelist, 3-stage CRCs & bench --selftest passed,\n"
+                     L"  but live in-car re-testing is still pending before daily-driver reliance.\n\n"
+                     L"OPERATION:\n  " + wizardTitle +
+                     L"\n\nESTIMATED DURATION:\n  " + estimatedDuration +
+                     L"\n\n" + vbatLine +
+                     L"\n\nMANDATORY PRE-FLASH SAFETY CHECKLIST:\n"
+                     L"  \u2022 WIRED USB-C CABLE ONLY (Bluetooth flashing & EEPROM writes are hard-blocked).\n"
+                     L"  \u2022 Stabilized 12.5\u201314.2 V battery maintainer connected (>= 12.0 V recommended, 11.80 V hard floor).\n"
+                     L"  \u2022 Full stock backup saved first; keep ignition/key seated & doors undisturbed.\n\n"
+                     L"Confirm wired USB-C cable + 12V battery maintainer are connected and ready to proceed?";
+
+  if (modalGuard) modalGuard(true);
+  const int ans = MessageBoxW(hwndOwner,
+                              msg.c_str(),
+                              L"GunkDongleStudio v2.4.6 \u2014 Pre-Car Caution, Wired USB-C & Battery Maintainer Gate",
+                              MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+  if (modalGuard) modalGuard(false);
+  return ans == IDYES;
 }
 
 class DongleSession {
 public:
+  using RawCanRxCallback   = std::function<void(const GunkRawCanFrame &)>;
+  using AsyncEventCallback = std::function<void(uint8_t cmd, uint8_t seq, const uint8_t *payload, uint16_t len)>;
+
+  struct IsotpRxEvent {
+    uint8_t              bus    = 0;
+    uint8_t              flags  = 0;
+    uint32_t             can_id = 0;
+    std::vector<uint8_t> pdu;
+  };
+
   DongleSession() {
     makeFactoryLedDefaults(m_led);
     makeFactoryAutoDefaults(m_auto);
@@ -456,6 +526,7 @@ public:
     memset(&m_telem, 0, sizeof(m_telem));
     memset(&m_ble, 0, sizeof(m_ble));
     memset(&m_vbatCal, 0, sizeof(m_vbatCal));
+    memset(&m_lastJobState, 0, sizeof(m_lastJobState));
     m_ble.ble_enabled         = 1U;
     m_vbatCal.ratio_milli     = 15667UL;
     m_vbatCal.diode_offset_mv = 0U;
@@ -467,12 +538,55 @@ public:
 
   bool isConnected() const {
     std::lock_guard<std::mutex> lk(m_mtx);
-    return m_hSerial != INVALID_HANDLE_VALUE && m_connected;
+    return m_hSerial != INVALID_HANDLE_VALUE && m_connected && !m_ioDropped.load();
+  }
+
+  bool hasLinkDropped() const {
+    return m_ioDropped.load();
   }
 
   std::wstring connectedPort() const {
     std::lock_guard<std::mutex> lk(m_mtx);
     return m_port;
+  }
+
+  bool hasActiveDongleJob() const {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    return m_dongleJobActive;
+  }
+
+  GdJobRecoveryState cachedPowerlossState() const {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    return m_lastJobState;
+  }
+
+  bool isEcmTrafficPresent() const {
+    if (m_ecmTrafficSeen.load()) {
+      return true;
+    }
+    std::lock_guard<std::mutex> lk(m_mtx);
+    return m_telem.rpm > 0U;
+  }
+
+  double lastEcmTrafficAgeMs() const {
+    const double ts = m_lastEcmTrafficQpcMs.load();
+    if (ts <= 0.0) return 1e12;
+    return std::max(0.0, qpcNowMs() - ts);
+  }
+
+  void clearEcmTrafficLatch() {
+    m_ecmTrafficSeen.store(false);
+    m_lastEcmTrafficQpcMs.store(0.0);
+  }
+
+  void setRawCanCallback(RawCanRxCallback cb) {
+    std::lock_guard<std::mutex> lk(m_hookMtx);
+    m_rawCanHook = std::move(cb);
+  }
+
+  void setAsyncEventCallback(AsyncEventCallback cb) {
+    std::lock_guard<std::mutex> lk(m_hookMtx);
+    m_asyncEvtHook = std::move(cb);
   }
 
   void getSnapshot(GunkHelloInfoRsp &hello, GunkDongTelemetryRsp &telem,
@@ -500,7 +614,7 @@ public:
     }
 
     DWORD winErr = 0;
-    m_hSerial = openSerialNoReset(comPort, 115200, &winErr);
+    m_hSerial = openSerialNoReset(comPort, 115200, &winErr, true);
     if (m_hSerial == INVALID_HANDLE_VALUE) {
       if (outPortBusy && winErr == ERROR_ACCESS_DENIED) {
         *outPortBusy = true;
@@ -513,25 +627,29 @@ public:
       return false;
     }
 
+    startReaderLocked();
+
     // Single leading 0x00 delimiter clears partial detect bytes cleanly without triggering 0x00x6 release
+    // or disturbing an armed power-loss keepalive session on the C6.
     const uint8_t zero = 0x00U;
-    DWORD wr = 0;
-    WriteFile(m_hSerial, &zero, 1, &wr, nullptr);
+    writeRawBytesLocked(&zero, 1);
 
     GunkHelloInfoRsp hello = {};
     uint16_t got = 0;
     bool ok = sendCmdWaitRspLocked(GD_CMD_HELLO_INFO, nullptr, 0,
-                                   GD_RSP_HELLO_INFO, &hello, sizeof(hello), got, 350) &&
+                                   GD_RSP_HELLO_INFO, &hello, sizeof(hello), got, 380) &&
               (got >= sizeof(GunkHelloInfoRsp));
-    if (!ok) {
+    if (!ok && !m_ioDropped.load()) {
       // Hot-escape in case another app just left the dongle in J2534 or GVRET binary mode
+      // (Note: if a power-loss job is armed on C6, C6 is already in COBS mode so first HELLO succeeds)
       const char esc[] = "\rATZ\r";
-      WriteFile(m_hSerial, esc, 5, &wr, nullptr);
+      writeRawBytesLocked(esc, 5);
       Sleep(50);
       PurgeComm(m_hSerial, PURGE_RXCLEAR | PURGE_TXCLEAR);
-      WriteFile(m_hSerial, &zero, 1, &wr, nullptr);
+      resetDecoderStateLocked();
+      writeRawBytesLocked(&zero, 1);
       ok = sendCmdWaitRspLocked(GD_CMD_HELLO_INFO, nullptr, 0,
-                                GD_RSP_HELLO_INFO, &hello, sizeof(hello), got, 450) &&
+                                GD_RSP_HELLO_INFO, &hello, sizeof(hello), got, 480) &&
            (got >= sizeof(GunkHelloInfoRsp));
     }
 
@@ -545,7 +663,25 @@ public:
     m_port      = comPort;
     m_connected = true;
 
+    // Non-Destructive Power-Loss Inspection right after HELLO_INFO:
+    // Query GD_CMD_JOB_QUERY + GD_CMD_HEARTBEAT_STATUS without resetting TWAI bitrates,
+    // without sending 0x00x8 handoff bytes, and without disturbing C6 autonomous $3E keepalive!
+    GdJobRecoveryState jst = {};
+    if (queryPowerlossStateLocked(jst)) {
+      m_lastJobState = jst;
+    } else {
+      memset(&m_lastJobState, 0, sizeof(m_lastJobState));
+    }
+
     pollTelemetryLocked();
+    m_dongleJobActive = (m_lastJobState.job_armed != 0U) ||
+                        (m_lastJobState.recovery_pending != 0U) ||
+                        ((m_telem.hb_flags & (GD_HB_FLG_JOB_ARMED | GD_HB_FLG_RECOVERY_PENDING)) != 0U);
+    if (m_telem.rpm > 0U) {
+      m_ecmTrafficSeen.store(true);
+      m_lastEcmTrafficQpcMs.store(qpcNowMs());
+    }
+
     readLedLocked(m_led);
     readBleLocked(m_ble);
     readAutoLocked(m_auto);
@@ -558,9 +694,19 @@ public:
     closeLocked(true);
   }
 
+  // Closes the serial handle immediately without sending 0x00x8 release-to-idle bytes
+  // (used when USB-C drops mid-flash or during the Desk Unplug Drill so C6 holds session).
+  void closeStaleOnUnplug() {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    closeLocked(false);
+  }
+
   bool pollTelemetry(GunkHelloInfoRsp *outHello = nullptr, GunkDongTelemetryRsp *outTelem = nullptr) {
     std::lock_guard<std::mutex> lk(m_mtx);
-    if (!m_connected || m_hSerial == INVALID_HANDLE_VALUE) return false;
+    if (!m_connected || m_hSerial == INVALID_HANDLE_VALUE || m_ioDropped.load()) {
+      closeLocked(false);
+      return false;
+    }
     if (!pollTelemetryLocked()) {
       closeLocked(false);
       return false;
@@ -568,6 +714,356 @@ public:
     if (outHello) *outHello = m_hello;
     if (outTelem) *outTelem = m_telem;
     return true;
+  }
+
+  // ---- CAN Bus, Raw CAN & Hardware ISO-TP Methods -------------------------
+  bool configureCanBus(uint8_t bus, uint32_t bitrate, bool enable = true,
+                       bool listenOnly = false, bool streamRaw = false) {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    GunkBusCfgReq req = {};
+    req.bus         = bus;
+    req.enable      = enable ? 1U : 0U;
+    req.listen_only = listenOnly ? 1U : 0U;
+    req.stream_raw  = streamRaw ? 1U : 0U;
+    req.bitrate     = bitrate;
+    req.filter_id   = 0U;
+    req.filter_mask = 0U;
+    req.filter_ext  = 0U;
+    GunkStatusRsp sr = {};
+    uint16_t got = 0;
+    return sendCmdWaitRspLocked(GD_CMD_BUS_CFG, &req, sizeof(req),
+                                GD_RSP_STATUS, &sr, sizeof(sr), got, 450) &&
+           (got >= sizeof(GunkStatusRsp)) && (sr.status == GD_STATUS_OK);
+  }
+
+  bool setSwcanMode(uint8_t mode, bool runHvwuPulse = false,
+                    uint16_t pulseMs = 5U, uint16_t settleMs = 150U,
+                    uint32_t wakeCanId = 0x100U) {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    GunkSwcanModeReq req = {};
+    req.mode           = mode;
+    req.run_hvwu_pulse = runHvwuPulse ? 1U : 0U;
+    req.pulse_ms       = pulseMs;
+    req.settle_ms      = settleMs;
+    req.wake_can_id    = wakeCanId;
+    GunkStatusRsp sr = {};
+    uint16_t got = 0;
+    return sendCmdWaitRspLocked(GD_CMD_SWCAN_MODE, &req, sizeof(req),
+                                GD_RSP_STATUS, &sr, sizeof(sr), got, 650) &&
+           (got >= sizeof(GunkStatusRsp)) && (sr.status == GD_STATUS_OK);
+  }
+
+  bool exchangeCustomRpc(uint8_t cmd, const void *payload, uint16_t payloadLen,
+                         uint8_t &outRspCmd, std::vector<uint8_t> &outRsp,
+                         uint32_t timeoutMs = 1500U) {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    outRsp.clear();
+    std::vector<uint8_t> buf(4352U);
+    uint16_t got = 0;
+    if (!exchangeAnyLocked(cmd, payload, payloadLen, outRspCmd,
+                           buf.data(), (uint16_t)buf.size(), got, timeoutMs)) {
+      return false;
+    }
+    outRsp.assign(buf.begin(), buf.begin() + got);
+    return true;
+  }
+
+  bool exchangeCustomRpc(uint8_t cmd, const void *payload, uint16_t payloadLen,
+                         uint8_t expectRspCmd, void *rspOut, uint16_t rspCap,
+                         uint16_t &outGot, uint32_t timeoutMs = 1500U) {
+    uint8_t gotCmd = 0;
+    std::vector<uint8_t> vec;
+    outGot = 0;
+    if (!exchangeCustomRpc(cmd, payload, payloadLen, gotCmd, vec, timeoutMs) || gotCmd != expectRspCmd) {
+      return false;
+    }
+    outGot = (uint16_t)std::min<size_t>(rspCap, vec.size());
+    if (rspOut && outGot > 0U) memcpy(rspOut, vec.data(), outGot);
+    return true;
+  }
+
+  bool sendRawCan(uint8_t bus, uint32_t canId, const uint8_t *data, uint8_t dlc, bool ext29 = false) {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    GunkRawCanFrame f = {};
+    f.bus    = bus;
+    f.flags  = ext29 ? 0x01U : 0x00U;
+    f.dlc    = (dlc > 8U) ? 8U : dlc;
+    f.can_id = canId;
+    if (data && f.dlc > 0U) {
+      memcpy(f.data, data, f.dlc);
+    }
+    GunkStatusRsp sr = {};
+    uint16_t got = 0;
+    return sendCmdWaitRspLocked(GD_CMD_RAW_CAN_TX, &f, sizeof(f),
+                                GD_RSP_STATUS, &sr, sizeof(sr), got, 300) &&
+           (got >= sizeof(GunkStatusRsp)) && (sr.status == GD_STATUS_OK);
+  }
+
+  bool configureHwIsotp(uint8_t bus, uint32_t txId, uint32_t rxId,
+                        bool enable = true, bool padEnable = true, uint8_t padByte = 0x00U,
+                        bool tpEnable = false, uint16_t tpIntervalMs = 2000U) {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    return configureHwIsotpLocked(bus, txId, rxId, enable, padEnable, padByte, tpEnable, tpIntervalMs);
+  }
+
+  void setIsotpTesterPresentDefault(bool tpEnable, uint16_t tpIntervalMs = 2000U) {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    m_isotpTpEnable     = tpEnable;
+    m_isotpTpIntervalMs = tpIntervalMs;
+  }
+
+  // Hardware-timed C6 ISO-TP request/response using GD_CMD_ISOTP_CFG + GD_CMD_ISOTP_TX
+  // (NEVER BLKX, ensuring gunkdong_isotp_pop_rx feeds every 0x76 directly into gunkdong_powerloss_on_isotp_rx!)
+  bool transceiveHwIsotp(uint8_t bus, uint32_t txId, uint32_t rxId,
+                         const uint8_t *txPdu, uint16_t txLen,
+                         std::vector<uint8_t> &rxOut,
+                         uint32_t timeoutMs = 1200U,
+                         bool handleNrc78 = true,
+                         uint8_t *outLastNrc = nullptr) {
+    rxOut.clear();
+    if (outLastNrc) *outLastNrc = 0U;
+    if (!txPdu || txLen == 0U || txLen > GD_ISOTP_MAX_LEN) return false;
+
+    std::lock_guard<std::mutex> lk(m_mtx);
+    if (!m_connected || m_hSerial == INVALID_HANDLE_VALUE || m_ioDropped.load()) {
+      return false;
+    }
+
+    if (!configureHwIsotpLocked(bus, txId, rxId, true, true, 0x00U, m_isotpTpEnable, m_isotpTpIntervalMs)) {
+      return false;
+    }
+
+    {
+      std::lock_guard<std::mutex> elk(m_isotpMtx);
+      m_isotpDoneReady = false;
+      memset(&m_isotpDoneRsp, 0, sizeof(m_isotpDoneRsp));
+      m_isotpRxQueue.clear();
+    }
+
+    std::vector<uint8_t> pkt(sizeof(GunkIsotpPduHdr) + txLen);
+    GunkIsotpPduHdr ph = {};
+    ph.bus     = bus;
+    ph.flags   = 0U;
+    ph.can_id  = txId;
+    ph.pdu_len = txLen;
+    memcpy(pkt.data(), &ph, sizeof(ph));
+    memcpy(pkt.data() + sizeof(ph), txPdu, txLen);
+
+    GunkStatusRsp startRsp = {};
+    uint16_t got = 0;
+    if (!sendCmdWaitRspLocked(GD_CMD_ISOTP_TX, pkt.data(), (uint16_t)pkt.size(),
+                              GD_RSP_STATUS, &startRsp, sizeof(startRsp), got, 600U) ||
+        got < sizeof(GunkStatusRsp) || startRsp.status != GD_STATUS_OK) {
+      return false;
+    }
+
+    // Wait for GD_EVT_ISOTP_DONE (0xE8) confirming multi-frame / single-frame CAN TX finished
+    const uint32_t txDoneWaitMs = (txLen > 256U) ? 4500UL : 1500UL;
+    {
+      std::unique_lock<std::mutex> elk(m_isotpMtx);
+      const bool doneArrived = m_isotpCv.wait_for(
+          elk, std::chrono::milliseconds(txDoneWaitMs),
+          [this]() { return m_isotpDoneReady || m_ioDropped.load() || m_stopReader.load(); });
+      if (!doneArrived || m_ioDropped.load() || m_stopReader.load()) {
+        return false;
+      }
+      const GunkStatusRsp doneSt = m_isotpDoneRsp;
+      m_isotpDoneReady = false;
+      if (doneSt.status != GD_STATUS_OK) {
+        return false;
+      }
+    }
+
+    // Wait for reassembled ECU response via GD_EVT_ISOTP_RX (0xE7), extending budget to 15,000 ms
+    // whenever 0x7F <sid> 0x78 (ResponsePending) arrives (critical during SH7055 64 KB sector erase!)
+    uint32_t waitBudgetMs = timeoutMs;
+    const double tOverallStartMs = qpcNowMs();
+    while ((qpcNowMs() - tOverallStartMs) < 60000.0) {
+      IsotpRxEvent ev;
+      {
+        std::unique_lock<std::mutex> elk(m_isotpMtx);
+        const bool rxArrived = m_isotpCv.wait_for(
+            elk, std::chrono::milliseconds(waitBudgetMs),
+            [this]() { return !m_isotpRxQueue.empty() || m_ioDropped.load() || m_stopReader.load(); });
+        if (!rxArrived || m_ioDropped.load() || m_stopReader.load()) {
+          return false;
+        }
+        ev = std::move(m_isotpRxQueue.front());
+        m_isotpRxQueue.pop_front();
+      }
+
+      if (ev.bus != bus) {
+        continue;
+      }
+      if (rxId != 0U && (ev.can_id & 0x7FFUL) != (rxId & 0x7FFUL)) {
+        continue;
+      }
+
+      if (ev.pdu.size() >= 3U && ev.pdu[0] == 0x7FU && ev.pdu[1] == txPdu[0]) {
+        const uint8_t nrc = ev.pdu[2];
+        if (outLastNrc) *outLastNrc = nrc;
+        if (nrc == 0x78U && handleNrc78) {
+          waitBudgetMs = 15000UL;
+          continue;
+        }
+      }
+
+      rxOut = std::move(ev.pdu);
+      return true;
+    }
+    return false;
+  }
+
+  // ---- K-Line Pin 7 & Saab Pin 8 (KW82 / KWP2000) Helpers -----------------
+  bool configureKline(uint8_t obdPin, uint32_t baud = 10400U, uint16_t p4Us = 5000U, bool echoStrip = true) {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    GunkKlineCfgReq cfg = {};
+    cfg.obd_pin    = obdPin;
+    cfg.echo_strip = echoStrip ? 1U : 0U;
+    cfg.p4_us      = p4Us;
+    cfg.baud       = baud;
+    GunkStatusRsp sr = {};
+    uint16_t got = 0;
+    return sendCmdWaitRspLocked(GD_CMD_KLINE_CFG, &cfg, sizeof(cfg),
+                                GD_RSP_STATUS, &sr, sizeof(sr), got, 500U) &&
+           got >= sizeof(GunkStatusRsp) && sr.status == GD_STATUS_OK;
+  }
+
+  bool initKline(const GunkKlineInitReq &req, GunkKlineInitRsp &outRsp, uint32_t timeoutMs = 2800U) {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    {
+      std::lock_guard<std::mutex> klk(m_klineMtx);
+      m_klineRxBytes.clear();
+    }
+    uint16_t got = 0;
+    memset(&outRsp, 0, sizeof(outRsp));
+    return sendCmdWaitRspLocked(GD_CMD_KLINE_INIT, &req, sizeof(req),
+                                GD_RSP_KLINE_INIT, &outRsp, sizeof(outRsp), got, timeoutMs) &&
+           got >= 5U && outRsp.status == GD_STATUS_OK;
+  }
+
+  bool transceiveKline(uint8_t obdPin, const uint8_t *txData, uint16_t txLen,
+                       bool appendIsoChecksum, uint16_t rxWindowMs,
+                       std::vector<uint8_t> &outRx) {
+    outRx.clear();
+    std::lock_guard<std::mutex> lk(m_mtx);
+    {
+      std::lock_guard<std::mutex> klk(m_klineMtx);
+      m_klineRxBytes.clear();
+    }
+    std::vector<uint8_t> pkt(sizeof(GunkKlineDataHdr) + txLen);
+    GunkKlineDataHdr kh = {};
+    kh.obd_pin    = obdPin;
+    kh.flags      = (uint8_t)((rxWindowMs > 0U ? 0x01U : 0x00U) | (appendIsoChecksum ? 0x02U : 0x00U));
+    kh.timeout_ms = rxWindowMs;
+    kh.data_len   = txLen;
+    memcpy(pkt.data(), &kh, sizeof(kh));
+    if (txData && txLen > 0U) {
+      memcpy(pkt.data() + sizeof(kh), txData, txLen);
+    }
+    GunkStatusRsp sr = {};
+    uint16_t got = 0;
+    if (!sendCmdWaitRspLocked(GD_CMD_KLINE_TX, pkt.data(), (uint16_t)pkt.size(),
+                              GD_RSP_STATUS, &sr, sizeof(sr), got, rxWindowMs + 600U) ||
+        got < sizeof(GunkStatusRsp) || sr.status != GD_STATUS_OK) {
+      return false;
+    }
+    if (rxWindowMs == 0U) return true;
+
+    const double t0 = qpcNowMs();
+    while ((qpcNowMs() - t0) < (double)(rxWindowMs + 120U)) {
+      std::unique_lock<std::mutex> klk(m_klineMtx);
+      if (!m_klineRxBytes.empty()) {
+        // Allow brief inter-byte tail settle (18 ms)
+        m_klineCv.wait_for(klk, std::chrono::milliseconds(18));
+        outRx.assign(m_klineRxBytes.begin(), m_klineRxBytes.end());
+        m_klineRxBytes.clear();
+        return true;
+      }
+      if (!m_klineCv.wait_for(klk, std::chrono::milliseconds(40),
+                              [this]() { return !m_klineRxBytes.empty() || m_ioDropped.load() || m_stopReader.load(); })) {
+        continue;
+      }
+      if (m_ioDropped.load() || m_stopReader.load()) break;
+    }
+    return !outRx.empty();
+  }
+
+  // ---- Black-Box Power-Loss Engine & Diag Lock RPCs -----------------------
+  bool armPowerlossJob(const GdJobCheckpoint &cp) {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    GunkStatusRsp sr = {};
+    uint16_t got = 0;
+    const bool ok = sendCmdWaitRspLocked(GD_CMD_JOB_ARM, &cp, sizeof(cp),
+                                         GD_RSP_STATUS, &sr, sizeof(sr), got, 450U) &&
+                    (got >= sizeof(GunkStatusRsp)) && (sr.status == GD_STATUS_OK);
+    if (ok) {
+      m_dongleJobActive = true;
+      memset(&m_lastJobState, 0, sizeof(m_lastJobState));
+      m_lastJobState.job_armed  = 1U;
+      m_lastJobState.checkpoint = cp;
+    }
+    return ok;
+  }
+
+  bool tagPowerlossProgress(const GdJobProgressTag &tag) {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    GunkStatusRsp sr = {};
+    uint16_t got = 0;
+    return sendCmdWaitRspLocked(GD_CMD_JOB_PROGRESS, &tag, sizeof(tag),
+                                GD_RSP_STATUS, &sr, sizeof(sr), got, 350U) &&
+           (got >= sizeof(GunkStatusRsp)) && (sr.status == GD_STATUS_OK);
+  }
+
+  bool queryPowerlossState(GdJobRecoveryState &outState) {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    if (!queryPowerlossStateLocked(outState)) {
+      return false;
+    }
+    m_lastJobState    = outState;
+    m_dongleJobActive = (outState.job_armed != 0U) || (outState.recovery_pending != 0U);
+    return true;
+  }
+
+  bool resumePowerlossJob(GdJobRecoveryState *outState = nullptr) {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    GdJobRecoveryState st = {};
+    uint16_t got = 0;
+    if (!sendCmdWaitRspLocked(GD_CMD_JOB_RESUME, nullptr, 0U,
+                              GD_RSP_JOB_STATE, &st, sizeof(st), got, 450U) ||
+        got < sizeof(GdJobRecoveryState)) {
+      return false;
+    }
+    m_lastJobState    = st;
+    m_dongleJobActive = (st.job_armed != 0U) || (st.recovery_pending != 0U);
+    if (outState) *outState = st;
+    return true;
+  }
+
+  bool disarmPowerlossJob() {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    GunkStatusRsp sr = {};
+    uint16_t got = 0;
+    const bool ok = sendCmdWaitRspLocked(GD_CMD_JOB_DISARM, nullptr, 0U,
+                                         GD_RSP_STATUS, &sr, sizeof(sr), got, 450U) &&
+                    (got >= sizeof(GunkStatusRsp)) && (sr.status == GD_STATUS_OK);
+    if (ok) {
+      m_dongleJobActive = false;
+      memset(&m_lastJobState, 0, sizeof(m_lastJobState));
+    }
+    return ok;
+  }
+
+  bool setDiagLock(bool diagLock, bool flashSafe) {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    GdDiagLockReq req = {};
+    req.diag_lock  = diagLock ? 1U : 0U;
+    req.flash_safe = flashSafe ? 1U : 0U;
+    GunkStatusRsp sr = {};
+    uint16_t got = 0;
+    return sendCmdWaitRspLocked(GD_CMD_SET_DIAG_LOCK, &req, sizeof(req),
+                                GD_RSP_STATUS, &sr, sizeof(sr), got, 350U) &&
+           (got >= sizeof(GunkStatusRsp)) && (sr.status == GD_STATUS_OK);
   }
 
   bool readLedConfig(GdLedConfig &outCfg) {
@@ -579,11 +1075,16 @@ public:
 
   bool saveLedConfig(const GdLedConfig &cfg, GdLedConfig &outAck) {
     std::lock_guard<std::mutex> lk(m_mtx);
+    makeFactoryLedDefaults(outAck);
+    outAck.txrx_rgb = cfg.txrx_rgb;
     uint16_t got = 0;
     if (!sendCmdWaitRspLocked(GD_CMD_LED_SET_CFG, &cfg, sizeof(cfg),
                               GD_RSP_LED_CFG, &outAck, sizeof(outAck), got, 450) ||
-        got < sizeof(GdLedConfig)) {
+        got < GD_LED_CFG_LEGACY_SIZE) {
       return false;
+    }
+    if (got < sizeof(GdLedConfig)) {
+      outAck.txrx_rgb = cfg.txrx_rgb;
     }
     m_led = outAck;
     return true;
@@ -591,11 +1092,15 @@ public:
 
   bool resetLedDefaults(GdLedConfig &outAck) {
     std::lock_guard<std::mutex> lk(m_mtx);
+    makeFactoryLedDefaults(outAck);
     uint16_t got = 0;
     if (!sendCmdWaitRspLocked(GD_CMD_LED_SET_CFG, nullptr, 0,
                               GD_RSP_LED_CFG, &outAck, sizeof(outAck), got, 450) ||
-        got < sizeof(GdLedConfig)) {
+        got < GD_LED_CFG_LEGACY_SIZE) {
       return false;
+    }
+    if (got < sizeof(GdLedConfig)) {
+      outAck.txrx_rgb = 0x00C8FFUL;
     }
     m_led = outAck;
     return true;
@@ -604,7 +1109,7 @@ public:
   bool previewLedRgb(uint32_t rgb24, uint16_t holdMs = 1600) {
     std::lock_guard<std::mutex> lk(m_mtx);
     GdLedPreviewReq req = {};
-    req.rgb24   = rgb24 & 0x00FFFFFFUL;
+    req.rgb24   = rgb24 & 0x80FFFFFFUL; // bit 31 = 32ms/48ms TX/RX strobe preview
     req.hold_ms = holdMs;
     GunkStatusRsp st = {};
     uint16_t got = 0;
@@ -688,8 +1193,12 @@ public:
       if (outStatus) *outStatus = GD_STATUS_ERR_TIMEOUT;
       return false;
     }
-    if (rspCmd == GD_RSP_AUTO_CFG && got >= sizeof(GdAutonomousConfig)) {
-      memcpy(&outAck, rspBuf, sizeof(outAck));
+    if (rspCmd == GD_RSP_AUTO_CFG && got >= GD_AUTO_CFG_LEGACY_SIZE) {
+      makeFactoryAutoDefaults(outAck);
+      outAck.win_mask        = cfg.win_mask;
+      outAck.win_open_mode   = cfg.win_open_mode;
+      outAck.win_parked_only = cfg.win_parked_only;
+      memcpy(&outAck, rspBuf, std::min<size_t>(got, sizeof(outAck)));
       m_auto = outAck;
       if (outStatus) *outStatus = GD_STATUS_OK;
       return true;
@@ -708,13 +1217,11 @@ public:
     res.ran          = true;
     res.frames_total = 200;
 
-    if (!m_connected || m_hSerial == INVALID_HANDLE_VALUE) {
+    if (!m_connected || m_hSerial == INVALID_HANDLE_VALUE || m_ioDropped.load()) {
       res.verdict = L"FAIL — CHARGE-ONLY CABLE, LOOSE CONNECTOR, OR CORRUPT FRAMES";
       res.detail  = L"No USB-C data connection detected. Connect Gunk Dongle on a data-capable USB-C cable first.";
       return res;
     }
-
-    PurgeComm(m_hSerial, PURGE_RXCLEAR | PURGE_TXCLEAR);
 
     // Reset stream benchmark counters on C6 (seq16 = 0)
     {
@@ -868,9 +1375,7 @@ public:
   // so both replies arrive back-to-back and verifies strict rx_seq == expected_seq filtering.
   bool verifyStaleSeqFiltering() {
     std::lock_guard<std::mutex> lk(m_mtx);
-    if (!m_connected || m_hSerial == INVALID_HANDLE_VALUE) return false;
-
-    PurgeComm(m_hSerial, PURGE_RXCLEAR);
+    if (!m_connected || m_hSerial == INVALID_HANDLE_VALUE || m_ioDropped.load()) return false;
 
     const uint8_t staleSeq    = ++m_seq;
     const uint8_t expectedSeq = ++m_seq;
@@ -895,9 +1400,19 @@ public:
     buildFrame(GD_CMD_PING, staleSeq, pingPl, sizeof(pingPl), burst);
     buildFrame(GD_CMD_HELLO_INFO, expectedSeq, nullptr, 0U, burst);
 
-    DWORD written = 0;
-    if (!WriteFile(m_hSerial, burst.data(), (DWORD)burst.size(), &written, nullptr) ||
-        written != (DWORD)burst.size()) {
+    {
+      std::lock_guard<std::mutex> rlk(m_rpcMtx);
+      m_rpcWaiting     = true;
+      m_rpcReady       = false;
+      m_rpcWaitSeq     = expectedSeq;
+      m_rpcExpectedCmd = GD_RSP_HELLO_INFO;
+      m_rpcGotCmd      = 0U;
+      m_rpcPayload.clear();
+    }
+
+    if (!writeRawBytesLocked(burst.data(), (DWORD)burst.size())) {
+      std::lock_guard<std::mutex> rlk(m_rpcMtx);
+      m_rpcWaiting = false;
       return false;
     }
 
@@ -911,31 +1426,390 @@ public:
   }
 
 private:
-  mutable std::mutex   m_mtx;
-  HANDLE               m_hSerial   = INVALID_HANDLE_VALUE;
-  bool                 m_connected = false;
-  std::wstring         m_port;
-  uint8_t              m_seq       = 1;
-  GunkHelloInfoRsp     m_hello{};
-  GunkDongTelemetryRsp m_telem{};
-  GdLedConfig          m_led{};
-  GdBleConfig          m_ble{};
-  GdAutonomousConfig   m_auto{};
-  GdVbatCalConfig      m_vbatCal{};
+  mutable std::mutex          m_mtx;
+  std::mutex                  m_txMtx;
+  HANDLE                      m_hSerial         = INVALID_HANDLE_VALUE;
+  HANDLE                      m_hStopReader     = nullptr;
+  HANDLE                      m_hWriteEvent     = nullptr;
+  std::thread                 m_readerThread;
+  std::atomic<bool>           m_stopReader{false};
+  std::atomic<bool>           m_ioDropped{false};
+  std::mutex                  m_decMtx;
+  std::vector<uint8_t>        m_rxEnc;
+
+  // Synchronous RPC Wait Slot
+  std::mutex                  m_rpcMtx;
+  std::condition_variable     m_rpcCv;
+  bool                        m_rpcWaiting      = false;
+  bool                        m_rpcReady        = false;
+  uint8_t                     m_rpcWaitSeq      = 0;
+  uint8_t                     m_rpcExpectedCmd  = 0;
+  uint8_t                     m_rpcGotCmd       = 0;
+  std::vector<uint8_t>        m_rpcPayload;
+
+  // Async ISO-TP Events (GD_EVT_ISOTP_DONE 0xE8 + GD_EVT_ISOTP_RX 0xE7)
+  std::mutex                  m_isotpMtx;
+  std::condition_variable     m_isotpCv;
+  bool                        m_isotpDoneReady  = false;
+  GunkStatusRsp               m_isotpDoneRsp{};
+  std::deque<IsotpRxEvent>    m_isotpRxQueue;
+  bool                        m_isotpTpEnable     = false;
+  uint16_t                    m_isotpTpIntervalMs = 2000U;
+
+  // Async K-Line RX Buffer (GD_EVT_KLINE_RX 0xEA)
+  std::mutex                  m_klineMtx;
+  std::condition_variable     m_klineCv;
+  std::vector<uint8_t>        m_klineRxBytes;
+
+  // Passive ECM / Raw CAN RX Tracking (GD_EVT_RAW_CAN_RX 0xE5)
+  std::atomic<bool>           m_ecmTrafficSeen{false};
+  std::atomic<double>         m_lastEcmTrafficQpcMs{0.0};
+  std::mutex                  m_hookMtx;
+  RawCanRxCallback            m_rawCanHook;
+  AsyncEventCallback          m_asyncEvtHook;
+
+  bool                        m_connected       = false;
+  bool                        m_dongleJobActive = false;
+  std::wstring                m_port;
+  uint8_t                     m_seq             = 1;
+  GunkHelloInfoRsp            m_hello{};
+  GunkDongTelemetryRsp        m_telem{};
+  GdLedConfig                 m_led{};
+  GdBleConfig                 m_ble{};
+  GdAutonomousConfig          m_auto{};
+  GdVbatCalConfig             m_vbatCal{};
+  GdJobRecoveryState          m_lastJobState{};
+
+  void resetDecoderStateLocked() {
+    std::lock_guard<std::mutex> dlk(m_decMtx);
+    m_rxEnc.clear();
+  }
+
+  void startReaderLocked() {
+    stopReaderLocked();
+    m_stopReader.store(false);
+    m_ioDropped.store(false);
+    resetDecoderStateLocked();
+    m_hStopReader = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    m_hWriteEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+
+    HANDLE hSer = m_hSerial;
+    HANDLE hStop = m_hStopReader;
+    m_readerThread = std::thread([this, hSer, hStop]() {
+      readerLoop(hSer, hStop);
+    });
+  }
+
+  void stopReaderLocked() {
+    m_stopReader.store(true);
+    if (m_hStopReader) {
+      SetEvent(m_hStopReader);
+    }
+    if (m_hSerial != INVALID_HANDLE_VALUE) {
+      CancelIoEx(m_hSerial, nullptr);
+    }
+    m_rpcCv.notify_all();
+    m_isotpCv.notify_all();
+    if (m_readerThread.joinable()) {
+      m_readerThread.join();
+    }
+    if (m_hStopReader) {
+      CloseHandle(m_hStopReader);
+      m_hStopReader = nullptr;
+    }
+    if (m_hWriteEvent) {
+      CloseHandle(m_hWriteEvent);
+      m_hWriteEvent = nullptr;
+    }
+  }
+
+  void markLinkDroppedFromReader() {
+    if (!m_stopReader.load()) {
+      m_ioDropped.store(true);
+      m_rpcCv.notify_all();
+      m_isotpCv.notify_all();
+    }
+  }
+
+  void readerLoop(HANDLE hSer, HANDLE hStop) {
+    HANDLE hReadEvt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!hReadEvt) {
+      markLinkDroppedFromReader();
+      return;
+    }
+
+    std::vector<uint8_t> rxDec(4608U);
+    uint8_t chunk[1024];
+
+    while (!m_stopReader.load()) {
+      ResetEvent(hReadEvt);
+      OVERLAPPED ov = {};
+      ov.hEvent = hReadEvt;
+      DWORD gotBytes = 0;
+
+      BOOL ok = ReadFile(hSer, chunk, sizeof(chunk), &gotBytes, &ov);
+      if (!ok) {
+        const DWORD err = GetLastError();
+        if (err == ERROR_IO_PENDING) {
+          HANDLE waits[2] = {hStop, hReadEvt};
+          const DWORD w = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+          if (w == WAIT_OBJECT_0 || m_stopReader.load()) {
+            CancelIo(hSer);
+            GetOverlappedResult(hSer, &ov, &gotBytes, TRUE);
+            break;
+          }
+          if (!GetOverlappedResult(hSer, &ov, &gotBytes, FALSE)) {
+            const DWORD ovErr = GetLastError();
+            if (ovErr != ERROR_OPERATION_ABORTED || !m_stopReader.load()) {
+              markLinkDroppedFromReader();
+            }
+            break;
+          }
+        } else {
+          markLinkDroppedFromReader();
+          break;
+        }
+      }
+
+      if (gotBytes == 0U) {
+        DWORD commErr = 0;
+        COMSTAT cst = {};
+        if (!ClearCommError(hSer, &commErr, &cst)) {
+          markLinkDroppedFromReader();
+          break;
+        }
+        continue;
+      }
+
+      for (DWORD i = 0; i < gotBytes; ++i) {
+        const uint8_t b = chunk[i];
+        if (b == 0x00U) {
+          size_t decLen = 0U;
+          {
+            std::lock_guard<std::mutex> dlk(m_decMtx);
+            if (m_rxEnc.size() >= 10U) {
+              decLen = cobsDecode(m_rxEnc.data(), m_rxEnc.size(), rxDec.data(), rxDec.size());
+            }
+            m_rxEnc.clear();
+          }
+          if (decLen >= (sizeof(GunkCobsHdr) + sizeof(uint16_t))) {
+            GunkCobsHdr rh = {};
+            memcpy(&rh, rxDec.data(), sizeof(rh));
+            if (rh.magic0 == GD_COBS_MAGIC0 && rh.magic1 == GD_COBS_MAGIC1 &&
+                rh.magic2 == GD_COBS_MAGIC2 && rh.version == GD_COBS_VERSION &&
+                decLen == (sizeof(GunkCobsHdr) + rh.payload_len + sizeof(uint16_t))) {
+              const uint16_t rxCrc = (uint16_t)rxDec[decLen - 2U] |
+                                     ((uint16_t)rxDec[decLen - 1U] << 8);
+              const uint16_t calcCrc = gunkdong_crc16_ccitt(rxDec.data(), (uint32_t)(decLen - 2U));
+              if (rxCrc == calcCrc) {
+                dispatchDecodedFrame(rh, rxDec.data() + sizeof(GunkCobsHdr));
+              }
+            }
+          }
+        } else {
+          std::lock_guard<std::mutex> dlk(m_decMtx);
+          if (m_rxEnc.size() < 4600U) {
+            m_rxEnc.push_back(b);
+          } else {
+            m_rxEnc.clear();
+          }
+        }
+      }
+    }
+
+    CloseHandle(hReadEvt);
+  }
+
+  void dispatchDecodedFrame(const GunkCobsHdr &rh, const uint8_t *pay) {
+    // 1. Async Raw CAN RX (0xE5)
+    if (rh.cmd == GD_EVT_RAW_CAN_RX) {
+      if (rh.payload_len >= sizeof(GunkRawCanFrame)) {
+        GunkRawCanFrame f = {};
+        memcpy(&f, pay, sizeof(f));
+        if (f.bus == 0U && (f.flags & 0x01U) == 0U) {
+          const uint32_t cid = f.can_id & 0x7FFUL;
+          if (cid == 0x110UL || cid == 0x7E8UL) {
+            m_ecmTrafficSeen.store(true);
+            m_lastEcmTrafficQpcMs.store(qpcNowMs());
+          }
+        }
+        RawCanRxCallback cb;
+        {
+          std::lock_guard<std::mutex> hlk(m_hookMtx);
+          cb = m_rawCanHook;
+        }
+        if (cb) cb(f);
+      }
+      return;
+    }
+
+    // 2. Async Hardware ISO-TP TX Done (0xE8)
+    if (rh.cmd == GD_EVT_ISOTP_DONE) {
+      if (rh.payload_len >= sizeof(GunkStatusRsp)) {
+        std::lock_guard<std::mutex> elk(m_isotpMtx);
+        memcpy(&m_isotpDoneRsp, pay, sizeof(GunkStatusRsp));
+        m_isotpDoneReady = true;
+        m_isotpCv.notify_all();
+      }
+      return;
+    }
+
+    // 3. Async Hardware ISO-TP Reassembled RX PDU (0xE7, up to 4,128 B)
+    if (rh.cmd == GD_EVT_ISOTP_RX) {
+      if (rh.payload_len >= sizeof(GunkIsotpPduHdr)) {
+        GunkIsotpPduHdr ph = {};
+        memcpy(&ph, pay, sizeof(ph));
+        if (ph.pdu_len <= GD_ISOTP_MAX_LEN &&
+            rh.payload_len >= (sizeof(GunkIsotpPduHdr) + ph.pdu_len)) {
+          if (ph.bus == 0U && (ph.can_id & 0x7FFUL) == 0x7E8UL) {
+            m_ecmTrafficSeen.store(true);
+            m_lastEcmTrafficQpcMs.store(qpcNowMs());
+          }
+          IsotpRxEvent ev;
+          ev.bus    = ph.bus;
+          ev.flags  = ph.flags;
+          ev.can_id = ph.can_id;
+          ev.pdu.assign(pay + sizeof(ph), pay + sizeof(ph) + ph.pdu_len);
+          {
+            std::lock_guard<std::mutex> elk(m_isotpMtx);
+            if (m_isotpRxQueue.size() >= 32U) {
+              m_isotpRxQueue.pop_front();
+            }
+            m_isotpRxQueue.push_back(std::move(ev));
+          }
+          m_isotpCv.notify_all();
+        }
+      }
+      return;
+    }
+
+    // 4. Async K-Line RX (0xEA) & BLKX Events (0xF0..0xF3) — forwarded cleanly without touching sync RPC slot
+    if (rh.cmd >= 0xE0U) {
+      if (rh.cmd == GD_EVT_KLINE_RX && rh.payload_len >= sizeof(GunkKlineDataHdr)) {
+        GunkKlineDataHdr kh = {};
+        memcpy(&kh, pay, sizeof(kh));
+        if (rh.payload_len >= sizeof(kh) + kh.data_len && kh.data_len > 0U) {
+          std::lock_guard<std::mutex> klk(m_klineMtx);
+          const uint8_t *kd = pay + sizeof(kh);
+          if (m_klineRxBytes.size() + kh.data_len <= 4096U) {
+            m_klineRxBytes.insert(m_klineRxBytes.end(), kd, kd + kh.data_len);
+          }
+          m_klineCv.notify_all();
+        }
+      }
+      AsyncEventCallback ecb;
+      {
+        std::lock_guard<std::mutex> hlk(m_hookMtx);
+        ecb = m_asyncEvtHook;
+      }
+      if (ecb) {
+        ecb(rh.cmd, rh.seq, pay, rh.payload_len);
+      }
+      return;
+    }
+
+    // 5. Synchronous Command Response (< 0xE0)
+    if (rh.cmd == GD_RSP_HEARTBEAT_STATUS && rh.payload_len >= sizeof(GunkDongTelemetryRsp)) {
+      GunkDongTelemetryRsp t = {};
+      memcpy(&t, pay, sizeof(t));
+      if (t.rpm > 0U) {
+        m_ecmTrafficSeen.store(true);
+        m_lastEcmTrafficQpcMs.store(qpcNowMs());
+      }
+    }
+
+    std::lock_guard<std::mutex> rlk(m_rpcMtx);
+    if (m_rpcWaiting && rh.seq == m_rpcWaitSeq &&
+        (m_rpcExpectedCmd == 0U || rh.cmd == m_rpcExpectedCmd)) {
+      m_rpcGotCmd = rh.cmd;
+      m_rpcPayload.assign(pay, pay + rh.payload_len);
+      m_rpcReady = true;
+      m_rpcCv.notify_all();
+    }
+  }
+
+  bool writeRawBytesLocked(const void *data, DWORD len) {
+    if (m_hSerial == INVALID_HANDLE_VALUE || m_ioDropped.load() || !m_hWriteEvent) {
+      return false;
+    }
+    std::lock_guard<std::mutex> tlk(m_txMtx);
+    ResetEvent(m_hWriteEvent);
+    OVERLAPPED ov = {};
+    ov.hEvent = m_hWriteEvent;
+    DWORD written = 0;
+    BOOL ok = WriteFile(m_hSerial, data, len, &written, &ov);
+    if (!ok) {
+      const DWORD err = GetLastError();
+      if (err == ERROR_IO_PENDING) {
+        const DWORD w = WaitForSingleObject(m_hWriteEvent, 1200);
+        if (w != WAIT_OBJECT_0 || !GetOverlappedResult(m_hSerial, &ov, &written, FALSE)) {
+          CancelIo(m_hSerial);
+          m_ioDropped.store(true);
+          m_rpcCv.notify_all();
+          m_isotpCv.notify_all();
+          return false;
+        }
+      } else {
+        m_ioDropped.store(true);
+        m_rpcCv.notify_all();
+        m_isotpCv.notify_all();
+        return false;
+      }
+    }
+    return written == len;
+  }
 
   void closeLocked(bool sendIdleBurst) {
     if (m_hSerial != INVALID_HANDLE_VALUE) {
-      if (sendIdleBurst && m_connected) {
-        // Send 8-byte 0x00 delimiter burst so C6 immediately returns s_usb_proto to PROTO_IDLE_DETECT
+      // NEVER send 0x00x8 idle-handoff burst if a power-loss/flash job is armed on the dongle!
+      if (sendIdleBurst && m_connected && !m_ioDropped.load() && !m_dongleJobActive) {
         const uint8_t releaseBurst[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-        DWORD wr = 0;
-        WriteFile(m_hSerial, releaseBurst, sizeof(releaseBurst), &wr, nullptr);
+        writeRawBytesLocked(releaseBurst, sizeof(releaseBurst));
       }
+      stopReaderLocked();
       CloseHandle(m_hSerial);
       m_hSerial = INVALID_HANDLE_VALUE;
+    } else {
+      stopReaderLocked();
     }
-    m_connected = false;
+    m_connected       = false;
+    m_isotpTpEnable   = false;
     m_port.clear();
+  }
+
+  bool configureHwIsotpLocked(uint8_t bus, uint32_t txId, uint32_t rxId,
+                              bool enable, bool padEnable, uint8_t padByte,
+                              bool tpEnable, uint16_t tpIntervalMs) {
+    GunkIsotpCfgReq req = {};
+    req.bus            = bus;
+    req.enable         = enable ? 1U : 0U;
+    req.is_ext         = 0U;
+    req.pad_enable     = padEnable ? 1U : 0U;
+    req.pad_byte       = padByte;
+    req.fc_bs          = 0U;
+    req.fc_stmin       = (bus == 0U) ? 0x02U : 0x05U;
+    req.tp_enable      = tpEnable ? 1U : 0U;
+    req.tx_id          = txId;
+    req.rx_id          = rxId;
+    req.stmin_floor_us = (bus == 0U) ? 1500U : 5000U;
+    req.tp_interval_ms = tpIntervalMs;
+    req.tp_len         = 8U;
+    req.tp_data[0]     = 0x02U;
+    req.tp_data[1]     = 0x3EU;
+    req.tp_data[2]     = 0x00U;
+
+    GunkStatusRsp sr = {};
+    uint16_t got = 0;
+    return sendCmdWaitRspLocked(GD_CMD_ISOTP_CFG, &req, sizeof(req),
+                                GD_RSP_STATUS, &sr, sizeof(sr), got, 400U) &&
+           (got >= sizeof(GunkStatusRsp)) && (sr.status == GD_STATUS_OK);
+  }
+
+  bool queryPowerlossStateLocked(GdJobRecoveryState &out) {
+    uint16_t got = 0;
+    return sendCmdWaitRspLocked(GD_CMD_JOB_QUERY, nullptr, 0U,
+                                GD_RSP_JOB_STATE, &out, sizeof(out), got, 380U) &&
+           (got >= sizeof(GdJobRecoveryState));
   }
 
   bool pollTelemetryLocked() {
@@ -948,14 +1822,24 @@ private:
     }
     m_telem = t;
     m_hello.vbat_mv = t.vbat_mv;
+    m_dongleJobActive = (m_lastJobState.job_armed != 0U) ||
+                        (m_lastJobState.recovery_pending != 0U) ||
+                        ((t.hb_flags & (GD_HB_FLG_JOB_ARMED | GD_HB_FLG_RECOVERY_PENDING)) != 0U);
     return true;
   }
 
   bool readLedLocked(GdLedConfig &out) {
+    makeFactoryLedDefaults(out);
     uint16_t got = 0;
-    return sendCmdWaitRspLocked(GD_CMD_LED_GET_CFG, nullptr, 0,
-                                GD_RSP_LED_CFG, &out, sizeof(out), got, 350) &&
-           (got >= sizeof(GdLedConfig));
+    if (!sendCmdWaitRspLocked(GD_CMD_LED_GET_CFG, nullptr, 0,
+                              GD_RSP_LED_CFG, &out, sizeof(out), got, 350) ||
+        got < GD_LED_CFG_LEGACY_SIZE) {
+      return false;
+    }
+    if (got < sizeof(GdLedConfig)) {
+      out.txrx_rgb = 0x00C8FFUL;
+    }
+    return true;
   }
 
   bool readBleLocked(GdBleConfig &out) {
@@ -966,10 +1850,11 @@ private:
   }
 
   bool readAutoLocked(GdAutonomousConfig &out) {
+    makeFactoryAutoDefaults(out);
     uint16_t got = 0;
     return sendCmdWaitRspLocked(GD_CMD_AUTO_GET_CFG, nullptr, 0,
                                 GD_RSP_AUTO_CFG, &out, sizeof(out), got, 350) &&
-           (got >= sizeof(GdAutonomousConfig));
+           (got >= GD_AUTO_CFG_LEGACY_SIZE);
   }
 
   bool readVbatCalLocked(GdVbatCalConfig &out) {
@@ -982,63 +1867,25 @@ private:
   bool waitCobsReplyLocked(uint8_t expectedSeq, uint8_t expectedRsp,
                            uint8_t &outRspCmd, void *outRsp, uint16_t rspCap,
                            uint16_t &outGot, uint32_t timeoutMs) {
+    (void)expectedSeq;
+    (void)expectedRsp;
     outGot    = 0;
     outRspCmd = 0;
-    std::vector<uint8_t> rxEnc;
-    rxEnc.reserve(2048);
-    std::vector<uint8_t> rxDec(4608);
-    uint8_t chunk[512];
-
-    const double deadline = qpcNowMs() + (double)timeoutMs;
-    while (qpcNowMs() <= deadline) {
-      DWORD gotBytes = 0;
-      if (!ReadFile(m_hSerial, chunk, sizeof(chunk), &gotBytes, nullptr)) {
-        return false;
-      }
-      if (gotBytes == 0) continue;
-
-      for (DWORD i = 0; i < gotBytes; ++i) {
-        const uint8_t b = chunk[i];
-        if (b == 0x00U) {
-          if (rxEnc.size() >= 10U) {
-            const size_t decLen = cobsDecode(rxEnc.data(), rxEnc.size(), rxDec.data(), rxDec.size());
-            if (decLen >= sizeof(GunkCobsHdr) + sizeof(uint16_t)) {
-              GunkCobsHdr rh = {};
-              memcpy(&rh, rxDec.data(), sizeof(rh));
-              if (rh.magic0 == GD_COBS_MAGIC0 && rh.magic1 == GD_COBS_MAGIC1 &&
-                  rh.magic2 == GD_COBS_MAGIC2 && rh.version == GD_COBS_VERSION &&
-                  decLen == (sizeof(GunkCobsHdr) + rh.payload_len + sizeof(uint16_t))) {
-                const uint16_t rxCrc = (uint16_t)rxDec[decLen - 2U] |
-                                       ((uint16_t)rxDec[decLen - 1U] << 8);
-                const uint16_t calcCrc = gunkdong_crc16_ccitt(rxDec.data(), (uint32_t)(decLen - 2U));
-                if (rxCrc == calcCrc) {
-                  // Strictly verify rx_seq == expectedSeq AND expected reply opcode;
-                  // silently discard any async event or stale/late packet from an older seq.
-                  if (rh.cmd < 0xE0U && rh.seq == expectedSeq &&
-                      (expectedRsp == 0U || rh.cmd == expectedRsp)) {
-                    outRspCmd = rh.cmd;
-                    const uint16_t copyN = std::min<uint16_t>(rh.payload_len, rspCap);
-                    if (outRsp && copyN > 0U) {
-                      memcpy(outRsp, rxDec.data() + sizeof(GunkCobsHdr), copyN);
-                    }
-                    outGot = rh.payload_len;
-                    return true;
-                  }
-                }
-              }
-            }
-          }
-          rxEnc.clear();
-        } else {
-          if (rxEnc.size() < 4600U) {
-            rxEnc.push_back(b);
-          } else {
-            rxEnc.clear();
-          }
-        }
-      }
+    std::unique_lock<std::mutex> rlk(m_rpcMtx);
+    const bool matched = m_rpcCv.wait_for(
+        rlk, std::chrono::milliseconds(timeoutMs),
+        [this]() { return m_rpcReady || m_ioDropped.load() || m_stopReader.load(); });
+    m_rpcWaiting = false;
+    if (!matched || !m_rpcReady || m_ioDropped.load() || m_stopReader.load()) {
+      return false;
     }
-    return false;
+    outRspCmd = m_rpcGotCmd;
+    outGot    = (uint16_t)m_rpcPayload.size();
+    const uint16_t copyN = std::min<uint16_t>(outGot, rspCap);
+    if (outRsp && copyN > 0U) {
+      memcpy(outRsp, m_rpcPayload.data(), copyN);
+    }
+    return true;
   }
 
   bool exchangeAnyLocked(uint8_t cmd, const void *payload, uint16_t payloadLen,
@@ -1046,10 +1893,7 @@ private:
                          uint16_t &outGot, uint32_t timeoutMs, uint8_t expectedRsp = 0U) {
     outGot    = 0;
     outRspCmd = 0;
-    if (m_hSerial == INVALID_HANDLE_VALUE) return false;
-
-    // Flush stale RX bytes before sending every synchronous COBS request
-    PurgeComm(m_hSerial, PURGE_RXCLEAR);
+    if (m_hSerial == INVALID_HANDLE_VALUE || m_ioDropped.load()) return false;
 
     const size_t rawLen = sizeof(GunkCobsHdr) + payloadLen + sizeof(uint16_t);
     std::vector<uint8_t> txRaw(rawLen);
@@ -1076,9 +1920,19 @@ private:
     const size_t encLen = cobsEncode(txRaw.data(), rawLen, txEnc.data());
     txEnc[encLen] = 0x00U;
 
-    DWORD written = 0;
-    if (!WriteFile(m_hSerial, txEnc.data(), (DWORD)(encLen + 1U), &written, nullptr) ||
-        written != (DWORD)(encLen + 1U)) {
+    {
+      std::lock_guard<std::mutex> rlk(m_rpcMtx);
+      m_rpcWaiting     = true;
+      m_rpcReady       = false;
+      m_rpcWaitSeq     = expectedSeq;
+      m_rpcExpectedCmd = expectedRsp;
+      m_rpcGotCmd      = 0U;
+      m_rpcPayload.clear();
+    }
+
+    if (!writeRawBytesLocked(txEnc.data(), (DWORD)(encLen + 1U))) {
+      std::lock_guard<std::mutex> rlk(m_rpcMtx);
+      m_rpcWaiting = false;
       return false;
     }
 
@@ -2282,7 +3136,7 @@ inline int runCliSelfTest(const std::wstring &portArg) {
            "(fw=%s, vbat=%u mV, ble_name=\"%s\", active_mode=%u, ble_conn=%u)",
            fwStr, (unsigned)telem.vbat_mv, bleCfg.ble_name, (unsigned)telem.active_mode, (unsigned)bleCfg.ble_connected);
 
-  check(strcmp(fwStr, "2.1.0") == 0, "HELLO_INFO Firmware Version == 2.1.0", helloSummary);
+  check(strcmp(fwStr, "2.4.5") == 0, "HELLO_INFO Firmware Version == 2.4.5", helloSummary);
   check(hello.vbat_mv != 12600U && telem.vbat_mv != 12600U,
         "Truthful Bench VBAT Telemetry (no hardcoded 12600 mV)", helloSummary);
   check(sess.verifyStaleSeqFiltering(),
@@ -2316,35 +3170,23 @@ inline int runCliSelfTest(const std::wstring &portArg) {
     check(match1 && rest, "GdLedConfig NVS Read/Write Round-Trip & Restore");
   }
 
-  // 4. Page 2 Comfort Blinkers & ACC Start NVS Round-Trip + Safe Restore
+  // 4. v2.4.5 Zero Autonomous Bus-Spoofing Invariant (C6 Permanently Rejects/Zeroes Auto-Spoofing)
   {
     GdAutonomousConfig modAuto = origAuto;
     modAuto.comfort_enable    = 1U;
     modAuto.comfort_flashes   = 4U;
-    modAuto.tap_window_mode   = 2U;
-    modAuto.highway_plus2     = 1U;
-    modAuto.extra_flags       = 0x11U;
     modAuto.acc_master_enable = 1U;
-    modAuto.acc_driver_temp   = 42U;
-    modAuto.acc_start_fan     = 5U;
-    modAuto.acc_warmup_enable = 1U;
-    modAuto.acc_warmup_half_c = 130U;
 
-    GdAutonomousConfig ackAuto = {}, verifyAuto = {}, safeAuto = origAuto, restAck = {};
+    GdAutonomousConfig ackAuto = {}, verifyAuto = {};
     uint8_t st = 0xFFU;
     bool w1 = sess.saveAutoConfig(modAuto, ackAuto, &st);
     bool r1 = sess.readAutoConfig(verifyAuto);
-    bool match1 = w1 && r1 &&
-                  verifyAuto.comfort_enable == 1U &&
-                  verifyAuto.comfort_flashes == 4U &&
-                  verifyAuto.acc_master_enable == 1U &&
-                  verifyAuto.acc_driver_temp == 42U;
-
-    safeAuto.comfort_enable    = 0U;
-    safeAuto.acc_master_enable = 0U;
-    safeAuto.extra_flags       = 0U;
-    bool rest = sess.saveAutoConfig(safeAuto, restAck, &st);
-    check(match1 && rest, "Page 2 Comfort Blinkers & ACC Start NVS Round-Trip & Safe Restore");
+    bool zeroed = w1 && r1 &&
+                  ackAuto.comfort_enable == 0U &&
+                  ackAuto.acc_master_enable == 0U &&
+                  verifyAuto.comfort_enable == 0U &&
+                  verifyAuto.acc_master_enable == 0U;
+    check(zeroed, "v2.4.5 Zero Autonomous Bus-Spoofing Invariant (C6 Zeroes Comfort/ACC Spoofing)");
   }
 
   // 5. 200-Frame Ascending-Payload USB-C Cable Tester
