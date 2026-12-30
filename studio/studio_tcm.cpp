@@ -2226,9 +2226,9 @@ void TcmSuiteController::startDryRunJob() {
           notifyUi(L"Pre-flight blocked: RPM/Speed must be 0.", COL_DANGER);
           return;
         }
-        if (t.vbat_mv < 11800U && !benchOv) {
+        if (t.vbat_mv < 11400U && !benchOv) {
           wchar_t vmsg[160];
-          swprintf(vmsg, 160, L"VBAT %.2f V < 11.80 V minimum%ls.",
+          swprintf(vmsg, 160, L"VBAT %.2f V < 11.40 V minimum%ls.",
                    (double)t.vbat_mv / 1000.0,
                    ecmPresent ? L" (Bench Override hard-blocked: live 0x110/0x7E8 ECM detected)"
                               : L" (enable Bench Harness Override ONLY if on isolated bench)");
@@ -2426,9 +2426,9 @@ void TcmSuiteController::startFlashCalJob(bool fromWalRecovery, bool flashGolden
           notifyUi(L"Flash blocked: engine running or vehicle moving.", COL_DANGER);
           return;
         }
-        if (t.vbat_mv < 11800U && !benchOv) {
+        if (t.vbat_mv < 11400U && !benchOv) {
           wchar_t vmsg[180];
-          swprintf(vmsg, 180, L"LOW VBAT %.2f V (need >= 11.80 V)%ls.",
+          swprintf(vmsg, 180, L"LOW VBAT %.2f V (need >= 11.40 V)%ls.",
                    (double)t.vbat_mv / 1000.0,
                    ecmPresent ? L" \u2014 Bench Override HARD-BLOCKED by live 0x110/0x7E8 ECM!"
                               : L" \u2014 enable Bench Harness Override ONLY on isolated bench.");
@@ -4171,7 +4171,7 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
   const auto vaultSum = sec_local::queryVaultSummary();
   const bool ecmLive  = (m_session && m_session->isEcmTrafficPresent()) || (telem.rpm > 0U);
   const bool effBench = benchOvSnap && !ecmLive;
-  const bool vbatGate = dongleConnected && (telem.vbat_mv >= 11800U || effBench);
+  const bool vbatGate = dongleConnected && (telem.vbat_mv >= 11400U || effBench);
   const bool rpmGate  = dongleConnected && (telem.rpm == 0U && telem.speed_kph10 == 0U);
   const bool canFlash = dongleConnected && !busy && m_calLoaded && m_clampsOk && m_goldenOnDisk && vaultSum.ready && rpmGate && vbatGate;
 
@@ -4382,7 +4382,7 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
                 if (canFlash) {
                   startFlashCalJob(false, false);
                 } else {
-                  notifyUi(L"Expanded 64KB CAL FLASHER \u2014 check pre-flight gates (USB-C, VBAT >= 11.8V, Parked, Golden Backup, Offline Vault).", COL_AMBER);
+                  notifyUi(L"Expanded 64KB CAL FLASHER \u2014 check pre-flight gates (USB-C, VBAT >= 11.4V, Parked, Golden Backup, Offline Vault).", COL_AMBER);
                 }
               });
 

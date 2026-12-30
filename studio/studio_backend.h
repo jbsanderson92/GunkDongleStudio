@@ -473,9 +473,9 @@ inline bool confirmFlashDurationAndBatteryTenderGate(
   wchar_t vbatLine[160];
   if (liveVbatMv > 0U) {
     const double v = static_cast<double>(liveVbatMv) / 1000.0;
-    if (liveVbatMv < 11800U) {
+    if (liveVbatMv < 11400U) {
       swprintf(vbatLine, 160,
-               L"Live OBD VBAT: %.2f V  [WARNING: BELOW 11.80 V HARD FLOOR!]", v);
+               L"Live OBD VBAT: %.2f V  [WARNING: BELOW 11.40 V HARD FLOOR!]", v);
     } else if (liveVbatMv < 12000U) {
       swprintf(vbatLine, 160,
                L"Live OBD VBAT: %.2f V  [CAUTION: Below 12.00 V recommended tender level]", v);
@@ -494,7 +494,7 @@ inline bool confirmFlashDurationAndBatteryTenderGate(
                      L"\n\n" + vbatLine +
                      L"\n\nMANDATORY PRE-FLASH SAFETY CHECKLIST:\n"
                      L"  \u2022 WIRED USB-C CABLE ONLY (Bluetooth flashing & EEPROM writes are hard-blocked).\n"
-                     L"  \u2022 Stabilized 12.5\u201314.2 V battery maintainer connected (>= 12.0 V recommended, 11.80 V hard floor).\n"
+                     L"  \u2022 Stabilized 12.5\u201314.2 V battery maintainer connected (>= 12.0 V recommended, 11.40 V hard floor).\n"
                      L"  \u2022 Full stock backup saved first; keep ignition/key seated & doors undisturbed.\n\n"
                      L"Confirm wired USB-C cable + 12V battery maintainer are connected and ready to proceed?";
 

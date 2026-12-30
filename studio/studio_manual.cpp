@@ -55,7 +55,7 @@ static const ManualSectionItem kCh1Items[] = {
   },
   {
     L"GPIO0 VBAT Divider Calibration (220k / 15k)",
-    L"Plain English: Measures live vehicle battery voltage on OBD Pin 16 so ECU/TCM flashing automatically blocks if your battery sags below 11.80 V.",
+    L"Plain English: Measures live vehicle battery voltage on OBD Pin 16 so ECU/TCM flashing automatically blocks if your battery sags below 11.40 V.",
     L"Technical: GPIO0 samples OBD Pin 16 through a precision 220 kOhm / 15 kOhm divider (nominal ratio = 15.667x, ratio_milli = 15667) using 32x oversampled middle-24 ADC trimmed averaging plus a configurable 0..600 mV post-Schottky diode offset persisted in C6 NVS."
   },
   {
@@ -179,7 +179,7 @@ static const ManualSectionItem kCh7Items[] = {
   {
     L"Live Authenticated Key-in-Ignition Gate (SCL-Jam Safe)",
     L"Plain English: Protects immobilizer and body modules by verifying a genuine married car key is seated in the ignition switch \u2014 even if your steering column lock (SCL) is jammed!",
-    L"Technical: Checks wired USB-C, RPM == 0, Speed == 0, VBAT >= 11.80 V, ISM 0x060/0x090 key seating with zero 0x40 reject bit, active CIM ISO-TP (0x245 / 0x241) transponder slot match (Key #1..#5), and offline $27 (0x0365) SecurityAccess."
+    L"Technical: Checks wired USB-C, RPM == 0, Speed == 0, VBAT >= 11.40 V, ISM 0x060/0x090 key seating with zero 0x40 reject bit, active CIM ISO-TP (0x245 / 0x241) transponder slot match (Key #1..#5), and offline $27 (0x0365) SecurityAccess."
   },
   {
     L"512B 93LC66A Backup/Restore, Permanent Key #1 Lock & Mystery Key CSV Inspector",
@@ -215,7 +215,7 @@ static const ManualSectionItem kCh9Items[] = {
   {
     L"All-Module SPS .zip Flasher with Hardware Match ($1A CB) & Mandatory 12V Tender Gate",
     L"Plain English: Drag-and-drop any indexed SPS .zip package onto Studio \u2014 it checks your battery charger, verifies the package matches your ECU's hardware number, and protects against mid-flash USB unplugs.",
-    L"Technical: Enforces confirmFlashDurationAndBatteryTenderGate (>= 12.0 V recommended, 11.80 V hard floor), Valid-Key Gate, and $1A CB / $1A C1 hardware family verification before $34 erase, backed by sps_zip_flash.wal and GD_CMD_JOB_ARM autonomous 2,000 ms $3E session hold."
+    L"Technical: Enforces confirmFlashDurationAndBatteryTenderGate (>= 12.0 V recommended, 11.40 V hard floor), Valid-Key Gate, and $1A CB / $1A C1 hardware family verification before $34 erase, backed by sps_zip_flash.wal and GD_CMD_JOB_ARM autonomous 2,000 ms $3E session hold."
   }
 };
 

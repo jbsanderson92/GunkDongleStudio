@@ -765,8 +765,8 @@ void GunkFirmwareController::executeGbfStreamFlashInWorker(GunkFwTarget tgt,
     notifyStatus(L"ABORTED: Engine must be OFF (RPM == 0) and Speed == 0.", COL_DANGER);
     return;
   }
-  if (telem.vbat_mv > 0U && telem.vbat_mv < 11800U) {
-    notifyStatus(L"ABORTED: Live VBAT is below 11.80 V hard floor \u2014 connect 12V battery tender!", COL_DANGER);
+  if (telem.vbat_mv > 0U && telem.vbat_mv < 11400U) {
+    notifyStatus(L"ABORTED: Live VBAT is below 11.40 V hard floor \u2014 connect 12V battery tender!", COL_DANGER);
     return;
   }
 

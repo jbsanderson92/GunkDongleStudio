@@ -143,7 +143,7 @@ struct StudioState {
   bool                      showTempF         = true;
 
   // Dual Automatic COM Port Yield & Minimize-to-Tray State
-  bool                      autoYieldOnUnfocus = true; // ON by default
+  bool                      autoYieldOnUnfocus = false; // Disabled: manual Connect/Disconnect only
   bool                      minToTray          = true; // Minimize-to-Tray enabled
   bool                      trayIconAdded      = false;
   HICON                     hAppIconBig        = nullptr;
@@ -592,30 +592,15 @@ void disconnectPort() {
 }
 
 void handleWindowUnfocusYield() {
-  if (!g_app.autoYieldOnUnfocus || !g_app.isConnected || g_app.busyWorker.load() ||
-      g_app.cableRunning || g_app.flashRunning || g_app.j2534Testing || g_app.inModalDialog ||
-      isAnySuiteJobOrPauseActive()) {
-    return;
-  }
-  g_app.lastAutoYieldPort = g_app.session.connectedPort();
-  g_app.session.disconnect();
-  g_app.isConnected = false;
-  g_app.yieldState  = YIELD_UNFOCUSED_FREE;
-  setStatus(L"IDLE (COM PORT FREE FOR OTHER TOOLS) \u2014 Auto-yielded " + g_app.lastAutoYieldPort + L" while Studio is unfocused.", COL_TEAL);
+  // Intentionally disabled: Studio never disconnects on window unfocus or minimize.
 }
 
 void handleWindowFocusResume() {
-  if (!g_app.autoYieldOnUnfocus || g_app.isConnected || g_app.busyWorker.load() ||
-      g_app.flashRunning || g_app.j2534Testing || isAnySuiteJobOrPauseActive()) {
-    return;
-  }
-  if ((g_app.yieldState == YIELD_UNFOCUSED_FREE || g_app.yieldState == YIELD_PORT_BUSY_OTHER) &&
-      !g_app.lastAutoYieldPort.empty()) {
-    connectSelectedPort(true);
-  }
+  // Intentionally disabled: COM connection is strictly manual via CONNECT / DISCONNECT.
 }
 
 void startJ2534YieldWatcher(HWND hwnd) {
+  if (!g_app.autoYieldOnUnfocus) return;
   g_app.hYieldEvent      = CreateEventW(nullptr, FALSE, FALSE, kYieldComEventNameW);
   g_app.hStopYieldThread = CreateEventW(nullptr, TRUE, FALSE, nullptr);
   if (!g_app.hYieldEvent || !g_app.hStopYieldThread) return;
@@ -2454,7 +2439,7 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
     Gdiplus::SolidBrush dotBr(argbToColor(dotCol));
     g.FillEllipse(&dotBr, marginX, hy + S(12), S(14), S(14));
 
-    const float rightControlsW = S(854.0f);
+    const float rightControlsW = S(700.0f);
     const float garagePillW    = std::min(S(310.0f), std::max(S(180.0f), (hdrW - rightControlsW) * 0.52f));
     const float titleAvailW    = std::max(S(150.0f), hdrW - rightControlsW - garagePillW - S(28.0f));
     drawText(g, banner, fTitle.get(),
@@ -2471,10 +2456,9 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
     const float rx = marginX + hdrW - rightControlsW;
     Gdiplus::RectF rcTheme(rx, hy + S(1), S(140), S(40));
     Gdiplus::RectF rcTray(rx + S(146), hy + S(1), S(86), S(40));
-    Gdiplus::RectF rcYield(rx + S(238), hy + S(1), S(156), S(40));
-    Gdiplus::RectF rcCom(rx + S(400), hy + S(1), S(214), S(40));
-    Gdiplus::RectF rcRef(rx + S(620), hy + S(1), S(100), S(40));
-    Gdiplus::RectF rcCon(rx + S(726), hy + S(1), S(128), S(40));
+    Gdiplus::RectF rcCom(rx + S(238), hy + S(1), S(216), S(40));
+    Gdiplus::RectF rcRef(rx + S(460), hy + S(1), S(100), S(40));
+    Gdiplus::RectF rcCon(rx + S(566), hy + S(1), S(134), S(40));
 
     auto drawDropdownChevron = [&](const Gdiplus::RectF &btnRc, Gdiplus::ARGB col) {
       const float cxv = btnRc.X + btnRc.Width - S(13.0f);
@@ -2514,21 +2498,7 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
                                : L"Minimize-to-Tray: OFF (standard taskbar minimize).",
                            COL_TEAL);
                });
-
-    // Compact [x] Auto-Yield COM toggle
-    drawButton(g, fSubBold.get(), rcYield,
-               g_app.autoYieldOnUnfocus ? L"[\u2713] Auto-Yield COM" : L"[  ] Auto-Yield COM",
-               g_app.autoYieldOnUnfocus ? COL_EMERALD_BG : COL_BG_CTRL,
-               g_app.autoYieldOnUnfocus ? COL_EMERALD : COL_BORDER_CARD,
-               COL_TEXT_PRIMARY, true, true, []() {
-                 g_app.autoYieldOnUnfocus = !g_app.autoYieldOnUnfocus;
-                 setStatus(g_app.autoYieldOnUnfocus
-                               ? L"Auto-Yield COM When Unfocused: ON (auto-suppressed during active TCM Read/Flash/Pause jobs)."
-                               : L"Auto-Yield COM When Unfocused: OFF (J2534 cooperative preemption remains active when idle).",
-                           COL_TEAL);
-               });
-
-    std::wstring portText = L"SELECT COM PORT   ";
+std::wstring portText = L"SELECT COM PORT   ";
     if (g_app.selectedPortIdx >= 0 && g_app.selectedPortIdx < (int)g_app.ports.size()) {
       const auto &pe = g_app.ports[(size_t)g_app.selectedPortIdx];
       portText = (pe.is_vid_303a ? (pe.port + L" (Gunk Dongle)   ") : (pe.port + L"   "));
@@ -3146,24 +3116,15 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_ACTIVATEAPP: {
-      if (!g_app.screenshotPath.empty()) return 0;
-      if (wp == FALSE) {
-        handleWindowUnfocusYield();
-      } else {
-        handleWindowFocusResume();
-      }
       return 0;
     }
 
     case WM_SIZE: {
       if (wp == SIZE_MINIMIZED && g_app.screenshotPath.empty()) {
-        handleWindowUnfocusYield();
         if (g_app.minToTray) {
           ensureTrayIcon(hwnd, true);
           ShowWindow(hwnd, SW_HIDE);
         }
-      } else if (wp == SIZE_RESTORED && g_app.screenshotPath.empty()) {
-        handleWindowFocusResume();
       }
       return 0;
     }

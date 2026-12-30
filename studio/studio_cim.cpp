@@ -605,9 +605,9 @@ bool CimSuiteController::runLiveKeyGateInWorker(bool requireUnlock27, std::wstri
   }
   snap.rpm_speed_ok = true;
 
-  if (telem.vbat_mv > 0U && telem.vbat_mv < 11800U) {
+  if (telem.vbat_mv > 0U && telem.vbat_mv < 11400U) {
     wchar_t vbuf[160];
-    swprintf(vbuf, 160, L"GATE BLOCKED: Live VBAT %.2f V is below 11.80 V hard floor (connect 12V battery tender).",
+    swprintf(vbuf, 160, L"GATE BLOCKED: Live VBAT %.2f V is below 11.40 V hard floor (connect 12V battery tender).",
              (double)telem.vbat_mv / 1000.0);
     snap.summary = vbuf;
     outErr       = snap.summary;
@@ -3220,7 +3220,7 @@ float CimSuiteController::renderTab(Gdiplus::Graphics &g,
           L"VERIFY LIVE KEY GATE", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale,
           dongleConnected && !busy, regHit, [this]() {
             launchWorker([this]() {
-              notifyStatus(L"Checking USB-C, RPM==0, Speed==0, VBAT>=11.80V, ISM 0x060/0x090 & CIM $27...", COL_CYAN);
+              notifyStatus(L"Checking USB-C, RPM==0, Speed==0, VBAT>=11.40V, ISM 0x060/0x090 & CIM $27...", COL_CYAN);
               std::wstring err;
               const bool ok = runLiveKeyGateInWorker(true, err);
               notifyStatus(ok ? L"Live Authenticated Key-in-Ignition Gate PASSED!" : err,
