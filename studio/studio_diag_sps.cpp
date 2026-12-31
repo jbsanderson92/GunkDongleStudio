@@ -621,6 +621,8 @@ void DiagSpsController::actionRunFull18EcuScan() {
       m_collapseDtcs    = false;
       m_onlineEcuCount  = 0;
       m_dtcs.clear();
+      m_lastScanOutcome = 0;
+      m_lastScanBanner.clear();
     }
     dtcStoreBeginScan();
     notifyStatus(L"Sweeping 500k P-Bus + 12V HVWU 33.3k I-Bus + Dual K-Line across all 18 Saab ECUs...", COL_CYAN);
@@ -738,31 +740,77 @@ void DiagSpsController::actionRunFull18EcuScan() {
         }
         if (r.gunk_fw) r.pkg_badge = L"GUNK FW LIVE";
 
-        // Collect GMLAN UUDT $A9 81 10 symptom DTCs on 0x5xx
+        // Collect GMLAN $A9 81 1A symptom DTCs across UUDT (0x54x/0x5E8) + USDT (0x64x/0x7E8) with NRC 0x78 & sentinel
+        {
+          GunkIsotpCfgReq offIso{};
+          offIso.bus    = r.bus;
+          offIso.enable = 0U;
+          GunkStatusRsp offRsp{};
+          uint16_t offGot = 0U;
+          (void)m_session->exchangeCustomRpc(GD_CMD_ISOTP_CFG, &offIso, sizeof(offIso),
+                                             GD_RSP_STATUS, &offRsp, sizeof(offRsp), offGot, 180U);
+        }
         std::mutex dtcMtx;
         uint32_t ecuDtcs = 0;
+        std::vector<uint32_t> seenKeys;
+        std::atomic<bool> sawSentinel{false};
+        std::atomic<ULONGLONG> deadlineTick{GetTickCount64() + ((r.bus == GD_BUS_PBUS_500K) ? 260ULL : 440ULL)};
+        const ULONGLONG maxTick = GetTickCount64() + 1800ULL;
         std::string tagUtf8 = wideToUtf8(r.tag.substr(3));
+
+        auto recordUniqueDtc = [&](uint16_t rawDtc, uint8_t ft, uint8_t st) {
+          if (rawDtc == 0x0000U) return;
+          std::lock_guard<std::mutex> dlk(dtcMtx);
+          const uint32_t key = ((uint32_t)rawDtc << 8) | ft;
+          for (uint32_t k : seenKeys) {
+            if (k == key) return;
+          }
+          seenKeys.push_back(key);
+          IcmDiagDtcPayload pkt{};
+          pkt.bus_id       = r.bus;
+          strncpy_s(pkt.ecu_tag, sizeof(pkt.ecu_tag), tagUtf8.c_str(), _TRUNCATE);
+          pkt.req_id       = activeTx;
+          pkt.dtc_raw      = rawDtc;
+          pkt.failure_type = ft;
+          pkt.status       = st;
+          dtcStoreAdd(pkt);
+          ecuDtcs++;
+        };
+
         m_session->setRawCanCallback([&](const GunkRawCanFrame &f) {
-          if (f.bus == r.bus && (f.can_id & 0x7FFUL) == activeUu && f.dlc >= 5U && f.data[0] == 0x81U) {
+          if (f.bus != r.bus || f.dlc == 0U) return;
+          const uint32_t cid = (f.can_id & 0x7FFUL);
+          if (activeUu != 0U && cid == activeUu && f.dlc >= 3U && f.data[0] == 0x81U) {
             const uint16_t rawDtc = (uint16_t)(((uint16_t)f.data[1] << 8) | f.data[2]);
-            if (rawDtc != 0x0000U) {
-              IcmDiagDtcPayload pkt{};
-              pkt.bus_id       = r.bus;
-              strncpy_s(pkt.ecu_tag, sizeof(pkt.ecu_tag), tagUtf8.c_str(), _TRUNCATE);
-              pkt.req_id       = activeTx;
-              pkt.dtc_raw      = rawDtc;
-              pkt.failure_type = f.data[3];
-              pkt.status       = f.data[4];
-              dtcStoreAdd(pkt);
-              std::lock_guard<std::mutex> dlk(dtcMtx);
-              ecuDtcs++;
+            if (rawDtc == 0x0000U) {
+              sawSentinel.store(true);
+              return;
+            }
+            if (f.dlc >= 5U) {
+              recordUniqueDtc(rawDtc, f.data[3], f.data[4]);
+            }
+            const ULONGLONG ext = std::min<ULONGLONG>(maxTick, GetTickCount64() + ((r.bus == GD_BUS_PBUS_500K) ? 220ULL : 380ULL));
+            if (ext > deadlineTick.load()) deadlineTick.store(ext);
+          } else if (cid == activeRx && (f.data[0] & 0xF0U) == 0x00U) {
+            const uint8_t sfl = (uint8_t)(f.data[0] & 0x0FU);
+            if (sfl >= 3U && (sfl + 1U) <= f.dlc && f.data[1] == 0x7FU && f.data[2] == 0xA9U && f.data[3] == 0x78U) {
+              const ULONGLONG ext = std::min<ULONGLONG>(maxTick, GetTickCount64() + 1200ULL);
+              if (ext > deadlineTick.load()) deadlineTick.store(ext);
+            } else if (sfl >= 5U && (sfl + 1U) <= f.dlc && f.data[1] == 0xE9U) {
+              const uint8_t pos0 = (f.data[2] == 0x81U) ? 3U : 2U;
+              for (uint8_t pos = pos0; (pos + 3U) <= sfl; pos = (uint8_t)(pos + 4U)) {
+                const uint16_t rawDtc = (uint16_t)(((uint16_t)f.data[pos] << 8) | f.data[pos + 1U]);
+                recordUniqueDtc(rawDtc, f.data[pos + 2U], f.data[pos + 3U]);
+              }
             }
           }
         });
 
-        const uint8_t a9Req[8] = {0x03U, 0xA9U, 0x81U, 0x10U, 0, 0, 0, 0};
+        const uint8_t a9Req[8] = {0x03U, 0xA9U, 0x81U, 0x1AU, 0, 0, 0, 0};
         (void)m_session->sendRawCan(r.bus, activeTx, a9Req, 8U, false);
-        Sleep(160);
+        while (!sawSentinel.load() && GetTickCount64() < deadlineTick.load()) {
+          Sleep(15);
+        }
         m_session->setRawCanCallback(nullptr);
 
         // Also query standard OBD Mode $03 on P-Bus 0x7E0 / 0x7E1
@@ -816,17 +864,37 @@ void DiagSpsController::actionRunFull18EcuScan() {
     DtcEntry snap[MAX_DTC_ENTRIES]{};
     size_t snapCnt = 0;
     dtcStoreSnapshot(snap, MAX_DTC_ENTRIES, snapCnt);
+
+    GunkHelloInfoRsp hEnd{};
+    GunkDongTelemetryRsp tEnd{};
+    const bool gotEndTelem = m_session->pollTelemetry(&hEnd, &tEnd);
+
+    wchar_t msg[220];
+    Gdiplus::ARGB statusCol = COL_EMERALD;
+    if (onlineTotal == 0U) {
+      if (gotEndTelem && tEnd.vbat_mv >= 9000U) {
+        swprintf(msg, 220, L"NO VEHICLE DETECTED \u2014 0 / 18 GMLAN ECUs Responded (VBAT %.2f V; turn Ignition Key to ON)",
+                 (double)tEnd.vbat_mv / 1000.0);
+      } else {
+        swprintf(msg, 220, L"NO VEHICLE DETECTED \u2014 0 / 18 GMLAN ECUs Responded (No OBD-II 12V Power; check vehicle connection)");
+      }
+      statusCol = COL_DANGER;
+    } else {
+      swprintf(msg, 220, L"SCAN COMPLETE \u2014 %u / 18 Module(s) Online \u2022 %u GMW3110/OBD DTC(s) Decoded \u2022 VIN %ls",
+               (unsigned)onlineTotal, (unsigned)snapCnt, bestVin.c_str());
+      statusCol = (snapCnt == 0U) ? COL_EMERALD : COL_AMBER;
+    }
+
     {
       std::lock_guard<std::mutex> lk(m_mtx);
       m_dtcs.assign(snap, snap + snapCnt);
       m_progressPct.store(100);
-      m_progressStage = L"Scan Complete";
+      m_progressStage   = (onlineTotal == 0U) ? L"NO VEHICLE DETECTED" : L"SCAN COMPLETE";
+      m_lastScanOutcome = (onlineTotal == 0U) ? -1 : ((snapCnt == 0U) ? 1 : 2);
+      m_lastScanBanner  = msg;
+      m_collapseScanner = false;
     }
-
-    wchar_t msg[180];
-    swprintf(msg, 180, L"18-ECU Saab Scan Complete: %u Module(s) Online \u2022 %u GMW3110/OBD DTC(s) Decoded \u2022 VIN %ls",
-             (unsigned)onlineTotal, (unsigned)snapCnt, bestVin.c_str());
-    notifyStatus(msg, snapCnt == 0 ? COL_EMERALD : COL_AMBER);
+    notifyStatus(msg, statusCol);
   }, DSPS_WK_SCANNING);
 }
 
@@ -895,6 +963,8 @@ void DiagSpsController::actionRunOg95Pin7And8Scan() {
     {
       std::lock_guard<std::mutex> lk(m_mtx);
       m_progressStage = L"Sweeping OG 9-5 / OG 9-3 Pin 7 (T7/TCM/ABS) & Pin 8 (DICE/TWICE/ACC/SID/MIU)...";
+      m_lastScanOutcome = 0;
+      m_lastScanBanner.clear();
     }
     requestUiRefresh();
 
@@ -930,17 +1000,40 @@ void DiagSpsController::actionRunOg95Pin7And8Scan() {
       mapped.push_back(std::move(r));
     }
 
+    const size_t ogDtcCnt = mappedDtcs.size();
+    GunkHelloInfoRsp hOg{};
+    GunkDongTelemetryRsp tOg{};
+    const bool gotOgTelem = m_session->pollTelemetry(&hOg, &tOg);
+
+    wchar_t ogMsg[220];
+    Gdiplus::ARGB ogCol = COL_EMERALD;
+    if (onCnt == 0U) {
+      if (gotOgTelem && tOg.vbat_mv >= 9000U) {
+        swprintf(ogMsg, 220, L"NO VEHICLE DETECTED \u2014 0 / %u OG 9-5 Pin 7+8 ECUs Responded (VBAT %.2f V; turn Ignition Key to ON)",
+                 (unsigned)mapped.size(), (double)tOg.vbat_mv / 1000.0);
+      } else {
+        swprintf(ogMsg, 220, L"NO VEHICLE DETECTED \u2014 0 / %u OG 9-5 Pin 7+8 ECUs Responded (No OBD-II 12V Power; check vehicle connection)",
+                 (unsigned)mapped.size());
+      }
+      ogCol = COL_DANGER;
+    } else {
+      swprintf(ogMsg, 220, L"SCAN COMPLETE \u2014 %u / %u OG 9-5 Pin 7+8 Module(s) Online \u2022 %u DTC(s) Decoded",
+               (unsigned)onCnt, (unsigned)mapped.size(), (unsigned)ogDtcCnt);
+      ogCol = (ogDtcCnt == 0U) ? COL_EMERALD : COL_AMBER;
+    }
+
     {
       std::lock_guard<std::mutex> lk(m_mtx);
       m_ecus            = std::move(mapped);
       m_dtcs            = std::move(mappedDtcs);
       m_onlineEcuCount  = onCnt;
       m_collapseScanner = false;
-      if (!m_dtcs.empty()) m_collapseDtcs = false;
-      m_progressStage   = sum;
+      m_progressPct.store(100);
+      m_progressStage   = (onCnt == 0U) ? L"NO VEHICLE DETECTED" : L"SCAN COMPLETE";
+      m_lastScanOutcome = (onCnt == 0U) ? -1 : ((ogDtcCnt == 0U) ? 1 : 2);
+      m_lastScanBanner  = ogMsg;
     }
-    m_progressPct.store(100);
-    notifyStatus(sum, onCnt > 0U ? COL_EMERALD : COL_AMBER);
+    notifyStatus(ogMsg, ogCol);
   }, DSPS_WK_SCANNING);
 }
 
@@ -1550,32 +1643,74 @@ bool DiagSpsController::probeAndReadSdmInWorker(bool doClearNonCrash) {
     vin = utf8ToWide(reinterpret_cast<const char *>(&rx[2]), 17U);
   }
 
-  // Read 3-byte symptom DTCs via $A9 81 10 UUDT on sdmUudt (0x550 / 0x557)
+  // Read 3-byte symptom DTCs via $A9 81 1A UUDT/USDT on sdmUudt (0x550 / 0x557) with NRC 0x78 & sentinel
   auto readSdmDtcs = [&](std::vector<DtcEntry> &outList) {
     outList.clear();
+    {
+      GunkIsotpCfgReq offIso{};
+      offIso.bus    = GD_BUS_IBUS_33K3;
+      offIso.enable = 0U;
+      GunkStatusRsp offRsp{};
+      uint16_t offGot = 0U;
+      (void)m_session->exchangeCustomRpc(GD_CMD_ISOTP_CFG, &offIso, sizeof(offIso),
+                                         GD_RSP_STATUS, &offRsp, sizeof(offRsp), offGot, 180U);
+    }
     std::mutex cbMtx;
+    std::atomic<bool> sawSentinel{false};
+    std::atomic<ULONGLONG> deadlineTick{GetTickCount64() + 460ULL};
+    const ULONGLONG maxTick = GetTickCount64() + 1800ULL;
+
+    auto pushUniqueSdm = [&](uint16_t rawDtc, uint8_t ft, uint8_t st) {
+      if (rawDtc == 0x0000U) return;
+      std::lock_guard<std::mutex> lk(cbMtx);
+      for (const auto &ex : outList) {
+        if (ex.dtc_raw == rawDtc && ex.failure_type == ft) return;
+      }
+      DtcEntry e{};
+      e.bus_id       = GD_BUS_IBUS_33K3;
+      strncpy_s(e.ecu_tag, sizeof(e.ecu_tag), "SDM", _TRUNCATE);
+      e.req_id       = sdmTx;
+      e.dtc_raw      = rawDtc;
+      e.failure_type = ft;
+      e.status       = st;
+      decodeDtcCode(rawDtc, e.code);
+      strncpy_s(e.symptom, sizeof(e.symptom), gmwFailureTypeString(e.failure_type), _TRUNCATE);
+      formatDtcStatusText(e.status, e.stateStr, sizeof(e.stateStr));
+      strncpy_s(e.desc, sizeof(e.desc), lookupSaabDtcDesc(e.code, e.failure_type), _TRUNCATE);
+      outList.push_back(e);
+    };
+
     m_session->setRawCanCallback([&](const GunkRawCanFrame &f) {
-      if (f.bus == GD_BUS_IBUS_33K3 && (f.can_id & 0x7FFUL) == sdmUudt && f.dlc >= 5U && f.data[0] == 0x81U) {
+      if (f.bus != GD_BUS_IBUS_33K3 || f.dlc == 0U) return;
+      const uint32_t cid = (f.can_id & 0x7FFUL);
+      if (cid == sdmUudt && f.dlc >= 3U && f.data[0] == 0x81U) {
         const uint16_t rawDtc = (uint16_t)(((uint16_t)f.data[1] << 8) | f.data[2]);
-        if (rawDtc == 0x0000U) return;
-        DtcEntry e{};
-        e.bus_id       = GD_BUS_IBUS_33K3;
-        strncpy_s(e.ecu_tag, sizeof(e.ecu_tag), "SDM", _TRUNCATE);
-        e.req_id       = sdmTx;
-        e.dtc_raw      = rawDtc;
-        e.failure_type = f.data[3];
-        e.status       = f.data[4];
-        decodeDtcCode(rawDtc, e.code);
-        strncpy_s(e.symptom, sizeof(e.symptom), gmwFailureTypeString(e.failure_type), _TRUNCATE);
-        formatDtcStatusText(e.status, e.stateStr, sizeof(e.stateStr));
-        strncpy_s(e.desc, sizeof(e.desc), lookupSaabDtcDesc(e.code, e.failure_type), _TRUNCATE);
-        std::lock_guard<std::mutex> lk(cbMtx);
-        outList.push_back(e);
+        if (rawDtc == 0x0000U) {
+          sawSentinel.store(true);
+          return;
+        }
+        if (f.dlc >= 5U) pushUniqueSdm(rawDtc, f.data[3], f.data[4]);
+        const ULONGLONG ext = std::min<ULONGLONG>(maxTick, GetTickCount64() + 380ULL);
+        if (ext > deadlineTick.load()) deadlineTick.store(ext);
+      } else if (cid == sdmRx && (f.data[0] & 0xF0U) == 0x00U) {
+        const uint8_t sfl = (uint8_t)(f.data[0] & 0x0FU);
+        if (sfl >= 3U && (sfl + 1U) <= f.dlc && f.data[1] == 0x7FU && f.data[2] == 0xA9U && f.data[3] == 0x78U) {
+          const ULONGLONG ext = std::min<ULONGLONG>(maxTick, GetTickCount64() + 1200ULL);
+          if (ext > deadlineTick.load()) deadlineTick.store(ext);
+        } else if (sfl >= 5U && (sfl + 1U) <= f.dlc && f.data[1] == 0xE9U) {
+          const uint8_t pos0 = (f.data[2] == 0x81U) ? 3U : 2U;
+          for (uint8_t pos = pos0; (pos + 3U) <= sfl; pos = (uint8_t)(pos + 4U)) {
+            const uint16_t rawDtc = (uint16_t)(((uint16_t)f.data[pos] << 8) | f.data[pos + 1U]);
+            pushUniqueSdm(rawDtc, f.data[pos + 2U], f.data[pos + 3U]);
+          }
+        }
       }
     });
-    const uint8_t a9Sf[8] = {0x03U, 0xA9U, 0x81U, 0x10U, 0, 0, 0, 0};
+    const uint8_t a9Sf[8] = {0x03U, 0xA9U, 0x81U, 0x1AU, 0, 0, 0, 0};
     (void)m_session->sendRawCan(GD_BUS_IBUS_33K3, sdmTx, a9Sf, 8U, false);
-    Sleep(180);
+    while (!sawSentinel.load() && GetTickCount64() < deadlineTick.load()) {
+      Sleep(15);
+    }
     m_session->setRawCanCallback(nullptr);
   };
 
@@ -1768,7 +1903,7 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
   }
 
   // 1. Top Launcher & Summary Bar
-  const float heroH = (busy ? 132.0f : 102.0f) * scale;
+  const float heroH = ((busy || m_lastScanOutcome != 0) ? 132.0f : 102.0f) * scale;
   fillCardRect(g, Gdiplus::RectF(contentX, curY, contentW, heroH), 10.0f * scale, COL_BG_CARD, COL_BORDER_CARD, 1.4f * scale);
   drawTxt(g, L"18-ECU SAAB DUAL-BUS DIAGNOSTICS, GMW3110 DTCs & ALL-MODULE SPS .ZIP FLASHER",
           fonts.fHdr, Gdiplus::RectF(contentX + pad, curY + 10.0f * scale, contentW * 0.78f, 24.0f * scale), COL_TEXT_PRIMARY);
@@ -1805,6 +1940,17 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
     const float pw = std::max(0.0f, std::min(1.0f, (float)m_progressPct.load() / 100.0f)) * pBg.Width;
     if (pw > 2.0f) fillCardRect(g, Gdiplus::RectF(pBg.X, pBg.Y, pw, pBg.Height), 6.0f * scale, COL_EMERALD_DARK);
     drawTxt(g, m_progressStage, fonts.fSubBold, pBg, COL_TEXT_PRIMARY,
+            Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
+  } else if (m_lastScanOutcome != 0) {
+    Gdiplus::RectF rBg(contentX + pad, curY + 94.0f * scale, contentW - 2.0f * pad, 24.0f * scale);
+    const Gdiplus::ARGB fillC = (m_lastScanOutcome < 0) ? COL_DANGER_BG
+                                                        : ((m_lastScanOutcome == 1) ? COL_EMERALD_DARK : COL_AMBER_BG);
+    const Gdiplus::ARGB bdrC  = (m_lastScanOutcome < 0) ? COL_DANGER
+                                                        : ((m_lastScanOutcome == 1) ? COL_EMERALD : COL_AMBER);
+    const Gdiplus::ARGB txtC  = (m_lastScanOutcome < 0) ? COL_DANGER
+                                                        : ((m_lastScanOutcome == 1) ? COL_TEXT_PRIMARY : COL_AMBER);
+    fillCardRect(g, rBg, 6.0f * scale, fillC, bdrC, 1.4f * scale);
+    drawTxt(g, m_lastScanBanner, fonts.fSubBold, rBg, txtC,
             Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
   }
   curY += heroH + gap;

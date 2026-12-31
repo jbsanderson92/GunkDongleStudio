@@ -45,6 +45,7 @@
 
 using namespace gd_studio;
 
+#include <winhttp.h>
 #include "studio_theme_v246.h"
 
 namespace {
@@ -60,6 +61,31 @@ static constexpr UINT WM_APP_J2534_FINISHED        = WM_APP + 16;
 static constexpr UINT WM_APP_TRAY_ICON             = WM_APP + 17;
 static constexpr UINT WM_APP_STARTUP_DRIVER_PROMPT = WM_APP + 18;
 static constexpr UINT WM_APP_DEFERRED_AUTOCONNECT  = WM_APP + 19;
+static constexpr UINT WM_APP_CHECK_GITHUB_UPDATE      = WM_APP + 20;
+static constexpr UINT WM_APP_GITHUB_UPDATE_FOUND      = WM_APP + 21;
+static constexpr UINT WM_APP_GITHUB_UPDATE_DOWNLOADED = WM_APP + 22;
+
+static constexpr int kStudioVerMajor = 2;
+static constexpr int kStudioVerMinor = 4;
+static constexpr int kStudioVerPatch = 6;
+
+struct GithubReleaseUpdateInfo {
+  std::wstring tag;
+  std::wstring asset_name;
+  std::wstring download_url;
+  bool         is_setup_installer = false;
+  int          ver_major          = 0;
+  int          ver_minor          = 0;
+  int          ver_patch          = 0;
+};
+
+struct GithubDownloadedUpdate {
+  bool         ok                 = false;
+  bool         is_setup_installer = false;
+  std::wstring tag;
+  std::wstring local_path;
+  std::wstring error_msg;
+};
 
 enum StudioPageIdx : int {
   PAGE_GUNK_FW       = 0, // Tab 1: Gunk Modules
@@ -154,6 +180,8 @@ struct StudioState {
   HANDLE                    hYieldEvent        = nullptr;
   HANDLE                    hStopYieldThread   = nullptr;
   std::thread               yieldWatchThread;
+  std::atomic<bool>         updateCheckInFlight{false};
+  std::atomic<bool>         updateDownloadInFlight{false};
 
   // Dragging & Inline Hex Edit State
   bool                      draggingSlider  = false;
@@ -591,7 +619,7 @@ void disconnectPort() {
   setStatus(L"Disconnected USB-C session (COM port free for other tools; BLE re-arms when idle).", COL_TEXT_SECONDARY);
 }
 
-void handleWindowUnfocusYield() {
+[[maybe_unused]] void handleWindowUnfocusYield() {
   // Intentionally disabled: Studio never disconnects on window unfocus or minimize.
 }
 
@@ -3006,6 +3034,292 @@ UINT queryWindowDpi(HWND hwnd) {
   return (d >= 72) ? d : 96U;
 }
 
+
+std::wstring updaterUtf8ToWide(const std::string &s) {
+  if (s.empty()) return L"";
+  const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
+  if (n <= 0) return L"";
+  std::wstring w((size_t)n, L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &w[0], n);
+  return w;
+}
+
+std::string updaterWideToUtf8(const std::wstring &w) {
+  if (w.empty()) return "";
+  const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+  if (n <= 0) return "";
+  std::string s((size_t)n, '\0');
+  WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), &s[0], n, nullptr, nullptr);
+  return s;
+}
+
+bool winHttpFetchUrlBytes(const std::wstring &url,
+                          bool jsonApiHeaders,
+                          std::vector<uint8_t> &outBytes,
+                          DWORD &outHttpStatus) {
+  outBytes.clear();
+  outHttpStatus = 0;
+
+  URL_COMPONENTSW uc;
+  memset(&uc, 0, sizeof(uc));
+  uc.dwStructSize      = sizeof(uc);
+  uc.dwHostNameLength  = (DWORD)-1;
+  uc.dwUrlPathLength   = (DWORD)-1;
+  uc.dwExtraInfoLength = (DWORD)-1;
+  if (!WinHttpCrackUrl(url.c_str(), (DWORD)url.size(), 0, &uc) || !uc.lpszHostName || uc.dwHostNameLength == 0) {
+    return false;
+  }
+
+  const std::wstring host(uc.lpszHostName, uc.dwHostNameLength);
+  std::wstring pathAndQuery(uc.lpszUrlPath ? uc.lpszUrlPath : L"/", uc.dwUrlPathLength);
+  if (uc.lpszExtraInfo && uc.dwExtraInfoLength > 0) {
+    pathAndQuery.append(uc.lpszExtraInfo, uc.dwExtraInfoLength);
+  }
+
+  HINTERNET hSess = WinHttpOpen(L"GunkDongleStudio-Updater/2.4.6",
+                                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                WINHTTP_NO_PROXY_NAME,
+                                WINHTTP_NO_PROXY_BYPASS, 0);
+  if (!hSess) return false;
+  WinHttpSetTimeouts(hSess, 6000, 6000, 12000, 30000);
+
+  const INTERNET_PORT port = (uc.nPort != 0)
+                                 ? uc.nPort
+                                 : ((uc.nScheme == INTERNET_SCHEME_HTTPS) ? INTERNET_DEFAULT_HTTPS_PORT
+                                                                          : INTERNET_DEFAULT_HTTP_PORT);
+  HINTERNET hConn = WinHttpConnect(hSess, host.c_str(), port, 0);
+  if (!hConn) {
+    WinHttpCloseHandle(hSess);
+    return false;
+  }
+
+  const DWORD reqFlags = (uc.nScheme == INTERNET_SCHEME_HTTPS) ? WINHTTP_FLAG_SECURE : 0;
+  HINTERNET hReq = WinHttpOpenRequest(hConn, L"GET", pathAndQuery.c_str(),
+                                      nullptr, WINHTTP_NO_REFERER,
+                                      WINHTTP_DEFAULT_ACCEPT_TYPES, reqFlags);
+  if (!hReq) {
+    WinHttpCloseHandle(hConn);
+    WinHttpCloseHandle(hSess);
+    return false;
+  }
+
+  const wchar_t *hdrs = jsonApiHeaders
+                            ? L"Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n"
+                            : L"Accept: application/octet-stream, */*\r\n";
+  bool ok = false;
+  if (WinHttpSendRequest(hReq, hdrs, (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+      WinHttpReceiveResponse(hReq, nullptr)) {
+    DWORD stCode = 0, stSize = sizeof(stCode);
+    if (WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                            WINHTTP_HEADER_NAME_BY_INDEX, &stCode, &stSize, WINHTTP_NO_HEADER_INDEX)) {
+      outHttpStatus = stCode;
+    }
+    static constexpr size_t kMaxDownloadBytes = 80ULL * 1024ULL * 1024ULL;
+    uint8_t buf[16384];
+    ok = true;
+    while (true) {
+      DWORD avail = 0;
+      if (!WinHttpQueryDataAvailable(hReq, &avail)) { ok = false; break; }
+      if (avail == 0) break;
+      while (avail > 0) {
+        const DWORD want = (avail > sizeof(buf)) ? (DWORD)sizeof(buf) : avail;
+        DWORD got = 0;
+        if (!WinHttpReadData(hReq, buf, want, &got)) { ok = false; break; }
+        if (got == 0) break;
+        if (outBytes.size() + got > kMaxDownloadBytes) { ok = false; break; }
+        outBytes.insert(outBytes.end(), buf, buf + got);
+        avail -= got;
+      }
+      if (!ok) break;
+    }
+  }
+
+  WinHttpCloseHandle(hReq);
+  WinHttpCloseHandle(hConn);
+  WinHttpCloseHandle(hSess);
+  return ok && (outHttpStatus == 200);
+}
+
+bool extractJsonStringFieldAfter(const std::string &s, size_t startPos, size_t limitPos,
+                                 const char *quotedKey, std::string &outVal, size_t *outEndPos = nullptr) {
+  outVal.clear();
+  const size_t bound = std::min(limitPos, s.size());
+  const size_t kPos  = s.find(quotedKey, startPos);
+  if (kPos == std::string::npos || kPos >= bound) return false;
+  size_t p = kPos + strlen(quotedKey);
+  while (p < bound && (s[p] == ' ' || s[p] == '\t' || s[p] == '\r' || s[p] == '\n')) ++p;
+  if (p >= bound || s[p] != ':') return false;
+  ++p;
+  while (p < bound && (s[p] == ' ' || s[p] == '\t' || s[p] == '\r' || s[p] == '\n')) ++p;
+  if (p >= bound || s[p] != '"') return false;
+  ++p;
+  std::string res;
+  while (p < bound) {
+    const char c = s[p++];
+    if (c == '\\' && p < bound) {
+      const char esc = s[p++];
+      if (esc == '"' || esc == '\\' || esc == '/') res.push_back(esc);
+      else { res.push_back('\\'); res.push_back(esc); }
+    } else if (c == '"') {
+      outVal = std::move(res);
+      if (outEndPos) *outEndPos = p;
+      return true;
+    } else {
+      res.push_back(c);
+    }
+  }
+  return false;
+}
+
+bool parseVersionTriplet(const std::string &tag, int &outMaj, int &outMin, int &outPat) {
+  outMaj = outMin = outPat = 0;
+  size_t i = 0;
+  while (i < tag.size() && (tag[i] < '0' || tag[i] > '9')) ++i;
+  if (i >= tag.size()) return false;
+  auto readInt = [&](int &dst) -> bool {
+    if (i >= tag.size() || tag[i] < '0' || tag[i] > '9') return false;
+    int v = 0;
+    while (i < tag.size() && tag[i] >= '0' && tag[i] <= '9') { v = v * 10 + (tag[i++] - '0'); }
+    dst = v;
+    return true;
+  };
+  if (!readInt(outMaj)) return false;
+  if (i < tag.size() && tag[i] == '.') { ++i; (void)readInt(outMin); }
+  if (i < tag.size() && tag[i] == '.') { ++i; (void)readInt(outPat); }
+  return true;
+}
+
+bool queryGithubLatestReleaseSync(GithubReleaseUpdateInfo &outInfo,
+                                  int curMaj = kStudioVerMajor,
+                                  int curMin = kStudioVerMinor,
+                                  int curPat = kStudioVerPatch,
+                                  bool *outIsNewer = nullptr) {
+  outInfo = GithubReleaseUpdateInfo{};
+  if (outIsNewer) *outIsNewer = false;
+
+  std::vector<uint8_t> body;
+  DWORD httpSt = 0;
+  bool fetched = winHttpFetchUrlBytes(
+      L"https://api.github.com/repos/jbsanderson92/GunkDongleStudio/releases/latest",
+      true, body, httpSt);
+  if (!fetched && (httpSt == 404 || body.empty())) {
+    fetched = winHttpFetchUrlBytes(
+        L"https://api.github.com/repos/jbsanderson92/GunkDongleStudio/releases?per_page=5",
+        true, body, httpSt);
+  }
+  if (!fetched || body.empty()) return false;
+
+  const std::string json(reinterpret_cast<const char *>(body.data()), body.size());
+  std::string tagStr;
+  size_t afterTag = 0;
+  if (!extractJsonStringFieldAfter(json, 0, json.size(), "\"tag_name\"", tagStr, &afterTag)) return false;
+
+  const size_t nextTagPos = json.find("\"tag_name\"", afterTag);
+  const size_t relLimit   = (nextTagPos == std::string::npos) ? json.size() : nextTagPos;
+
+  int rMaj = 0, rMin = 0, rPat = 0;
+  if (!parseVersionTriplet(tagStr, rMaj, rMin, rPat)) return false;
+
+  std::string bestUrl, bestName;
+  bool bestIsSetup = false;
+  size_t cur = afterTag;
+  while (cur < relLimit) {
+    std::string dlUrl;
+    size_t nextPos = cur;
+    if (!extractJsonStringFieldAfter(json, cur, relLimit, "\"browser_download_url\"", dlUrl, &nextPos)) break;
+    cur = nextPos;
+    const size_t slash = dlUrl.find_last_of('/');
+    const std::string fn = (slash != std::string::npos) ? dlUrl.substr(slash + 1U) : dlUrl;
+    std::string fnLow = fn;
+    for (char &ch : fnLow) { if (ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 'a'); }
+    if (fnLow.size() > 4U && fnLow.substr(fnLow.size() - 4U) == ".exe") {
+      if (fnLow.rfind("gunkdonglesetup", 0) == 0) {
+        bestUrl = dlUrl; bestName = fn; bestIsSetup = true;
+        break;
+      }
+      if (fnLow == "gunkdonglestudio.exe" && bestUrl.empty()) {
+        bestUrl = dlUrl; bestName = fn; bestIsSetup = false;
+      }
+    }
+  }
+  if (bestUrl.empty()) return false;
+
+  outInfo.tag                = updaterUtf8ToWide(tagStr);
+  outInfo.asset_name         = updaterUtf8ToWide(bestName);
+  outInfo.download_url       = updaterUtf8ToWide(bestUrl);
+  outInfo.is_setup_installer = bestIsSetup;
+  outInfo.ver_major          = rMaj;
+  outInfo.ver_minor          = rMin;
+  outInfo.ver_patch          = rPat;
+
+  bool newer = false;
+  if (rMaj != curMaj)      newer = (rMaj > curMaj);
+  else if (rMin != curMin) newer = (rMin > curMin);
+  else                     newer = (rPat > curPat);
+  if (outIsNewer) *outIsNewer = newer;
+  return true;
+}
+
+void startAsyncGithubUpdateCheck(HWND hwnd) {
+  if (g_app.updateCheckInFlight.exchange(true)) return;
+  std::thread([hwnd]() {
+    GithubReleaseUpdateInfo info{};
+    bool isNewer = false;
+    const bool ok = queryGithubLatestReleaseSync(info, kStudioVerMajor, kStudioVerMinor, kStudioVerPatch, &isNewer);
+    g_app.updateCheckInFlight.store(false);
+    if (ok && isNewer && IsWindow(hwnd)) {
+      auto *heapInfo = new GithubReleaseUpdateInfo(std::move(info));
+      if (!PostMessageW(hwnd, WM_APP_GITHUB_UPDATE_FOUND, 0, (LPARAM)heapInfo)) delete heapInfo;
+    }
+  }).detach();
+}
+
+void startAsyncGithubUpdateDownload(HWND hwnd, const GithubReleaseUpdateInfo &info) {
+  if (g_app.updateDownloadInFlight.exchange(true)) return;
+  setStatus(L"Downloading update " + info.asset_name + L" (" + info.tag + L") from GitHub...", COL_CYAN);
+
+  std::thread([hwnd, info]() {
+    auto *res = new GithubDownloadedUpdate();
+    res->tag                = info.tag;
+    res->is_setup_installer = info.is_setup_installer;
+
+    std::vector<uint8_t> peBytes;
+    DWORD httpSt = 0;
+    if (!winHttpFetchUrlBytes(info.download_url, false, peBytes, httpSt)) {
+      wchar_t ebuf[160];
+      swprintf(ebuf, 160, L"GitHub update download failed (HTTP %lu). Check internet connection.", (unsigned long)httpSt);
+      res->error_msg = ebuf;
+    } else if (peBytes.size() < 65536U || peBytes[0] != 'M' || peBytes[1] != 'Z') {
+      res->error_msg = L"Downloaded update package did not pass Windows PE executable verification.";
+    } else {
+      wchar_t tmpDir[MAX_PATH]{};
+      const DWORD tLen = GetTempPathW(MAX_PATH, tmpDir);
+      std::wstring safeName = info.asset_name;
+      for (wchar_t &wc : safeName) {
+        if (wc == L'\\' || wc == L'/' || wc == L':' || wc == L'*' || wc == L'?' || wc == L'"' || wc == L'<' || wc == L'>' || wc == L'|') wc = L'_';
+      }
+      if (safeName.empty()) safeName = L"GunkDongleSetup_Update.exe";
+      const std::wstring outPath = std::wstring(tmpDir, tLen ? tLen : 0U) + safeName;
+      HANDLE hf = CreateFileW(outPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (hf == INVALID_HANDLE_VALUE) {
+        res->error_msg = L"Could not write update package to Windows %TEMP% folder.";
+      } else {
+        DWORD wr = 0;
+        const BOOL wOk = WriteFile(hf, peBytes.data(), (DWORD)peBytes.size(), &wr, nullptr);
+        FlushFileBuffers(hf);
+        CloseHandle(hf);
+        if (wOk && wr == (DWORD)peBytes.size()) {
+          res->ok = true; res->local_path = outPath;
+        } else {
+          res->error_msg = L"Incomplete disk write while saving downloaded GitHub update.";
+        }
+      }
+    }
+    g_app.updateDownloadInFlight.store(false);
+    if (!IsWindow(hwnd) || !PostMessageW(hwnd, WM_APP_GITHUB_UPDATE_DOWNLOADED, 0, (LPARAM)res)) delete res;
+  }).detach();
+}
+
 LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   if (g_wmActivateInstance != 0 && msg == g_wmActivateInstance) {
     restoreStudioWindow(hwnd);
@@ -3111,6 +3425,7 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       } else {
         PostMessageW(hwnd, WM_APP_DEFERRED_AUTOCONNECT, 0, 0);
         PostMessageW(hwnd, WM_APP_STARTUP_DRIVER_PROMPT, 0, 0);
+        PostMessageW(hwnd, WM_APP_CHECK_GITHUB_UPDATE, 0, 0);
       }
       return 0;
     }
@@ -3739,6 +4054,68 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     }
 
+    case WM_APP_CHECK_GITHUB_UPDATE: {
+      if (g_app.screenshotPath.empty() && !g_app.busyWorker.load() &&
+          !g_app.flashRunning && !isAnySuiteJobOrPauseActive()) {
+        startAsyncGithubUpdateCheck(hwnd);
+      }
+      return 0;
+    }
+
+    case WM_APP_GITHUB_UPDATE_FOUND: {
+      std::unique_ptr<GithubReleaseUpdateInfo> pInfo(reinterpret_cast<GithubReleaseUpdateInfo *>(lp));
+      if (!pInfo || !g_app.screenshotPath.empty() || g_app.busyWorker.load() ||
+          g_app.flashRunning || g_app.j2534Testing || g_app.inModalDialog ||
+          isAnySuiteJobOrPauseActive()) {
+        return 0;
+      }
+      std::wstring prompt =
+          L"A new Gunk Dongle Studio update is available on GitHub!\n\n"
+          L"Installed Version:   v2.4.6\n"
+          L"Latest Release:      " + pInfo->tag + L"\n"
+          L"Update Package:      " + pInfo->asset_name + L"\n\n"
+          L"Click OK to automatically download and launch the update now.";
+      g_app.inModalDialog = true;
+      const int ans = MessageBoxW(hwnd, prompt.c_str(), L"Gunk Dongle Studio \u2014 Update Available",
+                                  MB_OKCANCEL | MB_ICONINFORMATION);
+      g_app.inModalDialog = false;
+      if (ans == IDOK) {
+        startAsyncGithubUpdateDownload(hwnd, *pInfo);
+      } else {
+        setStatus(L"Update " + pInfo->tag + L" available on GitHub (skipped for this session).", COL_TEXT_SECONDARY);
+      }
+      return 0;
+    }
+
+    case WM_APP_GITHUB_UPDATE_DOWNLOADED: {
+      std::unique_ptr<GithubDownloadedUpdate> pDl(reinterpret_cast<GithubDownloadedUpdate *>(lp));
+      if (!pDl) return 0;
+      if (!pDl->ok) {
+        setStatus(pDl->error_msg, COL_DANGER);
+        if (!g_app.inModalDialog && !isAnySuiteJobOrPauseActive()) {
+          g_app.inModalDialog = true;
+          MessageBoxW(hwnd, pDl->error_msg.c_str(), L"Gunk Dongle Studio \u2014 Update Error", MB_OK | MB_ICONERROR);
+          g_app.inModalDialog = false;
+        }
+        return 0;
+      }
+      if (g_app.busyWorker.load() || g_app.flashRunning || isAnySuiteJobOrPauseActive()) {
+        setStatus(L"Update downloaded to " + pDl->local_path + L" (finish active job before running installer).", COL_AMBER);
+        return 0;
+      }
+      if (g_app.isConnected) {
+        g_app.session.disconnect();
+        g_app.isConnected = false;
+      }
+      HINSTANCE hLaunch = ShellExecuteW(hwnd, L"open", pDl->local_path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+      if ((INT_PTR)hLaunch > 32) {
+        DestroyWindow(hwnd);
+      } else {
+        setStatus(L"Downloaded update to " + pDl->local_path + L" (launch cancelled or blocked by UAC).", COL_AMBER);
+      }
+      return 0;
+    }
+
     case WM_DESTROY: {
       KillTimer(hwnd, TIMER_TELEM_POLL);
       ensureTrayIcon(hwnd, false);
@@ -3835,6 +4212,29 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     for (int i = 1; i < argc; ++i) {
       if (_wcsicmp(argv[i], L"/S") == 0 || _wcsicmp(argv[i], L"/silent") == 0 || _wcsicmp(argv[i], L"/quiet") == 0) {
         silentSetupFlag = true;
+      }
+      if (_wcsicmp(argv[i], L"--check-update-dryrun") == 0) {
+        const bool simOld = (i + 1 < argc && _wcsicmp(argv[i + 1], L"--simulate-older") == 0);
+        GithubReleaseUpdateInfo uInfo{};
+        bool newer = false;
+        const bool ok = queryGithubLatestReleaseSync(uInfo, simOld ? 2 : kStudioVerMajor,
+                                                     simOld ? 4 : kStudioVerMinor,
+                                                     simOld ? 0 : kStudioVerPatch, &newer);
+        if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+          FILE *fpOut = nullptr;
+          freopen_s(&fpOut, "CONOUT$", "w", stdout);
+        }
+        if (ok) {
+          printf("[UPDATER_OK] tag=%s asset=%s setup=%d newer=%d\n",
+                 updaterWideToUtf8(uInfo.tag).c_str(),
+                 updaterWideToUtf8(uInfo.asset_name).c_str(),
+                 uInfo.is_setup_installer ? 1 : 0,
+                 newer ? 1 : 0);
+        } else {
+          printf("[UPDATER_ERR] Failed querying GitHub releases API\n");
+        }
+        LocalFree(argv);
+        return ok ? 0 : 1;
       }
       if (_wcsicmp(argv[i], L"--j2534-install") == 0) {
         std::wstring comArg = (i + 1 < argc) ? argv[i + 1] : L"AUTO";
@@ -3953,18 +4353,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
       if (ok) {
         int ans = MessageBoxW(
             nullptr,
-            L"Gunk Dongle Suite v2.1.0 installed successfully!\n\n"
+            L"Gunk Dongle Suite v2.4.6 installed successfully!\n\n"
             L"\u2022 App: C:\\Program Files (x86)\\Sanderson Tech\\Gunk Dongle Studio\\GunkDongleStudio.exe\n"
             L"\u2022 Drivers: C:\\ProgramData\\GunkDongle\\ (GunkDongleJ2534.dll + GunkDongleDPDU.dll)\n"
             L"\u2022 Shortcuts: Start Menu & Desktop\n\n"
-            L"Launch Gunk Dongle Studio v2.1.0 now?",
-            L"Gunk Dongle Suite v2.1.0 Setup",
+            L"Launch Gunk Dongle Studio v2.4.6 now?",
+            L"Gunk Dongle Suite v2.4.6 Setup",
             MB_ICONINFORMATION | MB_YESNO);
         if (ans == IDYES) {
           ShellExecuteW(nullptr, L"open", j2534::kAppExePathW, nullptr, j2534::kAppInstallDirW, SW_SHOWNORMAL);
         }
       } else {
-        MessageBoxW(nullptr, msg.c_str(), L"Gunk Dongle Suite v2.1.0 Setup", MB_ICONERROR | MB_OK);
+        MessageBoxW(nullptr, msg.c_str(), L"Gunk Dongle Suite v2.4.6 Setup", MB_ICONERROR | MB_OK);
       }
     }
     return ok ? 0 : 1;

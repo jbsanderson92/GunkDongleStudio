@@ -113,7 +113,7 @@ $StudioSources = @(
     "$StudioDir\studio_manual.cpp"
 )
 $StudioLibs = @("-lgdiplus", "-lgdi32", "-luser32", "-lkernel32", "-ladvapi32", "-lsetupapi",
-                "-lshell32", "-lcomdlg32", "-lcomctl32", "-lole32", "-luuid", "-lshlwapi", "-ldwmapi", "-luxtheme", "-lversion")
+                "-lshell32", "-lcomdlg32", "-lcomctl32", "-lole32", "-luuid", "-lshlwapi", "-ldwmapi", "-luxtheme", "-lversion", "-lwinhttp")
 & x86_64-w64-mingw32-g++.exe -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter `
     -finput-charset=UTF-8 -fexec-charset=UTF-8 `
     -static -municode -mwindows `

@@ -278,9 +278,14 @@ bool sweepOg95Pin7AndPin8Modules(DongleSession &session,
   }
 
   (void)session.configureKline(0U, 10400U, 5000U, true);
-  wchar_t sum[180];
-  swprintf(sum, 180, L"OG 9-5 / OG 9-3 Pin 7 + Pin 8 Sweep Complete: %u / %u modules online, %u DTC(s).",
-           (unsigned)onlineCnt, (unsigned)outRows.size(), (unsigned)dtcCnt);
+  wchar_t sum[220];
+  if (onlineCnt == 0U) {
+    swprintf(sum, 220, L"NO VEHICLE DETECTED \u2014 0 / %u OG 9-5 / OG 9-3 Pin 7+8 modules responded (check OBD plug & Ignition ON).",
+             (unsigned)outRows.size());
+  } else {
+    swprintf(sum, 220, L"OG 9-5 / OG 9-3 Pin 7 + Pin 8 Sweep Complete: %u / %u modules online, %u DTC(s).",
+             (unsigned)onlineCnt, (unsigned)outRows.size(), (unsigned)dtcCnt);
+  }
   outSummary = sum;
   return onlineCnt > 0U;
 }

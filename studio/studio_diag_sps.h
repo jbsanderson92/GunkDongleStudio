@@ -235,6 +235,8 @@ private:
 
   std::wstring               m_scannedVin         = L"\u2014";
   uint32_t                   m_onlineEcuCount     = 0;
+  int                        m_lastScanOutcome    = 0;
+  std::wstring               m_lastScanBanner;
   std::vector<EcuScanRow>    m_ecus;
   std::vector<DtcEntry>      m_dtcs;
 
