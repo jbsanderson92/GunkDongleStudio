@@ -87,6 +87,164 @@ inline void putBe32(uint8_t *p, uint32_t v) {
   p[3] = (uint8_t)(v & 0xFFU);
 }
 
+inline uint32_t parseCimPnStemU32(const std::string &s) {
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] >= '0' && s[i] <= '9') {
+      uint64_t v = 0ULL;
+      size_t d = 0U;
+      while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
+        v = v * 10ULL + (uint64_t)(s[i] - '0');
+        if (v > 0xFFFFFFFFULL) { d = 0U; break; }
+        ++d;
+        ++i;
+      }
+      if (d >= 6U) return (uint32_t)v;
+    }
+  }
+  return 0UL;
+}
+
+inline std::string extractCimDidAsciiOrBcdPn(const uint8_t* data, size_t len) {
+  if (!data || len == 0U) return std::string();
+  bool asciiOk = true;
+  size_t digitRun = 0U;
+  size_t maxDigitRun = 0U;
+  std::string trimmed;
+  for (size_t i = 0U; i < len; ++i) {
+    const uint8_t b = data[i];
+    if (b == 0x00U) continue;
+    if (b < 0x20U || b > 0x7EU) { asciiOk = false; break; }
+    if (b >= static_cast<uint8_t>('0') && b <= static_cast<uint8_t>('9')) {
+      ++digitRun;
+      if (digitRun > maxDigitRun) maxDigitRun = digitRun;
+    } else {
+      digitRun = 0U;
+    }
+    if (b != static_cast<uint8_t>(' ')) trimmed.push_back(static_cast<char>(b));
+  }
+  if (asciiOk && maxDigitRun >= 7U && !trimmed.empty()) return trimmed;
+  if (len >= 4U && data[0] >= 0x10U) {
+    bool bcdOk = true;
+    char bcdBuf[12] = {};
+    for (size_t i = 0U; i < 4U; ++i) {
+      const uint8_t hi = static_cast<uint8_t>((data[i] >> 4U) & 0x0FU);
+      const uint8_t lo = static_cast<uint8_t>(data[i] & 0x0FU);
+      if (hi > 9U || lo > 9U) { bcdOk = false; break; }
+      bcdBuf[i * 2U] = static_cast<char>('0' + hi);
+      bcdBuf[i * 2U + 1U] = static_cast<char>('0' + lo);
+    }
+    if (bcdOk) {
+      std::string out(bcdBuf, 8U);
+      if (len >= 6U && data[4] >= static_cast<uint8_t>('A') && data[4] <= static_cast<uint8_t>('Z') &&
+          data[5] >= static_cast<uint8_t>('A') && data[5] <= static_cast<uint8_t>('Z')) {
+        out.push_back(static_cast<char>(data[4]));
+        out.push_back(static_cast<char>(data[5]));
+      }
+      return out;
+    }
+  }
+  if (len >= 4U) {
+    const uint32_t be32 = (static_cast<uint32_t>(data[0]) << 24U) |
+                          (static_cast<uint32_t>(data[1]) << 16U) |
+                          (static_cast<uint32_t>(data[2]) << 8U) |
+                          static_cast<uint32_t>(data[3]);
+    if (be32 >= 1000000UL && be32 <= 99999999UL) {
+      std::string out = std::to_string(be32);
+      if (len >= 6U && data[4] >= static_cast<uint8_t>('A') && data[4] <= static_cast<uint8_t>('Z') &&
+          data[5] >= static_cast<uint8_t>('A') && data[5] <= static_cast<uint8_t>('Z')) {
+        out.push_back(static_cast<char>(data[4]));
+        out.push_back(static_cast<char>(data[5]));
+      }
+      return out;
+    }
+  }
+  return std::string();
+}
+
+inline bool isBlockedFor12842079FlashPn(uint32_t pn) {
+  if (pn == 0UL) return false;
+  static constexpr uint32_t kBlockedCimPns[] = {
+    // 2003-2005 early CIM HW PNs
+    12787851UL, 12787852UL, 12802313UL, 12802314UL, 12805568UL, 12805569UL,
+    // 2003-2005 early CIM SW PNs
+    12786575UL, 12800625UL, 12801147UL, 12800471UL, 12801016UL, 12800185UL,
+    12804200UL, 12805154UL, 12805099UL, 12805566UL,
+    // 2010+ newer CIM SW PN (block downgrading 12821667BA -> 12842079AA)
+    12821667UL
+  };
+  for (uint32_t b : kBlockedCimPns) {
+    if (pn == b) return true;
+  }
+  return false;
+}
+
+inline bool isCompatibleCim12842079Pn(uint32_t endPnNum, uint32_t swPnNum, uint32_t calPnNum, uint32_t basePnNum) {
+  const uint32_t all[4] = {endPnNum, swPnNum, calPnNum, basePnNum};
+  for (uint32_t p : all) {
+    if (isBlockedFor12842079FlashPn(p)) return false;
+  }
+  if ((calPnNum >= 12840000UL && calPnNum <= 12849999UL && calPnNum != 12842079UL) ||
+      (swPnNum >= 12840000UL && swPnNum <= 12849999UL && swPnNum != 12842079UL)) {
+    return false;
+  }
+  static constexpr uint32_t kAllowedCimPns[] = {
+    12842079UL, 12803037UL, 12803038UL, 12760544UL, 12761344UL,
+    12771797UL, 12777264UL, 12761345UL, 12756474UL, 12769923UL,
+    12771229UL, 12772782UL, 12778246UL, 12780541UL, 12785505UL,
+    12802463UL, 12805012UL, 12847563UL, 12789509UL
+  };
+  for (uint32_t c : all) {
+    if (c == 0UL) continue;
+    for (uint32_t k : kAllowedCimPns) {
+      if (c == k) return true;
+    }
+  }
+  return false;
+}
+
+template <typename SessionT>
+bool verifyLiveCim12842079PreFlashGate(SessionT &sess, std::wstring &outErr) {
+  (void)sess.configureCanBus(GD_BUS_PBUS_500K, 500000UL, true, false, true);
+  const uint8_t dids[4] = {0xCBU, 0xC1U, 0xC2U, 0xCCU};
+  uint32_t stems[4] = {0UL, 0UL, 0UL, 0UL};
+  bool anyReply = false;
+  std::vector<uint8_t> rx;
+  for (int i = 0; i < 4; ++i) {
+    const uint8_t req[2] = {0x1AU, dids[i]};
+    if (sess.transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U, req, 2U, rx, 600U) &&
+        rx.size() > 2U && rx[0] == 0x5AU && rx[1] == dids[i]) {
+      anyReply = true;
+      const std::string pnStr = extractCimDidAsciiOrBcdPn(&rx[2], rx.size() - 2U);
+      stems[i] = parseCimPnStemU32(pnStr);
+    }
+  }
+  if (!anyReply) {
+    outErr = L"Fail-Closed Pre-Check: No $1A (0xCB/0xC1/0xC2/0xCC) response from CIM (0x245->0x645). Check Ignition ON / P-Bus.";
+    return false;
+  }
+  for (int i = 0; i < 4; ++i) {
+    if (isBlockedFor12842079FlashPn(stems[i])) {
+      if (stems[i] == 12821667UL) {
+        outErr = L"BLOCKED: 2010+ CIM 12821667BA detected via $1A \u2014 downgrading to 12842079AA is blocked until 12821667 patch hunks ship.";
+      } else {
+        wchar_t buf[200];
+        swprintf(buf, 200, L"BLOCKED: 2003\u20132005 early CIM (%u) detected via $1A \u2014 incompatible with 2006+ 12842079AA firmware flash.",
+                 (unsigned)stems[i]);
+        outErr = buf;
+      }
+      return false;
+    }
+  }
+  if (!isCompatibleCim12842079Pn(stems[0], stems[1], stems[2], stems[3])) {
+    wchar_t buf[220];
+    swprintf(buf, 220, L"ABORTED: Unconfirmed CIM $1A part numbers (CB=%u C1=%u C2=%u CC=%u) \u2014 requires confirmed 2006\u20132011 12842079-family CIM.",
+             (unsigned)stems[0], (unsigned)stems[1], (unsigned)stems[2], (unsigned)stems[3]);
+    outErr = buf;
+    return false;
+  }
+  return true;
+}
+
 // Clean-room stage-then-execute C6 BLKX job script builder (mirrors gunkdong_blkx_host::GdjBuilder)
 class StudioGdjBuilder {
 public:
@@ -2346,6 +2504,19 @@ void CimSuiteController::actionStartCimFirmwareFlash(bool restoreStockOnly, bool
       }
     }
   } else {
+    // Hard pre-flash $1A (0xCB/0xC1/0xC2/0xCC) blocklist & 12842079-family allowlist check
+    if (m_session && m_session->isConnected()) {
+      std::wstring pnGateErr;
+      if (!verifyLiveCim12842079PreFlashGate(*m_session, pnGateErr)) {
+        {
+          std::lock_guard<std::mutex> lk(m_mtx);
+          m_fwFlashNote = pnGateErr;
+        }
+        notifyStatus(pnGateErr, COL_DANGER);
+        return;
+      }
+    }
+
     // "Latest OEM SPS Firmware First" Gate: check live $1A CB HW PN & $1A C1 SW PN against saab_1998_2011_catalog.json
     if (!restoreStockOnly && m_session && m_session->isConnected()) {
       std::string liveHw, liveSw;
@@ -2486,6 +2657,16 @@ void CimSuiteController::executeCimFirmwareFlashInWorker(std::vector<uint8_t> lo
     }
   }
   if (!isResume || resumeOffset == 0U) {
+    std::wstring pnGateErr;
+    if (!verifyLiveCim12842079PreFlashGate(*m_session, pnGateErr)) {
+      {
+        std::lock_guard<std::mutex> lk(m_mtx);
+        m_fwFlashNote   = pnGateErr;
+        m_progressStage = pnGateErr;
+      }
+      notifyStatus(pnGateErr, COL_DANGER);
+      return;
+    }
     std::wstring gateErr;
     if (!runLiveKeyGateInWorker(false, gateErr)) {
       notifyStatus(gateErr, COL_DANGER);
@@ -2527,21 +2708,19 @@ void CimSuiteController::executeCimFirmwareFlashInWorker(std::vector<uint8_t> lo
 
   std::vector<uint8_t> rx;
   if (resumeOffset == 0U) {
-    // Pre-flash wire-for-wire IDENT check ($1A CB, $1A C1, $1A 90, $1A B0) matching 98300 & 44586 SPS logs:
-    // Fail closed immediately before sending $28 / $A5 if CIM 0x245->0x645 is unreachable!
-    const uint8_t preDids[4] = {0xCBU, 0xC1U, 0x90U, 0xB0U};
-    bool identOk = false;
-    for (uint8_t did : preDids) {
-      const uint8_t idReq[2] = {0x1AU, did};
-      if (m_session->transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U, idReq, 2U, rx, 600U) &&
-          rx.size() >= 2U && rx[0] == 0x5AU) {
-        identOk = true;
-      }
-    }
-    if (!identOk) {
+    // Pre-flash wire-for-wire $1A (0xCB, 0xC1, 0xC2, 0xCC) allowlist & blocklist gate:
+    // Fail closed immediately before sending $28 / $A5 / erase if any blocked PN is present or no compatible PN is confirmed!
+    std::wstring pnGateErr;
+    if (!verifyLiveCim12842079PreFlashGate(*m_session, pnGateErr)) {
       (void)m_session->disarmPowerlossJob();
       (void)m_session->setDiagLock(false, false);
-      notifyStatus(L"Fail-Closed Pre-Check: No $1A response from CIM (0x245->0x645). Check Ignition ON / P-Bus.", COL_DANGER);
+      clearCimWal();
+      {
+        std::lock_guard<std::mutex> lk(m_mtx);
+        m_fwFlashNote   = pnGateErr;
+        m_progressStage = pnGateErr;
+      }
+      notifyStatus(pnGateErr, COL_DANGER);
       return;
     }
 
