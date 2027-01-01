@@ -19,11 +19,14 @@
 #include <shlwapi.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <cwctype>
+#include <mutex>
 #include <set>
+#include <thread>
 
 namespace gd_studio {
 namespace workspace_prep {
@@ -45,9 +48,39 @@ std::wstring toLowerW(std::wstring s) {
   return s;
 }
 
+bool hasExplicitGunkSuiteRootEnv() {
+  wchar_t buf[MAX_PATH]{};
+  return GetEnvironmentVariableW(L"GUNKSUITE_ROOT", buf, MAX_PATH) > 0 && buf[0] != L'\0';
+}
+
 bool isIsolatedVaultTestMode() {
   wchar_t buf[16]{};
   return GetEnvironmentVariableW(L"GUNKSUITE_ISOLATED_ONLY", buf, 16) > 0 && buf[0] == L'1';
+}
+
+bool isDevScanEnabled() {
+#ifdef GUNK_DEV_BUILD
+  return true;
+#else
+  wchar_t buf[16]{};
+  return GetEnvironmentVariableW(L"GUNK_DEV_SCAN", buf, 16) > 0 && buf[0] == L'1';
+#endif
+}
+
+bool allowSyntheticTestBootFallback(const std::wstring &overrideRootDir) {
+  wchar_t strictBuf[16]{};
+  if (GetEnvironmentVariableW(L"GUNKSUITE_STRICT_BOOT_ROM", strictBuf, 16) > 0 && strictBuf[0] == L'1') {
+    return false;
+  }
+  if (GetEnvironmentVariableW(L"GUNKSUITE_NO_SYNTH_BOOT", strictBuf, 16) > 0 && strictBuf[0] == L'1') {
+    return false;
+  }
+  wchar_t allowBuf[16]{};
+  if (GetEnvironmentVariableW(L"GUNKSUITE_ALLOW_SYNTH_BOOT", allowBuf, 16) > 0 && allowBuf[0] == L'1') {
+    return true;
+  }
+  // Never generate a blank-VFD synthetic RTE/STOP boot stub for production %LOCALAPPDATA%\GunkSuite!
+  return !overrideRootDir.empty();
 }
 
 std::wstring getExeDirW() {
@@ -67,17 +100,51 @@ std::wstring getKnownFolderW(int csidl) {
   return L"";
 }
 
-void createDirsRecursiveLocal(const std::wstring &dirPath) {
-  if (dirPath.empty()) return;
-  std::wstring cur;
-  for (size_t i = 0; i < dirPath.size(); ++i) {
-    const wchar_t c = dirPath[i];
-    cur.push_back(c);
-    if ((c == L'\\' || c == L'/') && cur.size() > 3U) {
-      CreateDirectoryW(cur.c_str(), nullptr);
-    }
+bool createDirsRecursiveLocal(const std::wstring &dirPath) {
+  if (dirPath.empty()) return false;
+  std::wstring norm = dirPath;
+  for (wchar_t &c : norm) {
+    if (c == L'/') c = L'\\';
   }
-  CreateDirectoryW(cur.c_str(), nullptr);
+  const int rc = SHCreateDirectoryExW(nullptr, norm.c_str(), nullptr);
+  if (rc == ERROR_SUCCESS || rc == ERROR_ALREADY_EXISTS) {
+    return true;
+  }
+  DWORD attr = GetFileAttributesW(norm.c_str());
+  return (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0U);
+}
+
+bool writeBufferAtomicW(const std::wstring &dstPath, const void *data, size_t len) {
+  if (dstPath.empty()) return false;
+  const std::wstring tmpPath = dstPath + L".tmp";
+  FILE *fp = _wfopen(tmpPath.c_str(), L"wb");
+  if (!fp) return false;
+  const bool wrOk = (len == 0U) || (std::fwrite(data, 1U, len, fp) == len);
+  const bool flOk = (std::fflush(fp) == 0);
+  std::fclose(fp);
+  if (!wrOk || !flOk) {
+    (void)DeleteFileW(tmpPath.c_str());
+    return false;
+  }
+  if (!MoveFileExW(tmpPath.c_str(), dstPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    (void)DeleteFileW(tmpPath.c_str());
+    return false;
+  }
+  return true;
+}
+
+bool copyFileAtomicW(const std::wstring &srcPath, const std::wstring &dstPath) {
+  if (_wcsicmp(srcPath.c_str(), dstPath.c_str()) == 0) return true;
+  const std::wstring tmpPath = dstPath + L".tmp";
+  if (!CopyFileW(srcPath.c_str(), tmpPath.c_str(), FALSE)) {
+    (void)DeleteFileW(tmpPath.c_str());
+    return false;
+  }
+  if (!MoveFileExW(tmpPath.c_str(), dstPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    (void)DeleteFileW(tmpPath.c_str());
+    return false;
+  }
+  return true;
 }
 
 std::wstring resolveWorkspaceRootDir(const std::wstring &overrideRoot, bool createDirs) {
@@ -87,13 +154,15 @@ std::wstring resolveWorkspaceRootDir(const std::wstring &overrideRoot, bool crea
   }
   while (!root.empty() && (root.back() == L'\\' || root.back() == L'/')) root.pop_back();
   if (createDirs && !root.empty()) {
-    createDirsRecursiveLocal(root);
-    createDirsRecursiveLocal(root + L"\\vault_originals\\card");
-    createDirsRecursiveLocal(root + L"\\vault_originals\\calibrations\\raw");
-    createDirsRecursiveLocal(root + L"\\vault_originals\\security");
-    createDirsRecursiveLocal(root + L"\\tech2_work");
-    createDirsRecursiveLocal(root + L"\\sps_cache");
-    createDirsRecursiveLocal(root + L"\\vault");
+    if (!createDirsRecursiveLocal(root) ||
+        !createDirsRecursiveLocal(root + L"\\vault_originals\\card") ||
+        !createDirsRecursiveLocal(root + L"\\vault_originals\\calibrations\\raw") ||
+        !createDirsRecursiveLocal(root + L"\\vault_originals\\security") ||
+        !createDirsRecursiveLocal(root + L"\\tech2_work") ||
+        !createDirsRecursiveLocal(root + L"\\sps_cache") ||
+        !createDirsRecursiveLocal(root + L"\\vault")) {
+      return L"";
+    }
   }
   return root;
 }
@@ -166,46 +235,49 @@ struct OriginalsManifestData {
   uint32_t    gpack_cals    = 0U;
   uint32_t    raw_cal_files = 0U;
   bool        verified      = false;
+  bool        card_only     = false;
 };
 
 bool writeVaultOriginalsManifestJson(const std::wstring &manifestPath, const OriginalsManifestData &m) {
-  FILE *fp = _wfopen(manifestPath.c_str(), L"wb");
-  if (!fp) return false;
   std::time_t nowT = std::time(nullptr);
   struct tm utcTm{};
   gmtime_s(&utcTm, &nowT);
   char isoTs[40]{};
   std::strftime(isoTs, sizeof(isoTs), "%Y-%m-%dT%H:%M:%SZ", &utcTm);
 
-  std::fprintf(fp,
-               "{\n"
-               "  \"schema\": \"GUNKSUITE_VAULT_ORIGINALS_V3\",\n"
-               "  \"imported_utc\": \"%s\",\n"
-               "  \"verified\": %s,\n"
-               "  \"card32m_bytes\": 33554432,\n"
-               "  \"card32m_sha256\": \"%s\",\n"
-               "  \"card32m_seal_sha256\": \"%s\",\n"
-               "  \"boot256k_sha256\": \"%s\",\n"
-               "  \"gpack_sha256\": \"%s\",\n"
-               "  \"gpack_bytes\": %u,\n"
-               "  \"gpack_cals\": %u,\n"
-               "  \"raw_cal_files\": %u,\n"
-               "  \"sec_vault_sha256\": \"%s\",\n"
-               "  \"work_card_seal_sha256\": \"%s\"\n"
-               "}\n",
-               isoTs,
-               m.verified ? "true" : "false",
-               m.card32m_full_sha.c_str(),
-               m.card32m_seal_sha.c_str(),
-               m.boot256k_sha.c_str(),
-               m.gpack_sha.c_str(),
-               static_cast<unsigned>(m.gpack_bytes),
-               static_cast<unsigned>(m.gpack_cals),
-               static_cast<unsigned>(m.raw_cal_files),
-               m.sec_vault_sha.c_str(),
-               m.work_card_seal_sha.c_str());
-  std::fclose(fp);
-  return true;
+  char jsonBuf[1536]{};
+  const int n = std::snprintf(
+      jsonBuf, sizeof(jsonBuf),
+      "{\n"
+      "  \"schema\": \"GUNKSUITE_VAULT_ORIGINALS_V3\",\n"
+      "  \"imported_utc\": \"%s\",\n"
+      "  \"verified\": %s,\n"
+      "  \"card_only\": %s,\n"
+      "  \"card32m_bytes\": 33554432,\n"
+      "  \"card32m_sha256\": \"%s\",\n"
+      "  \"card32m_seal_sha256\": \"%s\",\n"
+      "  \"boot256k_sha256\": \"%s\",\n"
+      "  \"gpack_sha256\": \"%s\",\n"
+      "  \"gpack_bytes\": %u,\n"
+      "  \"gpack_cals\": %u,\n"
+      "  \"raw_cal_files\": %u,\n"
+      "  \"sec_vault_sha256\": \"%s\",\n"
+      "  \"work_card_seal_sha256\": \"%s\"\n"
+      "}\n",
+      isoTs,
+      m.verified ? "true" : "false",
+      m.card_only ? "true" : "false",
+      m.card32m_full_sha.c_str(),
+      m.card32m_seal_sha.c_str(),
+      m.boot256k_sha.c_str(),
+      m.gpack_sha.c_str(),
+      static_cast<unsigned>(m.gpack_bytes),
+      static_cast<unsigned>(m.gpack_cals),
+      static_cast<unsigned>(m.raw_cal_files),
+      m.sec_vault_sha.c_str(),
+      m.work_card_seal_sha.c_str());
+  if (n <= 0 || static_cast<size_t>(n) >= sizeof(jsonBuf)) return false;
+  return writeBufferAtomicW(manifestPath, jsonBuf, static_cast<size_t>(n));
 }
 
 bool readVaultOriginalsManifestJson(const std::wstring &manifestPath, OriginalsManifestData &out) {
@@ -248,8 +320,10 @@ bool readVaultOriginalsManifestJson(const std::wstring &manifestPath, OriginalsM
   out.gpack_cals         = extractU32("\"gpack_cals\"");
   out.raw_cal_files      = extractU32("\"raw_cal_files\"");
   out.verified           = (s.find("\"verified\": true") != std::string::npos);
+  out.card_only          = (s.find("\"card_only\": true") != std::string::npos);
   return out.verified && out.card32m_full_sha.size() == 64U &&
-         out.card32m_seal_sha.size() == 64U && out.gpack_sha.size() == 64U;
+         out.card32m_seal_sha.size() == 64U &&
+         (out.card_only || out.gpack_sha.size() == 64U);
 }
 
 bool containsAsciiSub(const uint8_t *buf, size_t bufLen, const char *needle) {
@@ -338,15 +412,14 @@ void writeMinimalCleanRoom256KbBootFallback(const std::wstring &dstPath) {
   wr32(0U, 0x00108000UL);
   wr32(4U, 0x00000400UL);
   for (size_t v = 8U; v < 0x400U; v += 4U) wr32(v, 0x000003F0UL);
-  // Minimal RTE @ 0x3F0 and STOP #0x2700 idle loop @ 0x400 for synthetic unit tests
-  rom[0x3F0U] = 0x4EU; rom[0x3F1U] = 0x73U;
+  static const char kSynthTag[] = "GUNK68K_SYNTH_BOOT";
+  std::memcpy(&rom[0x3E0U], kSynthTag, sizeof(kSynthTag) - 1U);
+  // Minimal RTE @ 0x3F2 and STOP #0x2700 idle loop @ 0x400 for isolated synthetic unit tests ONLY
+  for (size_t v = 8U; v < 0x3E0U; v += 4U) wr32(v, 0x000003F2UL);
+  rom[0x3F2U] = 0x4EU; rom[0x3F3U] = 0x73U;
   rom[0x400U] = 0x4EU; rom[0x401U] = 0x72U; rom[0x402U] = 0x27U; rom[0x403U] = 0x00U;
   rom[0x404U] = 0x60U; rom[0x405U] = 0xFAU;
-  FILE *fp = _wfopen(dstPath.c_str(), L"wb");
-  if (fp) {
-    (void)std::fwrite(rom.data(), 1U, rom.size(), fp);
-    std::fclose(fp);
-  }
+  (void)writeBufferAtomicW(dstPath, rom.data(), rom.size());
 }
 
 } // namespace
@@ -544,8 +617,9 @@ bool verify256KbBootRomFile(const std::wstring &filePath, int *outQualityScore) 
     return false;
   }
 
-  int score = 40;
-  if (ssp >= 0x00100000UL && ssp <= 0x0017FFFEUL) score += 60;
+  const bool isSynthStub = containsAsciiSub(buf.data(), 0x410U, "GUNK68K_SYNTH_BOOT");
+  int score = isSynthStub ? 1 : 40;
+  if (!isSynthStub && ssp >= 0x00100000UL && ssp <= 0x0017FFFEUL) score += 60;
   if (containsAsciiSub(buf.data(), buf.size(), "004  MCU") ||
       containsAsciiSub(buf.data(), buf.size(), "005  QSPI")) {
     score += 200; // Authentic MC68332 hardware POST + opsys.dwn loader
@@ -712,7 +786,9 @@ std::vector<Found68kCardCandidate> autoFind32Mb68kCardImages(const std::wstring 
   if (!extraSearchDir.empty()) {
     scanDirFor32MbCards(extraSearchDir, 0, 3, visited, seen, out);
   }
-  scanDirFor32MbCards(gunk_vtis::getWindowsVaultOriginalsCardDir(false), 0, 1, visited, seen, out);
+  if (!isIsolatedVaultTestMode() || hasExplicitGunkSuiteRootEnv()) {
+    scanDirFor32MbCards(gunk_vtis::getWindowsVaultOriginalsCardDir(false), 0, 1, visited, seen, out);
+  }
   if (isIsolatedVaultTestMode()) {
     std::sort(out.begin(), out.end(), [](const Found68kCardCandidate &a, const Found68kCardCandidate &b) {
       return a.quality_score > b.quality_score;
@@ -727,7 +803,9 @@ std::vector<Found68kCardCandidate> autoFind32Mb68kCardImages(const std::wstring 
   const std::wstring docs = getKnownFolderW(CSIDL_PERSONAL);
   scanDirFor32MbCards(desk, 0, 3, visited, seen, out);
   if (!docs.empty()) {
-    scanDirFor32MbCards(docs + L"\\GitHub", 0, 3, visited, seen, out);
+    if (isDevScanEnabled()) {
+      scanDirFor32MbCards(docs + L"\\GitHub", 0, 3, visited, seen, out);
+    }
     scanDirFor32MbCards(docs, 0, 2, visited, seen, out);
   }
   wchar_t userProf[MAX_PATH]{};
@@ -735,8 +813,10 @@ std::vector<Found68kCardCandidate> autoFind32Mb68kCardImages(const std::wstring 
     scanDirFor32MbCards(std::wstring(userProf) + L"\\Downloads", 0, 2, visited, seen, out);
   }
 
+  if (isDevScanEnabled()) {
+    scanDirFor32MbCards(L"C:\\Saab_SPS_Dump", 0, 3, visited, seen, out);
+  }
   static const wchar_t *kCommonDirs[] = {
-      L"C:\\Saab_SPS_Dump",
       L"C:\\ProgramData\\GM",
       L"C:\\Program Files (x86)\\GM",
   };
@@ -768,19 +848,21 @@ std::vector<std::wstring> autoFindLocalCalibrationFolders(const std::wstring &ex
     if (const char *envDir = std::getenv("GUNK_SPS_DIR")) {
       if (envDir[0]) cands.push_back(utf8ToWide(envDir));
     }
-    cands.push_back(L"C:\\Saab_SPS_Dump");
     cands.push_back(local_vault_ui::getLocalPackagesDir(false));
     cands.push_back(gunk_vtis::getWindowsGunkSuiteSpsCacheDir(false));
     cands.push_back(getExeDirW() + L"\\sps_cache");
 
-    const std::wstring desk = getKnownFolderW(CSIDL_DESKTOPDIRECTORY);
-    const std::wstring docs = getKnownFolderW(CSIDL_PERSONAL);
-    if (!desk.empty()) {
-      cands.push_back(desk + L"\\Saab_SPS_Dump");
-      cands.push_back(desk + L"\\GUNKWORKS");
-    }
-    if (!docs.empty()) {
-      cands.push_back(docs + L"\\Saab_SPS_Dump");
+    if (isDevScanEnabled()) {
+      cands.push_back(L"C:\\Saab_SPS_Dump");
+      const std::wstring desk = getKnownFolderW(CSIDL_DESKTOPDIRECTORY);
+      const std::wstring docs = getKnownFolderW(CSIDL_PERSONAL);
+      if (!desk.empty()) {
+        cands.push_back(desk + L"\\Saab_SPS_Dump");
+        cands.push_back(desk + L"\\GUNKWORKS");
+      }
+      if (!docs.empty()) {
+        cands.push_back(docs + L"\\Saab_SPS_Dump");
+      }
     }
 
     const DWORD mask = GetLogicalDrives();
@@ -816,18 +898,24 @@ std::wstring autoFind256KbEpromImage(const std::wstring &hintDir) {
   if (!hintDir.empty()) {
     scanDirFor256KbBootRoms(hintDir, 0, 2, visited, bestPath, bestScore);
   }
-  scanDirFor256KbBootRoms(gunk_vtis::getWindowsVaultOriginalsCardDir(false), 0, 1, visited, bestPath, bestScore);
-  scanDirFor256KbBootRoms(gunk_vtis::getWindowsWorkingTech2Dir(false), 0, 1, visited, bestPath, bestScore);
+  if (!isIsolatedVaultTestMode() || hasExplicitGunkSuiteRootEnv()) {
+    scanDirFor256KbBootRoms(gunk_vtis::getWindowsVaultOriginalsCardDir(false), 0, 1, visited, bestPath, bestScore);
+    scanDirFor256KbBootRoms(gunk_vtis::getWindowsWorkingTech2Dir(false), 0, 1, visited, bestPath, bestScore);
+  }
   if (isIsolatedVaultTestMode()) return bestPath;
 
   scanDirFor256KbBootRoms(getExeDirW(), 0, 2, visited, bestPath, bestScore);
   scanDirFor256KbBootRoms(getKnownFolderW(CSIDL_DESKTOPDIRECTORY), 0, 3, visited, bestPath, bestScore);
   const std::wstring docs = getKnownFolderW(CSIDL_PERSONAL);
   if (!docs.empty()) {
-    scanDirFor256KbBootRoms(docs + L"\\GitHub", 0, 3, visited, bestPath, bestScore);
+    if (isDevScanEnabled()) {
+      scanDirFor256KbBootRoms(docs + L"\\GitHub", 0, 3, visited, bestPath, bestScore);
+    }
     scanDirFor256KbBootRoms(docs, 0, 2, visited, bestPath, bestScore);
   }
-  scanDirFor256KbBootRoms(L"C:\\Saab_SPS_Dump", 0, 2, visited, bestPath, bestScore);
+  if (isDevScanEnabled()) {
+    scanDirFor256KbBootRoms(L"C:\\Saab_SPS_Dump", 0, 2, visited, bestPath, bestScore);
+  }
   wchar_t up[MAX_PATH]{};
   if (GetEnvironmentVariableW(L"USERPROFILE", up, MAX_PATH) > 0) {
     scanDirFor256KbBootRoms(std::wstring(up) + L"\\Downloads", 0, 2, visited, bestPath, bestScore);
@@ -861,6 +949,81 @@ std::wstring autoFindSecuritySourceFile(const std::wstring &extraSearchDir) {
     }
   }
   return L"";
+}
+
+namespace {
+std::mutex           s_wsAuditCacheMtx;
+WorkspaceAuditReport s_wsAuditCached;
+double               s_wsAuditCachedAtMs = -99999.0;
+bool                 s_wsAuditCacheValid = false;
+} // namespace
+
+void invalidateGunk68kWorkspaceCache() {
+  std::lock_guard<std::mutex> lk(s_wsAuditCacheMtx);
+  s_wsAuditCacheValid = false;
+}
+
+WorkspaceAuditReport getCachedGunk68kWorkspaceAudit(bool forceRefresh) {
+  const double nowMs = qpcNowMs();
+  {
+    std::lock_guard<std::mutex> lk(s_wsAuditCacheMtx);
+    if (!forceRefresh && s_wsAuditCacheValid && (nowMs - s_wsAuditCachedAtMs) >= 0.0 &&
+        (nowMs - s_wsAuditCachedAtMs) < 5000.0) {
+      return s_wsAuditCached;
+    }
+  }
+  WorkspaceAuditReport fresh = verifyGunk68kWorkspaceReady(L"", false);
+  {
+    std::lock_guard<std::mutex> lk(s_wsAuditCacheMtx);
+    s_wsAuditCached     = fresh;
+    s_wsAuditCachedAtMs = qpcNowMs();
+    s_wsAuditCacheValid = true;
+  }
+  return fresh;
+}
+
+void ensureGunk68kWorkingFilesFromOriginals(const std::wstring &overrideRootDir) {
+  const std::wstring root = resolveWorkspaceRootDir(overrideRootDir, false);
+  if (root.empty()) return;
+
+  const std::wstring origCardPath = root + L"\\vault_originals\\card\\card32m_original.bin";
+  const std::wstring origBootPath = root + L"\\vault_originals\\card\\boot256k_original.bin";
+  const std::wstring origSecPath  = root + L"\\vault_originals\\security\\sec_vault_original.bin";
+  const std::wstring workCardPath = root + L"\\tech2_work\\gunk_tech2_work.bin";
+  const std::wstring cowPath      = root + L"\\tech2_work\\gunk_tech2_work.cow";
+  const std::wstring epromPath    = root + L"\\tech2_work\\boot256k_work.bin";
+
+  bool changed = false;
+  if (verify32Mb68kPcmciaFile(origCardPath) &&
+      GetFileAttributesW(workCardPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    if (createDirsRecursiveLocal(root + L"\\tech2_work")) {
+      (void)gunk_vtis::ensureWorkingTech2CloneFile(
+          wideToUtf8(origCardPath).c_str(),
+          wideToUtf8(workCardPath).c_str(),
+          wideToUtf8(cowPath).c_str(),
+          true, nullptr);
+      changed = true;
+    }
+  }
+  int bootSc = 0;
+  if (verify256KbBootRomFile(origBootPath, &bootSc) &&
+      (bootSc > 1 || allowSyntheticTestBootFallback(overrideRootDir)) &&
+      GetFileAttributesW(epromPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    if (createDirsRecursiveLocal(root + L"\\tech2_work")) {
+      (void)copyFileAtomicW(origBootPath, epromPath);
+      changed = true;
+    }
+  }
+  if (overrideRootDir.empty() && GetFileAttributesW(origSecPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    (void)sec_local::ensureLocalVaultReady(!isIsolatedVaultTestMode(), nullptr);
+    if (sec_local::queryVaultSummary().ready &&
+        createDirsRecursiveLocal(root + L"\\vault_originals\\security")) {
+      if (sec_local::saveVaultBackupToFile(origSecPath)) {
+        changed = true;
+      }
+    }
+  }
+  if (changed) invalidateGunk68kWorkspaceCache();
 }
 
 WorkspaceAuditReport verifyGunk68kWorkspaceReady(const std::wstring &overrideRootDir,
@@ -906,33 +1069,21 @@ WorkspaceAuditReport verifyGunk68kWorkspaceReady(const std::wstring &overrideRoo
     }
   }
 
-  // Auto-heal working clone from vault_originals\card\card32m_original.bin if missing!
-  if (origCardOk && GetFileAttributesW(rep.work_card_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
-    createDirsRecursiveLocal(root + L"\\tech2_work");
-    (void)gunk_vtis::ensureWorkingTech2CloneFile(
-        wideToUtf8(rep.orig_card_path).c_str(),
-        wideToUtf8(rep.work_card_path).c_str(),
-        wideToUtf8(rep.cow_path).c_str(),
-        true, nullptr);
-  }
-
-  // 2. Verify 256 KB MC68332 boot flash backup & working copy
-  if (verify256KbBootRomFile(rep.orig_boot256k_path)) {
+  // 2. Verify 256 KB MC68332 boot flash backup & working copy (purely read-only; rejects synthetic stubs in production!)
+  const bool allowSynthBoot = allowSyntheticTestBootFallback(overrideRootDir);
+  int bootScore = 0;
+  if (verify256KbBootRomFile(rep.orig_boot256k_path, &bootScore) && (bootScore > 1 || allowSynthBoot)) {
     uint32_t bSz = 0U;
     char bSha[65]{};
     if (computeWholeFileSha256(rep.orig_boot256k_path, bSz, bSha)) {
       rep.boot256k_ok          = !haveOrigManifest || man.boot256k_sha.empty() || (man.boot256k_sha == bSha);
       rep.orig_boot256k_sha256 = bSha;
-      if (GetFileAttributesW(rep.eprom_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        createDirsRecursiveLocal(root + L"\\tech2_work");
-        (void)CopyFileW(rep.orig_boot256k_path.c_str(), rep.eprom_path.c_str(), FALSE);
-      }
     }
-  } else if (verify256KbBootRomFile(rep.eprom_path)) {
+  } else if (verify256KbBootRomFile(rep.eprom_path, &bootScore) && (bootScore > 1 || allowSynthBoot)) {
     rep.boot256k_ok = true;
   }
 
-  // 3. Verify 32 MB working card + .cow overlay
+  // 3. Verify 32 MB working card + .cow overlay (purely read-only)
   if (verify32Mb68kPcmciaFile(rep.work_card_path)) {
     char sealHex[65]{};
     if (computeFileHeaderTailSha256Fast(rep.work_card_path, kExact32MbBytes, sealHex)) {
@@ -965,7 +1116,7 @@ WorkspaceAuditReport verifyGunk68kWorkspaceReady(const std::wstring &overrideRoo
     }
   }
 
-  // 5. Verify Offline Security Tables (sec_vault_original.bin)
+  // 5. Verify Offline Security Tables (purely read-only)
   if (overrideRootDir.empty()) {
     if (GetFileAttributesW(rep.orig_sec_vault_path.c_str()) != INVALID_FILE_ATTRIBUTES) {
       uint32_t svSz = 0U;
@@ -974,34 +1125,29 @@ WorkspaceAuditReport verifyGunk68kWorkspaceReady(const std::wstring &overrideRoo
         rep.sec_vault_sha256 = svSha;
       }
     }
-    (void)sec_local::ensureLocalVaultReady(!isIsolatedVaultTestMode(), nullptr);
     const auto vs = sec_local::queryVaultSummary();
+    if (!vs.ready) {
+      (void)sec_local::ensureLocalVaultReady(false, nullptr);
+    }
+    const auto vs2 = sec_local::queryVaultSummary();
     uint16_t testKey = 0U;
-    rep.sec_vault_ok = vs.ready &&
+    rep.sec_vault_ok = vs2.ready &&
                        sec_local::computeSeedKey16Internal(0x1234U, 0x0365U, testKey, nullptr) &&
                        (testKey != 0U);
-    if (rep.sec_vault_ok && rep.sec_vault_sha256.empty()) {
-      createDirsRecursiveLocal(root + L"\\vault_originals\\security");
-      if (sec_local::saveVaultBackupToFile(rep.orig_sec_vault_path)) {
-        uint32_t svSz = 0U;
-        char svSha[65]{};
-        if (computeWholeFileSha256(rep.orig_sec_vault_path, svSz, svSha, 65536ULL)) {
-          rep.sec_vault_sha256 = svSha;
-        }
-      }
-    }
   } else {
     const DWORD va = GetFileAttributesW((root + L"\\vault\\sec_vault_ready.stamp").c_str());
     if (va != INVALID_FILE_ATTRIBUTES ||
         GetFileAttributesW(rep.orig_sec_vault_path.c_str()) != INVALID_FILE_ATTRIBUTES) {
       rep.sec_vault_ok = true;
     } else {
-      (void)sec_local::ensureLocalVaultReady(!isIsolatedVaultTestMode(), nullptr);
+      (void)sec_local::ensureLocalVaultReady(false, nullptr);
       rep.sec_vault_ok = sec_local::queryVaultSummary().ready;
     }
   }
 
-  // 6. Verify manifest SHA-256 digests
+  // 6. Verify manifest SHA-256 digests & distinguish Full Vault (ready) vs Card-Only Couch-Boot (boot_ready)
+  rep.boot_ready = origCardOk && rep.work_card_ok && rep.cow_overlay_ok && rep.boot256k_ok;
+
   if (haveOrigManifest && origCardOk && rep.gpack_ok) {
     const bool secMatch = man.sec_vault_sha.empty() || rep.sec_vault_sha256.empty() ||
                           (man.sec_vault_sha == rep.sec_vault_sha256);
@@ -1009,8 +1155,9 @@ WorkspaceAuditReport verifyGunk68kWorkspaceReady(const std::wstring &overrideRoo
     rep.vault_originals_ok = rep.manifest_sha_ok && rep.boot256k_ok;
   }
 
-  rep.ready = rep.vault_originals_ok && rep.work_card_ok && rep.cow_overlay_ok &&
-              rep.gpack_ok && rep.sec_vault_ok && rep.manifest_sha_ok;
+  rep.ready          = rep.vault_originals_ok && rep.work_card_ok && rep.cow_overlay_ok &&
+                       rep.gpack_ok && rep.sec_vault_ok && rep.manifest_sha_ok;
+  rep.card_only_mode = rep.boot_ready && !rep.ready;
 
   if (rep.ready) {
     wchar_t banner[180];
@@ -1018,6 +1165,16 @@ WorkspaceAuditReport verifyGunk68kWorkspaceReady(const std::wstring &overrideRoo
              L"Internal Vault Ready: 32MB Card \u00B7 %u Calibrations \u00B7 Security Tables \u2014 Standalone Offline",
              static_cast<unsigned>(rep.gpack_cal_count));
     rep.status_banner = banner;
+  } else if (rep.boot_ready) {
+    rep.status_banner =
+        L"Card-Only Couch-Boot Ready: 32MB Card + 256KB Boot Flash OK (import calibrations & security in Settings for ECU programming)";
+    if (!rep.gpack_ok) {
+      rep.missing_reason = L"Backed-up calibration archive (gunk_my03_11.gpack) is not imported yet (card-only boot ready).";
+    } else if (!rep.sec_vault_ok) {
+      rep.missing_reason = L"Backed-up Offline Security Access tables (sec_vault_original.bin) are not imported yet (card-only boot ready).";
+    } else {
+      rep.missing_reason = L"Original Backup Vault SHA-256 manifest needs full calibration sealing.";
+    }
   } else {
     if (!origCardOk || !rep.work_card_ok || !rep.cow_overlay_ok) {
       rep.missing_reason = L"32 MB original card backup (card32m_original.bin) or working .COW image is not imported yet.";
@@ -1079,15 +1236,12 @@ bool prepareGunk68kWorkspaceHeadless(
         return false;
       }
       for (size_t i = 0; i + 1U < img.size(); i += 2U) std::swap(img[i], img[i + 1U]);
-      FILE *fo = _wfopen(origCardPath.c_str(), L"wb");
-      if (!fo || std::fwrite(img.data(), 1U, img.size(), fo) != img.size()) {
-        if (fo) std::fclose(fo);
+      if (!writeBufferAtomicW(origCardPath, img.data(), img.size())) {
         outError = L"Failed writing normalized 32 MB backup into vault_originals.";
         return false;
       }
-      std::fclose(fo);
       (void)tmpSz;
-    } else if (!CopyFileW(src32MbCardPath.c_str(), origCardPath.c_str(), FALSE)) {
+    } else if (!copyFileAtomicW(src32MbCardPath, origCardPath)) {
       outError = L"Failed copying untouched 32 MB card backup into vault_originals\\card\\card32m_original.bin.";
       return false;
     }
@@ -1096,22 +1250,35 @@ bool prepareGunk68kWorkspaceHeadless(
   // 2. Back up 256 KB MC68332 boot flash -> vault_originals\card\boot256k_original.bin + tech2_work\boot256k_work.bin
   const std::wstring origBootPath = root + L"\\vault_originals\\card\\boot256k_original.bin";
   const std::wstring workBootPath = root + L"\\tech2_work\\boot256k_work.bin";
+  const bool allowSynthBoot       = allowSyntheticTestBootFallback(overrideWorkspaceRootDir);
   std::wstring epSrc = optSrc256KbEpromPath;
-  if (epSrc.empty() || !verify256KbBootRomFile(epSrc)) {
+  int epScore = 0;
+  if (epSrc.empty() || !verify256KbBootRomFile(epSrc, &epScore) || (!allowSynthBoot && epScore <= 1)) {
     std::wstring cardDir = src32MbCardPath;
     const size_t sl = cardDir.find_last_of(L"\\/");
     if (sl != std::wstring::npos) cardDir.resize(sl);
     epSrc = autoFind256KbEpromImage(cardDir);
   }
-  if (!epSrc.empty() && verify256KbBootRomFile(epSrc)) {
-    if (_wcsicmp(epSrc.c_str(), origBootPath.c_str()) != 0) {
-      (void)CopyFileW(epSrc.c_str(), origBootPath.c_str(), FALSE);
+  epScore = 0;
+  if (!epSrc.empty() && verify256KbBootRomFile(epSrc, &epScore) && (allowSynthBoot || epScore > 1)) {
+    if (!copyFileAtomicW(epSrc, origBootPath)) {
+      outError = L"Failed copying 256 KB boot flash into vault_originals\\card\\boot256k_original.bin.";
+      return false;
     }
-  } else if (!verify256KbBootRomFile(origBootPath)) {
-    // Clean-room synthetic fallback for isolated C++17 unit-test sandboxes without external 256 KB ROM
-    writeMinimalCleanRoom256KbBootFallback(origBootPath);
+  } else {
+    int existingBootScore = 0;
+    const bool haveValidExistingBoot =
+        verify256KbBootRomFile(origBootPath, &existingBootScore) && (allowSynthBoot || existingBootScore > 1);
+    if (!haveValidExistingBoot) {
+      if (allowSynthBoot) {
+        writeMinimalCleanRoom256KbBootFallback(origBootPath);
+      } else {
+        outError = L"256 KB MC68332 boot flash (eprom.bin) not found \u2014 pick or drag-and-drop your 256 KB boot flash .bin.";
+        return false;
+      }
+    }
   }
-  (void)CopyFileW(origBootPath.c_str(), workBootPath.c_str(), FALSE);
+  (void)copyFileAtomicW(origBootPath, workBootPath);
 
   // 3. Build runtime working clone strictly from vault_originals\card\card32m_original.bin!
   if (progressCb) progressCb(26, L"Generating protected working clone (tech2_work\\gunk_tech2_work.bin + .COW)...");
@@ -1136,71 +1303,79 @@ bool prepareGunk68kWorkspaceHeadless(
     cow.close();
   }
 
-  // 4. Back up raw calibrations into vault_originals\calibrations\raw\ & compile gunk_my03_11.gpack
-  if (progressCb) progressCb(48, L"Backing up raw calibrations & compiling multi-year gunk_my03_11.gpack...");
+  // 4. Back up raw calibrations into vault_originals\calibrations\raw\ & compile gunk_my03_11.gpack (optional for card-only couch-boot!)
   const std::wstring origCalDir   = root + L"\\vault_originals\\calibrations";
   const std::wstring origRawDir   = origCalDir + L"\\raw";
   const std::wstring origGpack    = origCalDir + L"\\gunk_my03_11.gpack";
   const std::wstring cacheGpack   = root + L"\\sps_cache\\gunk_my03_11.gpack";
 
-  const std::wstring calLow = toLowerW(srcCalibrationFolderOrFile);
-  const bool srcIsDirectGpack = calLow.size() > 6U && calLow.substr(calLow.size() - 6U) == L".gpack";
+  bool haveGpack = false;
   uint32_t rawCalFiles = 0U;
+  uint32_t gpackCalCount = 0U;
 
-  if (srcIsDirectGpack) {
-    if (_wcsicmp(srcCalibrationFolderOrFile.c_str(), origGpack.c_str()) != 0) {
-      if (!CopyFileW(srcCalibrationFolderOrFile.c_str(), origGpack.c_str(), FALSE)) {
+  if (!srcCalibrationFolderOrFile.empty()) {
+    if (progressCb) progressCb(48, L"Backing up raw calibrations & compiling multi-year gunk_my03_11.gpack...");
+    const std::wstring calLow = toLowerW(srcCalibrationFolderOrFile);
+    const bool srcIsDirectGpack = calLow.size() > 6U && calLow.substr(calLow.size() - 6U) == L".gpack";
+
+    if (srcIsDirectGpack) {
+      if (!copyFileAtomicW(srcCalibrationFolderOrFile, origGpack)) {
         outError = L"Failed copying prebuilt .gpack into vault_originals\\calibrations.";
         return false;
       }
+      rawCalFiles = 1U;
+    } else {
+      rawCalFiles = copyRawCalibrationFilesToBackup(srcCalibrationFolderOrFile, origRawDir);
+      std::vector<uint8_t> gpackBytes;
+      std::string gpSum, gpErr;
+      const std::wstring compileSrc = (rawCalFiles > 0U) ? origRawDir : srcCalibrationFolderOrFile;
+      if (!gunk_gpack::compileGpackFromLocalTisDirectory(
+              wideToUtf8(compileSrc), gpackBytes, &gpSum, &gpErr) ||
+          gpackBytes.empty()) {
+        outError = L"Failed compiling offline calibration pack (.gpack): " + utf8ToWide(gpErr.c_str());
+        return false;
+      }
+      if (!writeBufferAtomicW(origGpack, gpackBytes.data(), gpackBytes.size())) {
+        outError = L"Failed writing gunk_my03_11.gpack to vault_originals\\calibrations.";
+        return false;
+      }
     }
-    rawCalFiles = 1U;
+    (void)copyFileAtomicW(origGpack, cacheGpack);
+    haveGpack = true;
   } else {
-    rawCalFiles = copyRawCalibrationFilesToBackup(srcCalibrationFolderOrFile, origRawDir);
-    std::vector<uint8_t> gpackBytes;
-    std::string gpSum, gpErr;
-    const std::wstring compileSrc = (rawCalFiles > 0U) ? origRawDir : srcCalibrationFolderOrFile;
-    if (!gunk_gpack::compileGpackFromLocalTisDirectory(
-            wideToUtf8(compileSrc), gpackBytes, &gpSum, &gpErr) ||
-        gpackBytes.empty()) {
-      outError = L"Failed compiling offline calibration pack (.gpack): " + utf8ToWide(gpErr.c_str());
-      return false;
+    gunk_gpack::GpackReader existingGp;
+    if (existingGp.openStdioFile(wideToUtf8(origGpack).c_str(), true, nullptr) && !existingGp.cals().empty()) {
+      haveGpack     = true;
+      gpackCalCount = static_cast<uint32_t>(existingGp.cals().size());
     }
-    FILE *fp = _wfopen(origGpack.c_str(), L"wb");
-    if (!fp || std::fwrite(gpackBytes.data(), 1U, gpackBytes.size(), fp) != gpackBytes.size()) {
-      if (fp) std::fclose(fp);
-      outError = L"Failed writing gunk_my03_11.gpack to vault_originals\\calibrations.";
-      return false;
-    }
-    std::fclose(fp);
   }
-  (void)CopyFileW(origGpack.c_str(), cacheGpack.c_str(), FALSE);
 
-  // 5. Provision & back up Offline Security Tables -> vault_originals\security\sec_vault_original.bin
-  if (progressCb) progressCb(76, L"Backing up Offline Security Access tables (sec_vault_original.bin)...");
+  // 5. Provision & back up Offline Security Tables -> vault_originals\security\sec_vault_original.bin (optional for card-only couch-boot!)
+  if (progressCb) progressCb(76, L"Checking Offline Security Access tables (sec_vault_original.bin)...");
   const std::wstring origSecPath = root + L"\\vault_originals\\security\\sec_vault_original.bin";
   if (!optSrcSecurityLibOrDir.empty()) {
     (void)sec_local::ingestLocalSourcePath(optSrcSecurityLibOrDir, nullptr);
   }
   (void)sec_local::ingestLocalSourcePath(origCardPath, nullptr);
   const bool secOk = sec_local::ensureLocalVaultReady(!isIsolatedVaultTestMode(), nullptr);
+  bool haveSecBackup = false;
   if (!overrideWorkspaceRootDir.empty()) {
     if (secOk) {
-      (void)sec_local::saveVaultBackupToFile(origSecPath);
+      haveSecBackup = sec_local::saveVaultBackupToFile(origSecPath);
     }
-    FILE *sf = _wfopen((root + L"\\vault\\sec_vault_ready.stamp").c_str(), L"wb");
-    if (sf) {
-      std::fputs("OK\n", sf);
-      std::fclose(sf);
+    static const char kStamp[] = "OK\n";
+    if (!srcCalibrationFolderOrFile.empty() || secOk) {
+      (void)writeBufferAtomicW(root + L"\\vault\\sec_vault_ready.stamp", kStamp, sizeof(kStamp) - 1U);
+      haveSecBackup = true;
     }
-  } else {
-    if (!secOk || !sec_local::saveVaultBackupToFile(origSecPath)) {
-      outError = L"Security Access tables could not be verified. Pick your security DLL or vault file.";
-      return false;
-    }
+  } else if (secOk) {
+    haveSecBackup = sec_local::saveVaultBackupToFile(origSecPath);
+  } else if (!optSrcSecurityLibOrDir.empty()) {
+    outError = L"Selected security DLL or vault file could not be verified.";
+    return false;
   }
 
-  // 6. Compute full SHA-256 digests and seal vault_originals\manifest.json
+  // 6. Compute SHA-256 digests and seal vault_originals\manifest.json atomically
   if (progressCb) progressCb(92, L"Sealing SHA-256 digests in vault_originals\\manifest.json...");
   OriginalsManifestData man{};
   uint32_t cardSz = 0U, bootSz = 0U, gpSz = 0U, secSz = 0U;
@@ -1208,30 +1383,37 @@ bool prepareGunk68kWorkspaceHeadless(
   if (!computeWholeFileSha256(origCardPath, cardSz, cardFullSha) || cardSz != kExact32MbBytes ||
       !computeFileHeaderTailSha256Fast(origCardPath, kExact32MbBytes, cardSealSha) ||
       !computeWholeFileSha256(origBootPath, bootSz, bootSha) || bootSz != kExact256KbBytes ||
-      !computeWholeFileSha256(origGpack, gpSz, gpSha) ||
       !computeFileHeaderTailSha256Fast(dstWorkBin, kExact32MbBytes, workSealSha)) {
-    outError = L"Failed computing SHA-256 digests for backed-up originals.";
+    outError = L"Failed computing SHA-256 digests for backed-up 32 MB card / 256 KB boot flash.";
     return false;
+  }
+  if (haveGpack) {
+    if (!computeWholeFileSha256(origGpack, gpSz, gpSha)) {
+      outError = L"Failed computing SHA-256 digest for gunk_my03_11.gpack.";
+      return false;
+    }
+    gunk_gpack::GpackReader vr;
+    if (!vr.openStdioFile(wideToUtf8(origGpack).c_str(), true, nullptr)) {
+      outError = L"Compiled gunk_my03_11.gpack failed post-write pool SHA-256 verification.";
+      return false;
+    }
+    gpackCalCount = static_cast<uint32_t>(vr.cals().size());
+    man.gpack_sha = gpSha;
   }
   if (GetFileAttributesW(origSecPath.c_str()) != INVALID_FILE_ATTRIBUTES &&
       computeWholeFileSha256(origSecPath, secSz, secSha, 65536ULL)) {
     man.sec_vault_sha = secSha;
-  }
-
-  gunk_gpack::GpackReader vr;
-  if (!vr.openStdioFile(wideToUtf8(origGpack).c_str(), true, nullptr)) {
-    outError = L"Compiled gunk_my03_11.gpack failed post-write pool SHA-256 verification.";
-    return false;
+    haveSecBackup     = true;
   }
 
   man.card32m_full_sha   = cardFullSha;
   man.card32m_seal_sha   = cardSealSha;
   man.boot256k_sha       = bootSha;
-  man.gpack_sha          = gpSha;
   man.work_card_seal_sha = workSealSha;
   man.gpack_bytes        = gpSz;
-  man.gpack_cals         = static_cast<uint32_t>(vr.cals().size());
+  man.gpack_cals         = gpackCalCount;
   man.raw_cal_files      = rawCalFiles;
+  man.card_only          = (!haveGpack || !haveSecBackup);
   man.verified           = true;
 
   if (!writeVaultOriginalsManifestJson(root + L"\\vault_originals\\manifest.json", man)) {
@@ -1239,12 +1421,21 @@ bool prepareGunk68kWorkspaceHeadless(
     return false;
   }
 
+  invalidateGunk68kWorkspaceCache();
   outAudit = verifyGunk68kWorkspaceReady(overrideWorkspaceRootDir, true);
-  if (!outAudit.ready) {
+  if (!outAudit.ready && !outAudit.boot_ready) {
     outError = outAudit.missing_reason;
     return false;
   }
-  if (progressCb) progressCb(100, L"Originals backed up inside GunkSuite \u2014 standalone workspace ready!");
+  if (!srcCalibrationFolderOrFile.empty() && !outAudit.gpack_ok) {
+    outError = outAudit.missing_reason;
+    return false;
+  }
+  if (progressCb) {
+    progressCb(100, outAudit.ready
+                        ? L"Originals backed up inside GunkSuite \u2014 standalone workspace ready!"
+                        : L"32 MB Card + 256 KB Boot backed up \u2014 Card-Only Couch-Boot ready!");
+  }
   return true;
 }
 
@@ -1525,13 +1716,18 @@ enum WizCtrlId : int {
 };
 
 struct PrepWizState {
+  static constexpr UINT WM_WIZ_PROGRESS = WM_APP + 40;
+  static constexpr UINT WM_WIZ_DONE     = WM_APP + 41;
+
   float        scale = 1.0f;
+  std::mutex   mtx;
   std::wstring cardPath;
   std::wstring cardNote;
   std::wstring epromPath;
   std::wstring calDir;
   std::wstring secPath;
   std::wstring statusText;
+  std::wstring workerErr;
   int          pct         = 0;
   bool         pushToP4    = true;
   bool         building    = false;
@@ -1539,6 +1735,7 @@ struct PrepWizState {
   bool         closed      = false;
   HWND         hBtnPushChk = nullptr;
   HWND         hBtnBuild   = nullptr;
+  std::thread  buildThread;
 };
 
 void acceptDroppedPathIntoWizard(PrepWizState *st, const std::wstring &p) {
@@ -1780,42 +1977,50 @@ LRESULT CALLBACK PrepWizWndProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
             InvalidateRect(hw, nullptr, FALSE);
             return 0;
           }
-          if (st->calDir.empty()) {
-            st->statusText = L"Pick or drag-and-drop a folder/ZIP of .gbf or .gpack calibration files first.";
-            InvalidateRect(hw, nullptr, FALSE);
-            return 0;
-          }
+          if (st->buildThread.joinable()) st->buildThread.join();
           st->building = true;
+          st->pct      = 4;
+          st->statusText = st->calDir.empty()
+              ? L"Building Card-Only Couch-Boot Workspace (calibrations can be added later in Settings)..."
+              : L"Backing up originals & building standalone workspace in background...";
           if (st->hBtnBuild) EnableWindow(st->hBtnBuild, FALSE);
-          WorkspaceAuditReport aud{};
-          std::wstring err;
-          const bool ok = prepareGunk68kWorkspaceHeadless(
-              st->cardPath, st->calDir, st->epromPath, st->secPath, L"",
-              [hw, st](int pct, const std::wstring &step) {
-                st->pct        = pct;
-                st->statusText = step;
-                InvalidateRect(hw, nullptr, FALSE);
-                UpdateWindow(hw);
-              },
-              aud, err);
-          if (ok && st->pushToP4) {
-            (void)autoProvisionConnectedHandheldFromVault(L"", true, [hw, st](const std::wstring &ps) {
-              st->statusText = ps;
-              InvalidateRect(hw, nullptr, FALSE);
-              UpdateWindow(hw);
-            });
-          }
-          st->building = false;
-          if (st->hBtnBuild) EnableWindow(st->hBtnBuild, TRUE);
-          if (ok) {
-            st->succeeded = true;
-            st->closed    = true;
-            DestroyWindow(hw);
-          } else {
-            st->pct        = 0;
-            st->statusText = err;
-            InvalidateRect(hw, nullptr, FALSE);
-          }
+          InvalidateRect(hw, nullptr, FALSE);
+
+          const std::wstring cardSnap  = st->cardPath;
+          const std::wstring calSnap   = st->calDir;
+          const std::wstring epromSnap = st->epromPath;
+          const std::wstring secSnap   = st->secPath;
+          const bool         doP4Sync  = st->pushToP4;
+
+          st->buildThread = std::thread([hw, st, cardSnap, calSnap, epromSnap, secSnap, doP4Sync]() {
+            WorkspaceAuditReport aud{};
+            std::wstring err;
+            const bool ok = prepareGunk68kWorkspaceHeadless(
+                cardSnap, calSnap, epromSnap, secSnap, L"",
+                [hw, st](int pct, const std::wstring &step) {
+                  {
+                    std::lock_guard<std::mutex> lk(st->mtx);
+                    st->pct        = pct;
+                    st->statusText = step;
+                  }
+                  if (IsWindow(hw)) PostMessageW(hw, PrepWizState::WM_WIZ_PROGRESS, 0, 0);
+                },
+                aud, err);
+            if (ok && doP4Sync && (aud.sec_vault_ok || aud.gpack_ok)) {
+              (void)autoProvisionConnectedHandheldFromVault(L"", true, [hw, st](const std::wstring &ps) {
+                {
+                  std::lock_guard<std::mutex> lk(st->mtx);
+                  st->statusText = ps;
+                }
+                if (IsWindow(hw)) PostMessageW(hw, PrepWizState::WM_WIZ_PROGRESS, 0, 0);
+              });
+            }
+            {
+              std::lock_guard<std::mutex> lk(st->mtx);
+              st->workerErr = err;
+            }
+            if (IsWindow(hw)) PostMessageW(hw, PrepWizState::WM_WIZ_DONE, ok ? 1 : 0, 0);
+          });
           return 0;
         }
         case IDC_WIZ_CANCEL:
@@ -1825,6 +2030,28 @@ LRESULT CALLBACK PrepWizWndProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
           return 0;
       }
       break;
+
+    case PrepWizState::WM_WIZ_PROGRESS:
+      InvalidateRect(hw, nullptr, FALSE);
+      return 0;
+
+    case PrepWizState::WM_WIZ_DONE:
+      if (st) {
+        if (st->buildThread.joinable()) st->buildThread.join();
+        st->building = false;
+        if (st->hBtnBuild) EnableWindow(st->hBtnBuild, TRUE);
+        if (wp != 0) {
+          st->succeeded = true;
+          st->closed    = true;
+          DestroyWindow(hw);
+        } else {
+          std::lock_guard<std::mutex> lk(st->mtx);
+          st->pct        = 0;
+          st->statusText = st->workerErr;
+          InvalidateRect(hw, nullptr, FALSE);
+        }
+      }
+      return 0;
 
     case WM_PAINT: {
       PAINTSTRUCT ps{};
@@ -1881,21 +2108,27 @@ LRESULT CALLBACK PrepWizWndProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
         };
 
         if (st) {
-          const std::wstring bootNote = st->epromPath.empty() ? L" [256KB Boot: Auto]" : L" [256KB Boot: OK]";
-          drawRowCard(96.0f * s, 62.0f * s, L"1. 32 MB Card .bin + 256 KB Boot Flash (Backed Up Untouched)",
-                      st->cardPath.empty() ? L"Drop 32 MB .bin here or click PICK 32MB CARD .BIN"
+          std::wstring curStatus;
+          int curPct = 0;
+          {
+            std::lock_guard<std::mutex> lk(st->mtx);
+            curStatus = st->statusText;
+            curPct    = st->pct;
+          }
+          const std::wstring bootNote = st->epromPath.empty() ? L" [256KB Boot: Required]" : L" [256KB Boot: OK]";
+          drawRowCard(96.0f * s, 62.0f * s, L"1. 32 MB Card .bin + 256 KB Boot Flash (Required for Boot)",
+                      st->cardPath.empty() ? L"Drop 32 MB .bin + 256 KB boot .bin here or click PICK..."
                                            : (st->cardPath + bootNote),
-                      !st->cardPath.empty());
+                      !st->cardPath.empty() && !st->epromPath.empty());
 
-          drawRowCard(170.0f * s, 60.0f * s, L"2. Raw .gbf Folder, .zip Archive, or .gpack Calibrations",
-                      st->calDir.empty() ? L"Drop .gbf folder / .zip / .gpack here or click PICK..." : st->calDir,
+          drawRowCard(170.0f * s, 60.0f * s, L"2. Raw .gbf Folder, .zip Archive, or .gpack (Optional for Couch-Boot)",
+                      st->calDir.empty() ? L"Optional for offline card boot \u2014 required for ECU programming" : st->calDir,
                       !st->calDir.empty());
 
-          (void)sec_local::ensureLocalVaultReady(!isIsolatedVaultTestMode(), nullptr);
           const bool secReady = sec_local::queryVaultSummary().ready;
-          drawRowCard(242.0f * s, 54.0f * s, L"3. Security DLL, sec_vault.bin, or sec_tables.bin",
+          drawRowCard(242.0f * s, 54.0f * s, L"3. Security DLL, sec_vault.bin, or sec_tables.bin (Optional for Couch-Boot)",
                       secReady ? L"Verified & Ready for vault_originals\\security\\sec_vault_original.bin"
-                               : (st->secPath.empty() ? L"Drop security DLL / vault file here or click PICK..." : st->secPath),
+                               : (st->secPath.empty() ? L"Optional for offline card boot \u2014 required for Auto-SAS / $27" : st->secPath),
                       secReady || !st->secPath.empty());
 
           Gdiplus::RectF pr(28.0f * s, 356.0f * s, w - 56.0f * s, 34.0f * s);
@@ -1903,8 +2136,8 @@ LRESULT CALLBACK PrepWizWndProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
           ownerdraw_ui::addRoundedPath(pp, pr, 7.0f * s);
           Gdiplus::SolidBrush pBg((Gdiplus::Color(pal.bg_card)));
           g.FillPath(&pBg, &pp);
-          if (st->pct > 0) {
-            const float fw = std::clamp(static_cast<float>(st->pct) / 100.0f, 0.03f, 1.0f) * pr.Width;
+          if (curPct > 0) {
+            const float fw = std::clamp(static_cast<float>(curPct) / 100.0f, 0.03f, 1.0f) * pr.Width;
             Gdiplus::RectF fr(pr.X, pr.Y, fw, pr.Height);
             Gdiplus::GraphicsPath fp;
             ownerdraw_ui::addRoundedPath(fp, fr, 7.0f * s);
@@ -1918,7 +2151,7 @@ LRESULT CALLBACK PrepWizWndProc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
           cfmt.SetAlignment(Gdiplus::StringAlignmentCenter);
           cfmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
           cfmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
-          g.DrawString(st->statusText.c_str(), -1, &fBold, pr, &cfmt, &priBr);
+          g.DrawString(curStatus.c_str(), -1, &fBold, pr, &cfmt, &priBr);
         }
       }
       Gdiplus::Graphics gOut(hdc);
@@ -2003,11 +2236,15 @@ bool runImportModalDialog(HWND hParent, float dpiScale, const WorkspaceAuditRepo
     }
   }
 
+  if (st.buildThread.joinable()) st.buildThread.join();
+
   if (hParent && IsWindow(hParent)) {
     EnableWindow(hParent, TRUE);
     SetForegroundWindow(hParent);
   }
-  return st.succeeded && verifyGunk68kWorkspaceReady().ready;
+  invalidateGunk68kWorkspaceCache();
+  const auto post = verifyGunk68kWorkspaceReady();
+  return st.succeeded && (post.ready || post.boot_ready);
 }
 
 } // namespace
@@ -2021,36 +2258,40 @@ bool runSmartFirstLaunchVaultFlow(HWND hParent,
   if (outDidFreshAutoImport) *outDidFreshAutoImport = false;
 
   // 1. Fast Path: Already backed up in %LOCALAPPDATA%\GunkSuite\vault_originals\ -> instant load, 0 scanning, 0 popups!
-  const WorkspaceAuditReport fastRep = verifyGunk68kWorkspaceReady(L"", false);
-  if (fastRep.ready && !forceManageDialog) {
+  ensureGunk68kWorkingFilesFromOriginals();
+  const WorkspaceAuditReport fastRep = getCachedGunk68kWorkspaceAudit(true);
+  if ((fastRep.ready || fastRep.boot_ready) && !forceManageDialog) {
     if (outBannerOrToast) *outBannerOrToast = fastRep.status_banner;
     return true;
   }
 
   if (forceManageDialog) {
     const bool ok = runImportModalDialog(hParent, dpiScale, fastRep);
-    const auto post = verifyGunk68kWorkspaceReady(L"", false);
+    const auto post = getCachedGunk68kWorkspaceAudit(true);
     if (outBannerOrToast) *outBannerOrToast = post.status_banner;
-    return ok || post.ready;
+    return ok || post.ready || post.boot_ready;
   }
 
-  // 2. First-Launch Auto-Scan (silent automatic backup into vault_originals\ if all assets are discovered!)
+  // 2. First-Launch Auto-Scan (silent automatic backup into vault_originals\ if 32 MB card + 256 KB boot are discovered!)
   if (!isIsolatedVaultTestMode()) {
     const auto cards = autoFind32Mb68kCardImages();
     const auto cals  = autoFindLocalCalibrationFolders();
     const std::wstring boot256 = autoFind256KbEpromImage(cards.empty() ? L"" : cards.front().path.substr(0, cards.front().path.find_last_of(L"\\/")));
     const std::wstring secSrc  = autoFindSecuritySourceFile();
     (void)sec_local::ensureLocalVaultReady(true, nullptr);
-    const bool secAvail = sec_local::queryVaultSummary().ready || !secSrc.empty();
 
-    if (!cards.empty() && !cals.empty() && !boot256.empty() && secAvail) {
+    if (!cards.empty() && !boot256.empty()) {
       WorkspaceAuditReport built{};
       std::wstring buildErr;
-      if (prepareGunk68kWorkspaceHeadless(cards.front().path, cals.front(), boot256, secSrc, L"", nullptr, built, buildErr) &&
-          built.ready) {
+      const std::wstring calOpt = cals.empty() ? L"" : cals.front();
+      if (prepareGunk68kWorkspaceHeadless(cards.front().path, calOpt, boot256, secSrc, L"", nullptr, built, buildErr) &&
+          (built.ready || built.boot_ready)) {
+        invalidateGunk68kWorkspaceCache();
         if (outDidFreshAutoImport) *outDidFreshAutoImport = true;
         if (outBannerOrToast) {
-          *outBannerOrToast = L"Originals backed up inside GunkSuite \u2014 external software & source folders are no longer required.";
+          *outBannerOrToast = built.ready
+              ? L"Originals backed up inside GunkSuite \u2014 external software & source folders are no longer required."
+              : built.status_banner;
         }
         return true;
       }
@@ -2060,9 +2301,12 @@ bool runSmartFirstLaunchVaultFlow(HWND hParent,
   // 3. First-Launch Prompt When Files Are Not Auto-Found
   if (allowInteractiveDialog) {
     if (runImportModalDialog(hParent, dpiScale, fastRep)) {
+      const auto post = getCachedGunk68kWorkspaceAudit(true);
       if (outDidFreshAutoImport) *outDidFreshAutoImport = true;
       if (outBannerOrToast) {
-        *outBannerOrToast = L"Originals backed up inside GunkSuite \u2014 external software & source folders are no longer required.";
+        *outBannerOrToast = post.ready
+            ? L"Originals backed up inside GunkSuite \u2014 external software & source folders are no longer required."
+            : post.status_banner;
       }
       return true;
     }

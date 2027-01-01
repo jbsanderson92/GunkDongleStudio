@@ -222,16 +222,21 @@ private:
   Fn                 m_fn;
 };
 
-// Waits for any WinRT IAsyncOperation<T> using its Completed callback + fallback IAsyncInfo poll on MTA
+// Waits for any WinRT IAsyncOperation<T> using its Completed callback + fallback IAsyncInfo poll on MTA.
+// Uses a reference-counted shared_ptr<void> event handle so CloseHandle() never runs while a late
+// Completed callback after Cancel() could still invoke SetEvent() (Audit 6.3).
 template <typename AsyncOpIface, typename CompletedHandlerIface>
 bool waitWinRtAsyncOp(AsyncOpIface *op, uint32_t timeoutMs) {
   if (!op) return false;
-  HANDLE hEvt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  if (!hEvt) return false;
+  HANDLE rawEvt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  if (!rawEvt) return false;
+  auto hEvt = std::shared_ptr<void>(rawEvt, [](void *h) {
+    if (h) CloseHandle(static_cast<HANDLE>(h));
+  });
 
   auto *cb = new AgileEventHandler2<CompletedHandlerIface, AsyncOpIface *, ::AsyncStatus>(
       [hEvt](AsyncOpIface *, ::AsyncStatus) -> HRESULT {
-        SetEvent(hEvt);
+        SetEvent(static_cast<HANDLE>(hEvt.get()));
         return S_OK;
       });
   const HRESULT hrPut = op->put_Completed(cb);
@@ -245,17 +250,15 @@ bool waitWinRtAsyncOp(AsyncOpIface *op, uint32_t timeoutMs) {
     while ((bleQpcNowMs() - t0) < static_cast<double>(timeoutMs)) {
       ::AsyncStatus st = ::AsyncStatus::Started;
       if (info && SUCCEEDED(info->get_Status(&st)) && st != ::AsyncStatus::Started) {
-        CloseHandle(hEvt);
         return st == ::AsyncStatus::Completed;
       }
       Sleep(5);
     }
-    CloseHandle(hEvt);
+    if (info) (void)info->Cancel();
     return false;
   }
 
-  const DWORD w = WaitForSingleObject(hEvt, timeoutMs);
-  CloseHandle(hEvt);
+  const DWORD w = WaitForSingleObject(static_cast<HANDLE>(hEvt.get()), timeoutMs);
   if (w != WAIT_OBJECT_0) {
     if (info) (void)info->Cancel();
     return false;
@@ -508,13 +511,20 @@ void stopBackgroundBleWatcher() {
   scanner().stop();
 }
 
-bool getLatestWatcherRssi(uint64_t btAddr, int16_t &outRssiDbm) {
+bool getLatestWatcherRssiAndAge(uint64_t btAddr, int16_t &outRssiDbm, double &outAgeMs) {
   auto &sc = scanner();
   std::lock_guard<std::mutex> lk(sc.mtx);
   auto it = sc.seen.find(btAddr);
   if (it == sc.seen.end()) return false;
   outRssiDbm = it->second.rssi_dbm;
+  const double nowMs = bleQpcNowMs();
+  outAgeMs = (nowMs >= it->second.last_seen_qpc_ms) ? (nowMs - it->second.last_seen_qpc_ms) : 0.0;
   return true;
+}
+
+bool getLatestWatcherRssi(uint64_t btAddr, int16_t &outRssiDbm) {
+  double ageMs = 0.0;
+  return getLatestWatcherRssiAndAge(btAddr, outRssiDbm, ageMs);
 }
 
 std::vector<BleDongleDeviceEntry> scanBleDongles(uint32_t waitScanMs) {
@@ -562,10 +572,33 @@ struct WinRtBleClient::Impl {
   DropCallback               onDrop;
 
   std::atomic<bool>          connected{false};
+  std::atomic<bool>          tearingDown{false};
+  std::atomic<int>           cbInFlight{0};
   std::atomic<uint64_t>      btAddr{0ULL};
   std::atomic<uint16_t>      maxPdu{23U};
   std::atomic<int16_t>       rssiDbm{-55};
   std::wstring               devName;
+
+  struct CallbackFlightGuard {
+    Impl *self = nullptr;
+    bool  ok   = false;
+    explicit CallbackFlightGuard(Impl *p) : self(p) {
+      if (self && !self->tearingDown.load(std::memory_order_acquire)) {
+        self->cbInFlight.fetch_add(1, std::memory_order_acq_rel);
+        if (!self->tearingDown.load(std::memory_order_acquire)) {
+          ok = true;
+        } else {
+          self->cbInFlight.fetch_sub(1, std::memory_order_acq_rel);
+          self = nullptr;
+        }
+      }
+    }
+    ~CallbackFlightGuard() {
+      if (self && ok) {
+        self->cbInFlight.fetch_sub(1, std::memory_order_acq_rel);
+      }
+    }
+  };
 
   // MTA Command Queue so every WinRT COM object lives & dies cleanly on one MTA thread
   enum CmdKind { CMD_NONE = 0, CMD_CONNECT, CMD_WRITE, CMD_DISCONNECT, CMD_QUIT };
@@ -672,6 +705,7 @@ struct WinRtBleClient::Impl {
 
   void teardownGattOnMta() {
     connected.store(false);
+    tearingDown.store(true, std::memory_order_release);
     if (chrTx && hasValTok) {
       (void)chrTx->remove_ValueChanged(tokValChanged);
       hasValTok = false;
@@ -686,6 +720,10 @@ struct WinRtBleClient::Impl {
     if (bleDev && hasConnTok) {
       (void)bleDev->remove_ConnectionStatusChanged(tokConnChanged);
       hasConnTok = false;
+    }
+    // Drain any in-flight WinRT thread-pool GATT notifications before releasing COM objects or Impl (Audit 6.4)
+    for (int spin = 0; spin < 500 && cbInFlight.load(std::memory_order_acquire) > 0; ++spin) {
+      Sleep(1);
     }
     chrRx.reset();
     chrTx.reset();
@@ -707,10 +745,15 @@ struct WinRtBleClient::Impl {
 
   bool doConnectOnMta(uint64_t addr, uint32_t timeoutMs, std::wstring &outErr) {
     teardownGattOnMta();
+    tearingDown.store(false, std::memory_order_release);
     if (!combase().ok) {
       outErr = L"Windows WinRT Bluetooth LE runtime (combase.dll) unavailable.";
       return false;
     }
+
+    int16_t seenRssi = -90;
+    double  advAgeMs = 999999.0;
+    const bool seenRecently = getLatestWatcherRssiAndAge(addr, seenRssi, advAgeMs) && (advAgeMs <= 4500.0);
 
     using namespace ABI::Windows::Devices::Bluetooth;
     using namespace ABI::Windows::Devices::Bluetooth::GenericAttributeProfile;
@@ -718,7 +761,7 @@ struct WinRtBleClient::Impl {
     // 1. Open BluetoothLEDevice directly by 48-bit BLE MAC (zero Windows OS Settings pairing popup!)
     ComPtr<IBluetoothLEDeviceStatics> devStatics;
     if (!getWinRtFactory(RuntimeClass_Windows_Devices_Bluetooth_BluetoothLEDevice, devStatics)) {
-      outErr = L"Windows Bluetooth LE radio unavailable.";
+      outErr = L"Bluetooth is off. Turn Bluetooth ON in Windows Quick Settings, then click Connect here (do NOT pair in Windows Settings).";
       return false;
     }
 
@@ -727,11 +770,11 @@ struct WinRtBleClient::Impl {
         !waitWinRtAsyncOp<__FIAsyncOperation_1_Windows__CDevices__CBluetooth__CBluetoothLEDevice,
                           __FIAsyncOperationCompletedHandler_1_Windows__CDevices__CBluetooth__CBluetoothLEDevice>(
             devOp.get(), timeoutMs)) {
-      outErr = L"Timed out connecting to GunkDong over Bluetooth LE.";
+      outErr = L"Timed out connecting to GunkDong over Bluetooth LE. GunkDong serves one controller at a time \u2014 disconnect the Handheld or close other USB tools, then retry.";
       return false;
     }
     if (FAILED(devOp->GetResults(bleDev.put())) || !bleDev) {
-      outErr = L"GunkDong Bluetooth LE device not in range or busy with another host.";
+      outErr = L"GunkDong not found or busy. It serves one controller at a time: disconnect the Handheld or close other USB tools, and do NOT pair in Windows Settings.";
       return false;
     }
 
@@ -755,7 +798,8 @@ struct WinRtBleClient::Impl {
           __FITypedEventHandler_2_Windows__CDevices__CBluetooth__CBluetoothLEDevice_IInspectable;
       auto *ccb = new AgileEventHandler2<ConnChangedHandler, IBluetoothLEDevice *, IInspectable *>(
           [this](IBluetoothLEDevice *d, IInspectable *) -> HRESULT {
-            handleConnStatusChanged(d);
+            CallbackFlightGuard fg(this);
+            if (fg.ok) handleConnStatusChanged(d);
             return S_OK;
           });
       if (SUCCEEDED(bleDev->add_ConnectionStatusChanged(ccb, &tokConnChanged))) {
@@ -800,6 +844,8 @@ struct WinRtBleClient::Impl {
                   __FITypedEventHandler_2_Windows__CDevices__CBluetooth__CGenericAttributeProfile__CGattSession_IInspectable;
               auto *pcb = new AgileEventHandler2<PduChangedHandler, IGattSession *, IInspectable *>(
                   [this](IGattSession *s, IInspectable *) -> HRESULT {
+                    CallbackFlightGuard fg(this);
+                    if (!fg.ok) return S_OK;
                     UINT16 np = 23U;
                     if (s && SUCCEEDED(s->get_MaxPduSize(&np)) && np >= 23U) maxPdu.store(np);
                     return S_OK;
@@ -844,7 +890,9 @@ struct WinRtBleClient::Impl {
     }
     if (!cobsSvc) {
       teardownGattOnMta();
-      outErr = L"Could not open GunkDong COBS GATT Service (6E400001) over Bluetooth LE.";
+      outErr = !seenRecently
+          ? L"GunkDong is not advertising (likely connected to USB-C or your Handheld, or unpowered). Disconnect the other host first."
+          : L"Could not open GunkDong COBS GATT Service (6E400001) \u2014 if paired in Windows Bluetooth Settings, click Remove Device there and reconnect here.";
       return false;
     }
 
@@ -895,7 +943,8 @@ struct WinRtBleClient::Impl {
           __FITypedEventHandler_2_Windows__CDevices__CBluetooth__CGenericAttributeProfile__CGattCharacteristic_Windows__CDevices__CBluetooth__CGenericAttributeProfile__CGattValueChangedEventArgs;
       auto *vcb = new AgileEventHandler2<ValChangedHandler, IGattCharacteristic *, IGattValueChangedEventArgs *>(
           [this](IGattCharacteristic *, IGattValueChangedEventArgs *ev) -> HRESULT {
-            handleGattNotification(ev);
+            CallbackFlightGuard fg(this);
+            if (fg.ok) handleGattNotification(ev);
             return S_OK;
           });
       if (FAILED(chrTx->add_ValueChanged(vcb, &tokValChanged))) {

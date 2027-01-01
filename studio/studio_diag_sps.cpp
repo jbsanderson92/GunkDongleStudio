@@ -1427,6 +1427,18 @@ void DiagSpsController::executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isRe
   (void)m_session->armPowerlossJob(cp);
 
   std::vector<uint8_t> rx;
+  auto spsRestoreNormalComms = [&]() {
+    m_session->setIsotpTesterPresentDefault(false, 2000U);
+    const uint8_t f20[8] = {0xFEU, 0x01U, 0x20U, 0, 0, 0, 0, 0};
+    for (int i = 0; i < 3; ++i) {
+      (void)m_session->sendRawCan(pkg.bus, 0x101U, f20, 8U, false);
+      Sleep(60);
+    }
+    std::vector<uint8_t> rx20;
+    const uint8_t p20[1] = {0x20U};
+    (void)m_session->transceiveHwIsotp(pkg.bus, pkg.tx_id, pkg.rx_id, p20, 1U, rx20, 300U);
+  };
+
   if (!isResume || resumeOff == 0U) {
     const uint8_t f3E[8] = {0xFEU, 0x01U, 0x3EU, 0, 0, 0, 0, 0};
     const uint8_t f28[8] = {0xFEU, 0x01U, 0x28U, 0, 0, 0, 0, 0};
@@ -1455,6 +1467,7 @@ void DiagSpsController::executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isRe
     }
     if (!unlocked) {
       (void)m_session->disarmPowerlossJob();
+      spsRestoreNormalComms();
       (void)m_session->setDiagLock(false, false);
       notifyStatus(L"Security $27 unlock failed: " + secErr, COL_DANGER);
       return;
@@ -1473,6 +1486,7 @@ void DiagSpsController::executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isRe
       if (!m_session->transceiveHwIsotp(pkg.bus, pkg.tx_id, pkg.rx_id, d34, 6U, rx, 6000U) ||
           rx.empty() || rx[0] != 0x74U) {
         (void)m_session->disarmPowerlossJob();
+        spsRestoreNormalComms();
         (void)m_session->setDiagLock(false, false);
         notifyStatus(L"RAM flash driver $34 rejected.", COL_DANGER);
         return;
@@ -1485,6 +1499,7 @@ void DiagSpsController::executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isRe
         if (!m_session->transceiveHwIsotp(pkg.bus, pkg.tx_id, pkg.rx_id, hp.data(), (uint16_t)hp.size(), rx, 5000U) ||
             rx.empty() || rx[0] != 0x76U) {
           (void)m_session->disarmPowerlossJob();
+          spsRestoreNormalComms();
           (void)m_session->setDiagLock(false, false);
           notifyStatus(L"RAM flash driver GBF header rejected.", COL_DANGER);
           return;
@@ -1503,6 +1518,7 @@ void DiagSpsController::executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isRe
         if (!m_session->transceiveHwIsotp(pkg.bus, pkg.tx_id, pkg.rx_id, pdu.data(), (uint16_t)pdu.size(), rx, 5000U) ||
             rx.empty() || rx[0] != 0x76U) {
           (void)m_session->disarmPowerlossJob();
+          spsRestoreNormalComms();
           (void)m_session->setDiagLock(false, false);
           notifyStatus(L"RAM flash driver $36 transfer failed.", COL_DANGER);
           return;
@@ -1525,6 +1541,7 @@ void DiagSpsController::executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isRe
     if (!m_session->transceiveHwIsotp(pkg.bus, pkg.tx_id, pkg.rx_id, a34, 6U, rx, 12000U) ||
         rx.empty() || rx[0] != 0x74U) {
       (void)m_session->disarmPowerlossJob();
+      spsRestoreNormalComms();
       (void)m_session->setDiagLock(false, false);
       notifyStatus(L"Application calibration $34 erase request rejected.", COL_DANGER);
       return;
@@ -1537,6 +1554,7 @@ void DiagSpsController::executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isRe
       if (!m_session->transceiveHwIsotp(pkg.bus, pkg.tx_id, pkg.rx_id, hp.data(), (uint16_t)hp.size(), rx, 6000U) ||
           rx.empty() || rx[0] != 0x76U) {
         (void)m_session->disarmPowerlossJob();
+        spsRestoreNormalComms();
         (void)m_session->setDiagLock(false, false);
         notifyStatus(L"Application calibration GBF header rejected.", COL_DANGER);
         return;

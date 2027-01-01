@@ -745,8 +745,15 @@ bool GunkFirmwareController::locateModuleSpsPair(GunkFwTarget tgt,
     }
   }
 
-  // 3. Standard user-local SPS dump directory on Desktop
-  if (outAppGbf.empty() || outDriverGbf.empty()) {
+  // 3. Developer-only local dump directory (gated behind GUNK_DEV_BUILD / GUNK_DEV_SCAN=1)
+#ifdef GUNK_DEV_BUILD
+  const bool allowDevModDir = true;
+#else
+  wchar_t devScanBuf[16]{};
+  const bool allowDevModDir =
+      (GetEnvironmentVariableW(L"GUNK_DEV_SCAN", devScanBuf, 16) > 0 && devScanBuf[0] == L'1');
+#endif
+  if (allowDevModDir && (outAppGbf.empty() || outDriverGbf.empty())) {
     wchar_t desk[MAX_PATH] = {};
     if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_DESKTOPDIRECTORY, nullptr, 0, desk))) {
       std::wstring base = std::wstring(desk) + L"\\ICM2 1-1\\latest SPS module dump\\";

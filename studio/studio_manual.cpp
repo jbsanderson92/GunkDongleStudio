@@ -74,7 +74,7 @@ static const ManualSectionItem kCh2Items[] = {
   {
     L"Static vs Pulsing Idle Breathing",
     L"Plain English: When plugged in and waiting for commands, the main LED can either glow steadily or gently breathe so you know the dongle is alive and healthy.",
-    L"Technical: Controlled by GD_LED_STYLE_STATIC_BIT (bit 0 of idle_style in GdLedConfig). Default idle color is Saab Emerald (#0E7A3A), fully customizable via Studio's live HSV/Hex picker with 1.5 s live hardware preview."
+    L"Technical: Controlled by GD_LED_STYLE_STATIC_BIT (bit 0 of idle_style in GdLedConfig). Default idle color is Gunk Emerald (#0E7A3A), fully customizable via Studio's live HSV/Hex picker with 1.5 s live hardware preview."
   },
   {
     L"All 8 Active Protocol Colors",
@@ -471,8 +471,8 @@ bool ManualGuideController::exportAndOpenPrintableHtml(bool openInBrowser, std::
           "</style>\n</head>\n<body>\n<div class=\"wrap\">\n"
           "<header>\n"
           "  <button class=\"print-btn\" onclick=\"window.print()\">Print / Save PDF</button>\n"
-          "  <h1>Gunk Dongle&trade; 9-3NG &amp; BLS Suite v3.0.0 User Manual</h1>\n"
-          "  <p class=\"subtitle\">Complete 2003&ndash;2014 Saab 9-3NG &amp; Cadillac BLS Offline Calibration (.gpack), Unplugged-SCL CIM, Auto-VIN Read Car, Module Settings, Cluster Info HUD &amp; AW55 TCM Reference</p>\n"
+          "  <h1>Gunk Dongle&trade; Suite (9440 &amp; 9460 Edition) v3.0.0 User Manual</h1>\n"
+          "  <p class=\"subtitle\">Offline Calibration (.gpack), Unplugged-SCL CIM, Auto-VIN Read Car, Module Settings, Cluster Info HUD &amp; AW55 TCM Reference for 2003&ndash;2014 Saab 9-3 / Cadillac BLS Vehicles</p>\n"
           "</header>\n"
           "<nav class=\"toc\"><h2>Chapters</h2><ol>\n";
 

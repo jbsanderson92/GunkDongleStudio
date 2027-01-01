@@ -1158,14 +1158,36 @@ void LocalVaultUiController::actionFlashWaveshareP4Handheld() {
   const auto &target = m_ch343Ports[(size_t)std::clamp(m_selCh343Idx, 0, (int)m_ch343Ports.size() - 1)];
 
   // Locate default Waveshare P4 3.5" app0 binary (@ 0x10000, preserving nvs/spiffs/sec_nvs!)
+  // Check <exe>\firmware\ and %LOCALAPPDATA%\GunkSuite\firmware\ first (Audit 2.6).
   std::wstring appBin;
   std::wstring app1Bin;
-  wchar_t userProf[MAX_PATH] = {};
+  const std::wstring exeFwDir  = gunk_vtis::getWindowsExeDirW() + L"\\firmware";
+  const std::wstring suiteFwDir= gunk_vtis::getWindowsGunkSuiteRootDir(false) + L"\\firmware";
+
   std::vector<std::wstring> cands;
-  if (GetEnvironmentVariableW(L"USERPROFILE", userProf, MAX_PATH) > 0) {
-    const std::wstring up(userProf);
-    cands.push_back(up + L"\\Documents\\GitHub\\GunkDiag\\firmware\\GunkDiag\\build\\GunkDiag.ino.bin");
-    cands.push_back(up + L"\\AppData\\Local\\GunkDongleStudio\\gunkdiag_p4_ws35_app0.bin");
+  cands.push_back(exeFwDir + L"\\gunkdiag_p4_ws35_app0.bin");
+  cands.push_back(exeFwDir + L"\\GunkDiag.ino.bin");
+  cands.push_back(suiteFwDir + L"\\gunkdiag_p4_ws35_app0.bin");
+  cands.push_back(suiteFwDir + L"\\GunkDiag.ino.bin");
+
+  std::vector<std::wstring> app1Cands;
+  app1Cands.push_back(exeFwDir + L"\\GunkArcade_GPL.ino.bin");
+  app1Cands.push_back(suiteFwDir + L"\\GunkArcade_GPL.ino.bin");
+
+  wchar_t devScanEnv[16]{};
+  const bool devScanOk =
+#ifdef GUNK_DEV_BUILD
+      true;
+#else
+      (GetEnvironmentVariableW(L"GUNK_DEV_SCAN", devScanEnv, 16) > 0 && devScanEnv[0] == L'1');
+#endif
+  if (devScanOk) {
+    wchar_t userProf[MAX_PATH] = {};
+    if (GetEnvironmentVariableW(L"USERPROFILE", userProf, MAX_PATH) > 0) {
+      const std::wstring up(userProf);
+      cands.push_back(up + L"\\Documents\\GitHub\\GunkDiag\\firmware\\GunkDiag\\build\\GunkDiag.ino.bin");
+      app1Cands.push_back(up + L"\\Documents\\GitHub\\GunkDiag\\firmware\\GunkArcade_GPL\\build\\GunkArcade_GPL.ino.bin");
+    }
   }
   for (const auto &cand : cands) {
     uint64_t sz = 0;
@@ -1174,12 +1196,14 @@ void LocalVaultUiController::actionFlashWaveshareP4Handheld() {
       break;
     }
   }
-  if (userProf[0] != L'\0') {
-    const std::wstring c1 = std::wstring(userProf) +
-                            L"\\Documents\\GitHub\\GunkDiag\\firmware\\GunkArcade_GPL\\build\\GunkArcade_GPL.ino.bin";
+  for (const auto &c1 : app1Cands) {
     uint64_t sz1 = 0;
-    if (getFileSizeW(c1, sz1) && sz1 > 65536ULL) app1Bin = c1;
+    if (getFileSizeW(c1, sz1) && sz1 > 65536ULL) {
+      app1Bin = c1;
+      break;
+    }
   }
+  bool userExplicitlyPicked = false;
   if (appBin.empty()) {
     if (m_modalGuard) m_modalGuard(true);
     wchar_t fileBuf[MAX_PATH] = {};
@@ -1195,6 +1219,7 @@ void LocalVaultUiController::actionFlashWaveshareP4Handheld() {
     if (m_modalGuard) m_modalGuard(false);
     if (!picked) return;
     appBin = fileBuf;
+    userExplicitlyPicked = true;
   }
 
   // Verify 0xE9 ESP32-P4 app image magic (chip_id == 18 @ byte 12) and reject 0x0 merged images
@@ -1210,10 +1235,34 @@ void LocalVaultUiController::actionFlashWaveshareP4Handheld() {
     return;
   }
 
-  // Discover esptool.exe under %LOCALAPPDATA%\Arduino15\packages\esp32\tools\esptool_py\*\esptool.exe
+  // Always confirm exact firmware binary path(s) before flashing ESP32-P4 (Audit 2.6)
+  if (!userExplicitlyPicked) {
+    std::wstring confirmMsg = L"Flash Waveshare ESP32-P4 3.5\" Handheld on " + target.comPort +
+                              L" (preserving nvs, spiffs & sec_nvs)?\n\nApp0 (0x10000):\n  " + appBin;
+    if (!app1Bin.empty()) {
+      confirmMsg += L"\n\nApp1 Arcade (0x650000):\n  " + app1Bin;
+    }
+    if (m_modalGuard) m_modalGuard(true);
+    const int ans = MessageBoxW(m_hwnd, confirmMsg.c_str(), L"Confirm ESP32-P4 Firmware Flash",
+                                MB_YESNO | MB_ICONQUESTION);
+    if (m_modalGuard) m_modalGuard(false);
+    if (ans != IDYES) return;
+  }
+
+  // Discover bundled esptool.exe next to Suite first, then %LOCALAPPDATA%\Arduino15\...
   std::wstring esptoolExe;
+  for (const std::wstring &bundled : {gunk_vtis::getWindowsExeDirW() + L"\\esptool.exe",
+                                      gunk_vtis::getWindowsExeDirW() + L"\\tools\\esptool.exe"}) {
+    uint64_t bsz = 0;
+    if (getFileSizeW(bundled, bsz) && bsz > 1024ULL) {
+      esptoolExe = bundled;
+      break;
+    }
+  }
   wchar_t localApp[MAX_PATH] = {};
-  if (GetEnvironmentVariableW(L"LOCALAPPDATA", localApp, MAX_PATH) > 0) {
+  if (esptoolExe.empty() &&
+      SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, localApp)) &&
+      localApp[0] != L'\0') {
     std::wstring root = std::wstring(localApp) + L"\\Arduino15\\packages\\esp32\\tools\\esptool_py";
     WIN32_FIND_DATAW ffd = {};
     HANDLE hf = FindFirstFileW((root + L"\\*").c_str(), &ffd);
@@ -2293,7 +2342,7 @@ float LocalVaultUiController::renderTab(Gdiplus::Graphics &g,
               Gdiplus::RectF(cx + S(12), cy + S(6), cw - S(24), S(20)), COL_TEXT_PRIMARY);
       wchar_t flagsLine[240];
       swprintf(flagsLine, 240,
-               L"3x256x13 Multi-VIN Tables: %ls   \u2022   GMLAN Channels: %u   \u2022   68k 0xFF01 Solver: %ls   \u2022   Tech 2 SAS: %ls",
+               L"3x256x13 Multi-VIN Tables: %ls   \u2022   GMLAN Channels: %u   \u2022   68k 0xFF01 Solver: %ls   \u2022   Card SAS: %ls",
                vs.has_step_tables ? L"YES" : L"NO",
                (unsigned)vs.channel_count,
                vs.has_68k_const ? L"YES" : L"DEFAULT",

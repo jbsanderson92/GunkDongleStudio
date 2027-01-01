@@ -534,7 +534,7 @@ static const VbatPresetOption kVbatPresets[8] = {
   {L"200k/10k [21.00x]",                  200UL, 10UL, 21000UL},
   {L"150k/10k [16.00x]",                  150UL, 10UL, 16000UL},
   {L"100k/10k [11.00x]",                  100UL, 10UL, 11000UL},
-  {L"100k/22k [5.55x Legacy]",            100UL, 22UL,  5545UL},
+  {L"100k/22k [5.55x Legacy - 3.3V Zener Req]", 100UL, 22UL, 5545UL},
   {L"Custom R1/R2",                         0UL,  0UL,     0UL},
 };
 
@@ -719,8 +719,13 @@ void actionLaunchGunk68KTech2() {
     std::wstring bootMsg;
     (void)gunk68k_vm::bootWorkingCardFromVault(&bootMsg);
   }
+  const auto wsNow = workspace_prep::getCachedGunk68kWorkspaceAudit(true);
   if (freshImport && !vaultBanner.empty()) {
     gunk68k_vm::postOverlayToast(vaultBanner, 5000.0);
+  } else if (wsNow.card_only_mode) {
+    gunk68k_vm::postOverlayToast(
+        L"Card-only couch-boot active \u2014 import calibrations & security in Settings before ECU programming.",
+        5000.0);
   }
   gunk68k_vm::startInteractiveWorkerThread();
   if (g_app.hwnd) {
@@ -2672,16 +2677,20 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
                            COL_TEAL);
                });
 
-    const auto wsRep = workspace_prep::verifyGunk68kWorkspaceReady();
+    const auto wsRep = workspace_prep::getCachedGunk68kWorkspaceAudit(false);
+    const wchar_t *vaultBtnLbl = wsRep.ready
+        ? L"Internal Backup Vault: READY [\u2713]"
+        : (wsRep.boot_ready ? L"Backup Vault: CARD-ONLY [\u2713]" : L"Import Original Backup Vault...");
     drawButton(g, fSubBold.get(), Gdiplus::RectF(marginX + S(8) + 3.0f * (cW + gap), r2Y, cW, S(36)),
-               wsRep.ready ? L"Internal Backup Vault: READY [\u2713]" : L"Import Original Backup Vault...",
-               wsRep.ready ? COL_DIAG_BLUE_BG : COL_AMBER_BG,
-               wsRep.ready ? COL_DIAG_BLUE    : COL_AMBER,
+               vaultBtnLbl,
+               wsRep.ready ? COL_DIAG_BLUE_BG : (wsRep.boot_ready ? COL_CYAN_BG : COL_AMBER_BG),
+               wsRep.ready ? COL_DIAG_BLUE    : (wsRep.boot_ready ? COL_TEAL    : COL_AMBER),
                COL_TEXT_PRIMARY, false, true, []() {
                  g_app.inModalDialog = true;
                  std::wstring banner;
                  const bool ok = workspace_prep::runSmartFirstLaunchVaultFlow(g_app.hwnd, g_app.scale, true, true, &banner, nullptr);
                  g_app.inModalDialog = false;
+                 workspace_prep::invalidateGunk68kWorkspaceCache();
                  if (ok) setStatus(banner, COL_EMERALD);
                  InvalidateRect(g_app.hwnd, nullptr, FALSE);
                });
@@ -2691,11 +2700,12 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
     const float halfW = (contentW - S(16) - gap) * 0.5f;
     drawButton(g, fSubBold.get(), Gdiplus::RectF(marginX + S(8), r3Y, halfW, S(36)),
                L"Restore Virtual Card From Internal Original Backup",
-               COL_EMERALD_BG, COL_EMERALD, COL_TEXT_PRIMARY, false, wsRep.ready, []() {
+               COL_EMERALD_BG, COL_EMERALD, COL_TEXT_PRIMARY, false, (wsRep.ready || wsRep.boot_ready), []() {
                  std::wstring msg;
                  const bool ok = gunk68k_vm::isVmBootedAndRunning()
                                      ? gunk68k_vm::restoreVirtualCardAndReboot(&msg)
                                      : workspace_prep::restoreWorkingCardFromOriginalVault(&msg);
+                 workspace_prep::invalidateGunk68kWorkspaceCache();
                  setStatus(msg, ok ? COL_EMERALD : COL_DANGER);
                  InvalidateRect(g_app.hwnd, nullptr, FALSE);
                });
@@ -2706,6 +2716,7 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
                  std::wstring banner;
                  const bool ok = workspace_prep::runSmartFirstLaunchVaultFlow(g_app.hwnd, g_app.scale, true, true, &banner, nullptr);
                  g_app.inModalDialog = false;
+                 workspace_prep::invalidateGunk68kWorkspaceCache();
                  if (!banner.empty()) setStatus(banner, ok ? COL_EMERALD : COL_AMBER);
                  InvalidateRect(g_app.hwnd, nullptr, FALSE);
                });

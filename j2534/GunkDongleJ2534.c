@@ -1017,7 +1017,8 @@ long __stdcall PassThruWriteMsgs(unsigned long ChannelID, PASSTHRU_MSG *pMsg,
     uint16_t reason = 0;
     DWORD rpc_wait;
     unsigned long min_sz = dch->is_kline ? 1UL : (dch->is_isotp ? 5UL : 4UL);
-    unsigned long max_sz = dch->is_kline ? 298UL : (dch->is_isotp ? 4128UL : 12UL);
+    /* Classic ISO 15765-2 12-bit FF_DL supports at most 4095 PDU bytes (+ 4-byte CAN ID = 4099) */
+    unsigned long max_sz = dch->is_kline ? 298UL : (dch->is_isotp ? 4099UL : 12UL);
 
     if (pMsg[idx].DataSize < min_sz || pMsg[idx].DataSize > max_sz) {
       set_err("Invalid PASSTHRU_MSG DataSize for channel protocol");

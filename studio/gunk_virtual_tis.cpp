@@ -1,5 +1,5 @@
 /*
- * GunkSuite(TM) - Shared Portable Offline Virtual TIS, Auto-SAS & Standalone Programmer Engine
+ * GunkSuite(TM) - Shared Portable Offline Security Engine, Auto-SAS & Standalone Programmer
  * Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC.
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
@@ -1154,7 +1154,7 @@ bool authorizeOfflineSsa714(uint8_t ssa714[kTech2SsaRecordBytes],
   outSummary = inspectSsaRecord714(ssa714);
   outSummary.granted = (total > 0U && solved == total);
   if (outSummary.granted) {
-    outSummary.detail = "Security Access Granted (Offline Virtual TIS)";
+    outSummary.detail = "Security Access Granted (Offline Security Engine)";
   }
   return outSummary.granted;
 }
@@ -4457,6 +4457,8 @@ std::wstring utf8ToWideStr(const std::string &s) {
 
 static void createDirRecursiveW(const std::wstring &dir) {
   if (dir.empty()) return;
+  const int rc = SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+  if (rc == ERROR_SUCCESS || rc == ERROR_ALREADY_EXISTS) return;
   size_t pos = 0U;
   while ((pos = dir.find_first_of(L"\\/", pos + 1U)) != std::wstring::npos) {
     const std::wstring sub = dir.substr(0U, pos);
@@ -4502,6 +4504,11 @@ std::wstring getWindowsGunkSuiteRootDir(bool createDirs) {
   if (!SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, localApp)) ||
       localApp[0] == L'\0') {
     GetEnvironmentVariableW(L"LOCALAPPDATA", localApp, MAX_PATH);
+  }
+  if (localApp[0] == L'\0') {
+    std::wstring fallback = getWindowsExeDirW() + L"\\GunkSuite";
+    if (createDirs) createDirRecursiveW(fallback);
+    return fallback;
   }
   std::wstring root = std::wstring(localApp) + L"\\GunkSuite";
   if (createDirs) createDirRecursiveW(root);
@@ -4738,10 +4745,10 @@ bool buildPortableSuiteZip(const std::wstring &outZipPath, bool cleanShareable, 
     return {};
   };
 
-  const std::wstring suiteExe = findCompanion(L"DongleSuite93BLS.exe", L"GunkDongleStudio.exe");
-  if (suiteExe.empty() || !zipAddDiskFileEntry(fp, entries, suiteExe, "DongleSuite93BLS.exe")) {
+  const std::wstring suiteExe = findCompanion(L"GunkDongleSuite_9440.exe", L"DongleSuite93BLS.exe");
+  if (suiteExe.empty() || !zipAddDiskFileEntry(fp, entries, suiteExe, "GunkDongleSuite_9440.exe")) {
     std::fclose(fp);
-    outSummary = L"DongleSuite93BLS.exe not found alongside build/dist folder.";
+    outSummary = L"GunkDongleSuite_9440.exe not found alongside build/dist folder.";
     return false;
   }
 
@@ -4772,8 +4779,8 @@ bool buildPortableSuiteZip(const std::wstring &outZipPath, bool cleanShareable, 
   }
 
   static constexpr char kPortableNote[] =
-      "Gunk Dongle 9-3NG & BLS Suite — Portable Mode Active\r\n"
-      "Because 'portable_data/' sits beside DongleSuite93BLS.exe and Gunk68K.exe,\r\n"
+      "Gunk Dongle Suite (9440 & 9460 Platform Edition) — Portable Mode Active\r\n"
+      "Because 'portable_data/' sits beside GunkDongleSuite_9440.exe and Gunk68K.exe,\r\n"
       "all Background Calibrator calibration caches, working 68K .cow overlays, offline $27\r\n"
       "security vaults, and 512 B 93LC66A EEPROM backups stay inside this folder.\r\n";
   (void)zipAddBufferEntry(fp, entries, "portable_data/PORTABLE_README.txt",

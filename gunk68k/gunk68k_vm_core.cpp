@@ -1306,6 +1306,7 @@ struct SharedVmState {
   std::atomic<bool> running{false};
   std::atomic<bool> stop_thread{false};
   std::atomic<bool> worker_paused_ack{true};
+  std::mutex        worker_step_mtx;
   std::thread       worker_thread;
   std::atomic<uint32_t> dbg_pc{0U};
 
@@ -2321,11 +2322,14 @@ void interactiveWorkerLoop() {
     g_vm.worker_paused_ack.store(false);
     (void)lastResetGen;
 
-    // Target ~16.78 MHz real MC68332 clock (~280k cycles per 16 ms frame; run ~140k per 4 ms tick)
-    for (int burst = 0; burst < 6 && g_vm.running.load(); ++burst) {
-      const double nowMs   = gd_studio::qpcNowMs();
-      const uint64_t nowUs = static_cast<uint64_t>(nowMs * 1000.0);
-      stepDualCpuIteration(candiCycles, nowUs, nowMs);
+    {
+      std::lock_guard<std::mutex> stepLk(g_vm.worker_step_mtx);
+      // Target ~16.78 MHz real MC68332 clock (~280k cycles per 16 ms frame; run ~140k per 4 ms tick)
+      for (int burst = 0; burst < 6 && g_vm.running.load(); ++burst) {
+        const double nowMs   = gd_studio::qpcNowMs();
+        const uint64_t nowUs = static_cast<uint64_t>(nowMs * 1000.0);
+        stepDualCpuIteration(candiCycles, nowUs, nowMs);
+      }
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
@@ -2334,9 +2338,8 @@ void interactiveWorkerLoop() {
 
 void pauseWorkerAndWait() {
   g_vm.running.store(false);
-  for (int i = 0; i < 60 && !g_vm.worker_paused_ack.load(); ++i) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(3));
-  }
+  std::lock_guard<std::mutex> stepLk(g_vm.worker_step_mtx);
+  g_vm.worker_paused_ack.store(true);
 }
 
 int getPngEncoderClsid(CLSID *pClsid) {
@@ -2383,6 +2386,7 @@ bool bootWorkingCardFromVault(std::wstring *outStatusMsg,
 
   std::wstring banner;
   (void)gd_studio::workspace_prep::runSmartFirstLaunchVaultFlow(nullptr, 1.0f, false, false, &banner, nullptr);
+  gd_studio::workspace_prep::ensureGunk68kWorkingFilesFromOriginals();
   const auto ws = gd_studio::workspace_prep::verifyGunk68kWorkspaceReady();
 
   std::wstring useWorkBin = ws.work_card_path;

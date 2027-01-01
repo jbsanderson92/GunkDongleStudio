@@ -17,6 +17,13 @@
 #include "gunk_fw_patches.h"
 
 #if defined(_WIN32)
+  #ifndef WIN32_LEAN_AND_MEAN
+    #define WIN32_LEAN_AND_MEAN
+  #endif
+  #ifndef NOMINMAX
+    #define NOMINMAX
+  #endif
+  #include <windows.h>
   #include <filesystem>
 #elif defined(__has_include)
   #if __has_include(<filesystem>) && !defined(ARDUINO)
@@ -31,6 +38,23 @@
 namespace gunk_gpack {
 
 namespace {
+
+static FILE *gpFopenUtf8(const char *pathUtf8, const char *mode) {
+  if (!pathUtf8 || !mode) return nullptr;
+#if defined(_WIN32)
+  const int n = MultiByteToWideChar(CP_UTF8, 0, pathUtf8, -1, nullptr, 0);
+  if (n <= 0) return nullptr;
+  std::wstring wpath(static_cast<size_t>(n - 1), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, pathUtf8, -1, wpath.data(), n);
+  wchar_t wmode[8]{};
+  for (int i = 0; mode[i] != '\0' && i < 7; ++i) {
+    wmode[i] = static_cast<wchar_t>(static_cast<unsigned char>(mode[i]));
+  }
+  return _wfopen(wpath.c_str(), wmode);
+#else
+  return std::fopen(pathUtf8, mode);
+#endif
+}
 
 inline uint16_t rdLe16(const uint8_t *p) {
   return static_cast<uint16_t>(static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8U));
@@ -606,7 +630,7 @@ bool GpackReader::openStdioFile(const char *pathUtf8, bool verifyPoolSha256, std
     if (outErr) *outErr = "Empty .gpack file path.";
     return false;
   }
-  FILE *fp = std::fopen(pathUtf8, "rb");
+  FILE *fp = gpFopenUtf8(pathUtf8, "rb");
   if (!fp) {
     if (outErr) *outErr = std::string("Cannot open .gpack file: ") + pathUtf8;
     return false;
@@ -627,7 +651,7 @@ bool GpackReader::openStdioFile(const char *pathUtf8, bool verifyPoolSha256, std
   return openCustom(
       static_cast<uint32_t>(sz),
       [savedPath](uint32_t off, uint8_t *dst, size_t n) -> bool {
-        FILE *f = std::fopen(savedPath.c_str(), "rb");
+        FILE *f = gpFopenUtf8(savedPath.c_str(), "rb");
         if (!f) return false;
         const bool ok = (std::fseek(f, static_cast<long>(off), SEEK_SET) == 0) &&
                         (std::fread(dst, 1U, n, f) == n);
@@ -1298,7 +1322,7 @@ bool compileGpackFromLocalTisDirectory(const std::string &rootDirUtf8,
       continue;
     }
 
-    FILE *fp = std::fopen(it->path().u8string().c_str(), "rb");
+    FILE *fp = gpFopenUtf8(it->path().u8string().c_str(), "rb");
     if (!fp) continue;
     std::fseek(fp, 0, SEEK_END);
     const long fsz = std::ftell(fp);

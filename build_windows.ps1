@@ -54,7 +54,7 @@ if (-not (Get-Command "x86_64-w64-mingw32-g++.exe" -ErrorAction SilentlyContinue
     }
 }
 
-Write-Host "[1/6] Building clean-room 32-bit ISO 22900-2 v2.2.0 Tech2Win D-PDU driver (GunkDongleDPDU.dll)..."
+Write-Host "[1/7] Building clean-room 32-bit ISO 22900-2 v2.2.0 D-PDU driver (Tech2Win-compatible, GunkDongleDPDU.dll)..."
 & i686-w64-mingw32-windres.exe "$DpduDir\GunkDongleDPDU.rc" -O coff -o "$BuildDir\dpdu_res.o"
 if ($LASTEXITCODE -ne 0) { throw "i686 dpdu windres failed" }
 
@@ -208,6 +208,12 @@ try {
     -o "$BuildDir\Gunk68K.exe"
 if ($LASTEXITCODE -ne 0) { throw "Gunk68K.exe build failed" }
 Copy-Item "$BuildDir\Gunk68K.exe" "$DistDir\Gunk68K.exe" -Force
+if (Test-Path "$RepoRoot\THIRD_PARTY_NOTICES.md") {
+    Copy-Item "$RepoRoot\THIRD_PARTY_NOTICES.md" "$DistDir\THIRD_PARTY_NOTICES.md" -Force
+}
+if (Test-Path "$RepoRoot\LICENSE.md") {
+    Copy-Item "$RepoRoot\LICENSE.md" "$DistDir\LICENSE.md" -Force
+}
 
 Get-ChildItem $BuildDir, $DistDir -File | Where-Object { $_.Extension -in @(".exe", ".dll") } | Select-Object Name, Length | Format-Table -AutoSize
 Write-Host "[SUCCESS] Built GunkDongleSuite_9440.exe, Gunk68K.exe, GunkDongleSuite_9440_Setup_v3.0.0.exe, GunkDongleJ2534.dll, GunkDongleDPDU.dll, and GunkDongleJ2534Probe32.exe cleanly."

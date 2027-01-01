@@ -49,11 +49,20 @@ struct StandaloneApp {
   gd_studio::DongleSession              session;
   std::vector<gunk68k_vm::PanelHitBox>  hits;
   std::atomic<bool>                     stopHotPlug{false};
+  std::atomic<bool>                     manualConnectReq{false};
+  std::atomic<bool>                     connectingNow{false};
+  HANDLE                                hWakeHotPlug = nullptr;
   std::thread                           hotPlugThread;
 } g_ui;
 
 bool tryConnectDongleOnce(bool userClicked) {
+  if (g_ui.stopHotPlug.load()) return false;
   if (g_ui.session.isConnected()) return true;
+  bool expected = false;
+  if (!g_ui.connectingNow.compare_exchange_strong(expected, true)) return false;
+  struct BusyReset {
+    ~BusyReset() { g_ui.connectingNow.store(false); }
+  } busyGuard;
 
   if (g_ui.wantBleMode) {
     uint64_t btAddr = 0ULL;
@@ -100,17 +109,28 @@ bool tryConnectDongleOnce(bool userClicked) {
       gunk68k_vm::postOverlayToast(L"Hot-Attached to GunkDong over Windows Bluetooth LE!", 3500.0);
       return true;
     }
+    if (userClicked && !bleErr.empty()) {
+      gunk68k_vm::postOverlayToast(bleErr, 4200.0);
+    }
+  } else if (userClicked) {
+    gunk68k_vm::postOverlayToast(L"GunkDong not found on " + g_ui.reqPort + L" \u2014 check USB-C or close other host apps.", 4000.0);
   }
   return false;
 }
 
 void hotPlugWatcherLoop() {
   while (!g_ui.stopHotPlug.load()) {
+    const bool manual = g_ui.manualConnectReq.exchange(false);
     if (!g_ui.session.isConnected()) {
-      (void)tryConnectDongleOnce(false);
+      (void)tryConnectDongleOnce(manual);
     }
-    for (int i = 0; i < 25 && !g_ui.stopHotPlug.load(); ++i) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    if (g_ui.stopHotPlug.load()) break;
+    if (g_ui.hWakeHotPlug) {
+      WaitForSingleObject(g_ui.hWakeHotPlug, 2500U);
+    } else {
+      for (int i = 0; i < 25 && !g_ui.stopHotPlug.load(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      }
     }
   }
 }
@@ -153,7 +173,9 @@ LRESULT CALLBACK Gunk68kWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
               } else {
                 g_ui.wantBleMode = false;
                 g_ui.reqPort.clear();
-                (void)tryConnectDongleOnce(true);
+                g_ui.manualConnectReq.store(true);
+                if (g_ui.hWakeHotPlug) SetEvent(g_ui.hWakeHotPlug);
+                gunk68k_vm::postOverlayToast(L"Scanning for GunkDong (USB-C / Windows Bluetooth LE)...", 2400.0);
               }
             },
             g_ui.hits);
@@ -192,10 +214,15 @@ LRESULT CALLBACK Gunk68kWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DESTROY:
       KillTimer(hwnd, 1);
       g_ui.stopHotPlug.store(true);
-      if (g_ui.hotPlugThread.joinable()) g_ui.hotPlugThread.join();
+      if (g_ui.hWakeHotPlug) SetEvent(g_ui.hWakeHotPlug);
       gunk68k_vm::attachLiveDongleSession(nullptr);
-      gunk68k_vm::stopInteractiveWorkerThread();
       g_ui.session.disconnect();
+      if (g_ui.hotPlugThread.joinable()) g_ui.hotPlugThread.join();
+      if (g_ui.hWakeHotPlug) {
+        CloseHandle(g_ui.hWakeHotPlug);
+        g_ui.hWakeHotPlug = nullptr;
+      }
+      gunk68k_vm::stopInteractiveWorkerThread();
       PostQuitMessage(0);
       return 0;
   }
@@ -321,6 +348,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
   bool didFreshImport = false;
   if (!gd_studio::workspace_prep::runSmartFirstLaunchVaultFlow(
           nullptr, g_ui.scale, true, false, &firstLaunchToast, &didFreshImport)) {
+    MessageBoxW(
+        nullptr,
+        L"Gunk68K requires a 32 MB (33,554,432-byte) PCMCIA card image and a 256 KB (262,144-byte) "
+        L"MC68332 boot flash file to start.\n\n"
+        L"Re-open Gunk68K or Gunk Dongle Suite and pick your 32 MB card .bin and 256 KB boot .bin "
+        L"in the First-Time File Import dialog (calibrations and security tables are optional for offline card browsing).",
+        L"Gunk68K \u2014 Card & Boot ROM Required",
+        MB_OK | MB_ICONINFORMATION);
     Gdiplus::GdiplusShutdown(gdiToken);
     return 2;
   }
@@ -338,7 +373,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
   wc.hCursor       = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
   wc.hIcon         = g_ui.hIconBig ? g_ui.hIconBig : LoadIconW(nullptr, IDI_APPLICATION);
   wc.hIconSm       = g_ui.hIconSmall ? g_ui.hIconSmall : LoadIconW(nullptr, IDI_APPLICATION);
-  wc.lpszClassName = L"Gunk68KTech2WorkstationWnd";
+  wc.lpszClassName = L"Gunk68KWorkstationWnd";
   RegisterClassExW(&wc);
 
   const int winW = static_cast<int>(1120.0f * g_ui.scale);
@@ -354,11 +389,23 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
   if (g_ui.hIconSmall) SendMessageW(g_ui.hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(g_ui.hIconSmall));
   gd_studio::ownerdraw_ui::applyImmersiveDarkWindowChrome(g_ui.hwnd);
 
-  (void)gunk68k_vm::bootWorkingCardFromVault(nullptr, importCardArg, importEpromArg);
+  std::wstring bootMsg;
+  if (!gunk68k_vm::bootWorkingCardFromVault(&bootMsg, importCardArg, importEpromArg)) {
+    MessageBoxW(g_ui.hwnd,
+                bootMsg.empty() ? L"Could not load 32 MB virtual card or 256 KB boot flash." : bootMsg.c_str(),
+                L"Gunk68K \u2014 Boot Error",
+                MB_OK | MB_ICONWARNING);
+  }
+  const auto wsNow = gd_studio::workspace_prep::getCachedGunk68kWorkspaceAudit(true);
   if (didFreshImport && !firstLaunchToast.empty()) {
     gunk68k_vm::postOverlayToast(firstLaunchToast, 5500.0);
+  } else if (wsNow.card_only_mode) {
+    gunk68k_vm::postOverlayToast(
+        L"Card-only couch-boot active \u2014 import calibrations & security in Suite Settings before ECU programming.",
+        5000.0);
   }
   gunk68k_vm::startInteractiveWorkerThread();
+  g_ui.hWakeHotPlug  = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   g_ui.hotPlugThread = std::thread(hotPlugWatcherLoop);
 
   ShowWindow(g_ui.hwnd, nCmdShow);

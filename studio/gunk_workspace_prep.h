@@ -32,6 +32,8 @@ struct Found68kCardCandidate {
 
 struct WorkspaceAuditReport {
   bool         ready              = false;
+  bool         boot_ready         = false;
+  bool         card_only_mode     = false;
   bool         work_card_ok       = false;
   bool         cow_overlay_ok     = false;
   bool         gpack_ok           = false;
@@ -81,9 +83,17 @@ std::wstring autoFind256KbEpromImage(const std::wstring &hintDir = L"");
 std::wstring autoFindSecuritySourceFile(const std::wstring &extraSearchDir = L"");
 
 // Audits %LOCALAPPDATA%\GunkSuite\vault_originals\ + tech2_work\ workspace files and SHA-256 digests.
+// Purely read-only (never creates directories or writes files during verification).
 // Set verifyFull32MbSha256=true for deterministic full-file 32 MB SHA-256 verification.
 WorkspaceAuditReport verifyGunk68kWorkspaceReady(const std::wstring &overrideRootDir = L"",
                                                  bool verifyFull32MbSha256 = false);
+
+// Read-only 5-second TTL cached workspace audit safe for 60 Hz WM_PAINT / UI rendering.
+WorkspaceAuditReport getCachedGunk68kWorkspaceAudit(bool forceRefresh = false);
+void invalidateGunk68kWorkspaceCache();
+
+// Auto-heals missing tech2_work\ working clones from vault_originals\ outside of WM_PAINT.
+void ensureGunk68kWorkingFilesFromOriginals(const std::wstring &overrideRootDir = L"");
 
 // Headless deterministic workspace & vault_originals/ builder:
 //   - Copies untouched backups into vault_originals/card/, vault_originals/calibrations/, vault_originals/security/

@@ -44,7 +44,7 @@
 #define DPDU_COP_HISTORY_LEN      64
 #define DPDU_MAX_EARLY_KLINE_RX   16
 #define DPDU_ISOTP_SLOTS          16
-#define DPDU_ISOTP_MAX_PAYLOAD    4112
+#define DPDU_ISOTP_MAX_PAYLOAD    4095
 #define DPDU_BYTEFIELD_CAP        32
 #define DPDU_DYNAMIC_CP_MAX       32
 
@@ -2209,7 +2209,10 @@ static void execute_can_sendrecv_tx(DpduCll *cll, int cop_slot) {
         UNUM32 pl_len     = tx_len - hdr_off;
         UNUM32 max_sf     = has_ext ? 6UL : 7UL;
 
-        if (pl_len <= max_sf) {
+        if (pl_len > DPDU_ISOTP_MAX_PAYLOAD) {
+          /* Classic ISO 15765-2 12-bit FF_DL max payload is 4095 bytes */
+          tx_rc = ERR_INVALID_MSG;
+        } else if (pl_len <= max_sf) {
           /* Single Frame (SF) */
           uint8_t wire[8];
           UNUM32 pos = 0;
