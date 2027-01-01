@@ -178,31 +178,54 @@ inline GunkModOptionBlock makeAccOptionBlock(bool enableAccStart,
 // 1. 05_REC (12772126AE — NEC 78K0): Dongle-Free 3x CHMSL Brake Strobe
 //    Verified ROM addresses:
 //      - $1A ReadDID hook:  0x38DB (9A 58 AF -> 9B 00 C2)
-//      - $3B WriteDID hook: 0x3E64 (after $27 security gate 31 63 26 03 9B 59 41)
-//      - Output muxer hook: 0xB4D2 (B1 B3 B5 4B 27 -> 9A 00 C3 00 00)
-//      - Clean 0xFF Flash Cave: 0xC160..0xC3FF (inside 10,881 B 0xFF cave)
+//      - $3B WriteDID hook: 0x3E65 (5B exact boundary after 31 63 26 03 9B 59 41: 9A 58 AF 5D 0C -> 9B 90 C2 00 00)
+//      - Output muxer hook: 0xB4D2 (B1 B3 B5 4B 27 -> 9B 10 C3 00 00)
+//      - Clean 0xFF Flash Cave: 0xC160..0xC47F (inside 10,881 B 0xFF cave)
 //      - Untouched SRAM Cave:   0xFBA0..0xFBBF (32 B verified 0 refs)
 // =============================================================================
 namespace rec_78k0 {
 
-static constexpr size_t kRomOff1aHook   = 0x38DBU - 0x2900U;
-static constexpr size_t kRomOff3bHook   = 0x3E64U - 0x2900U;
-static constexpr size_t kRomOffOutHook  = 0xB4D2U - 0x2900U;
-static constexpr size_t kCaveOptOff     = 0xC160U - 0x2900U;
-static constexpr size_t kCave1aOff      = 0xC200U - 0x2900U;
-static constexpr size_t kCave3bOff      = 0xC290U - 0x2900U;
-static constexpr size_t kCaveChmslOff   = 0xC310U - 0x2900U;
-static constexpr size_t kCaveSpanEndOff = 0xC400U - 0x2900U;
+static constexpr size_t kRomOff1aHook     = 0x38DBU - 0x2900U;
+static constexpr size_t kRomOff3bPre62    = 0x3E62U - 0x2900U; // 9B 59 41 (BR !0x4159) + 5B hook @ 0x3E65 + AD 03 @ 0x3E6A
+static constexpr size_t kRomOff3bHook     = 0x3E65U - 0x2900U; // Exact 5-byte instruction boundary (CALL !0xAF58; AND A,#0x0C)
+static constexpr size_t kRomOffOutHook    = 0xB4D2U - 0x2900U;
+static constexpr size_t kCaveOptOff       = 0xC160U - 0x2900U; // 0xC160..0xC16F (16 B)
+static constexpr size_t kCave1aOff        = 0xC200U - 0x2900U; // 0xC200..0xC246 (71 B)
+static constexpr size_t kCave3bOff        = 0xC290U - 0x2900U; // 0xC290..0xC2BF (48 B)
+static constexpr size_t kCaveChmslOff     = 0xC310U - 0x2900U; // 0xC310..0xC37D (110 B)
+static constexpr size_t kCaveSpanEndOff   = 0xC480U - 0x2900U; // Verified pure 0xFF through 0xC4FF
 
 static constexpr uint8_t kStock1a_38DB[3]  = {0x9AU, 0x58U, 0xAFU};
 static constexpr uint8_t kPatch1a_38DB[3]  = {0x9BU, 0x00U, 0xC2U}; // BR !0xC200
 
+static constexpr uint8_t kStock3bRegion_3E62[10] = {
+  0x9BU, 0x59U, 0x41U,             // 0x3E62: BR !0x4159 (untouched by 5B hook @ 0x3E65)
+  0x9AU, 0x58U, 0xAFU, 0x5DU, 0x0CU, // 0x3E65: CALL !0xAF58; AND A, #0x0C (5B hook site)
+  0xADU, 0x03U                     // 0x3E6A: BZ +3
+};
+
 static constexpr uint8_t kStockOut_B4D2[5] = {0xB1U, 0xB3U, 0xB5U, 0x4BU, 0x27U};
 static constexpr uint8_t kPatchOut_B4D2[5] = {0x9BU, 0x10U, 0xC3U, 0x00U, 0x00U}; // BR !0xC310; NOP; NOP (5B exact boundary before 0xB4D7 8E FB FC!)
 
-inline void appendMovMemToMem78k0(std::vector<uint8_t> &c, uint16_t src, uint16_t dst) {
-  c.push_back(0x8EU); c.push_back((uint8_t)(src & 0xFFU)); c.push_back((uint8_t)(src >> 8));
-  c.push_back(0x9EU); c.push_back((uint8_t)(dst & 0xFFU)); c.push_back((uint8_t)(dst >> 8));
+// Compact 20-byte NEC 78K0 16-byte memory copy loop (preserves BC, DE, HL; clobbers only A):
+//   B3                   PUSH BC
+//   B5                   PUSH DE
+//   B7                   PUSH HL
+//   16 <src_lo> <src_hi> MOVW HL, #src
+//   14 <dst_lo> <dst_hi> MOVW DE, #dst
+//   A3 10                MOV  B, #0x10
+//   87 95 86 84 8B FA    loop: MOV A,[HL]; MOV [DE],A; INCW HL; INCW DE; DBNZ B, $-6
+//   B6 B4 B2             POP  HL; POP DE; POP BC
+inline void appendCopy16Loop78k0(std::vector<uint8_t> &c, uint16_t src, uint16_t dst) {
+  const uint8_t seq[20] = {
+    0xB3U, 0xB5U, 0xB7U,
+    0x16U, static_cast<uint8_t>(src & 0xFFU), static_cast<uint8_t>(src >> 8U),
+    0x14U, static_cast<uint8_t>(dst & 0xFFU), static_cast<uint8_t>(dst >> 8U),
+    0xA3U, 0x10U,
+    0x87U, 0x95U, 0x86U, 0x84U, 0x8BU, 0xFAU,
+    0xB6U, 0xB4U, 0xB2U
+  };
+  c.insert(c.end(), seq, seq + sizeof(seq));
 }
 
 inline void buildRec1aCave(std::vector<uint8_t> &c) {
@@ -217,18 +240,14 @@ inline void buildRec1aCave(std::vector<uint8_t> &c) {
     // is_f7: ensure SRAM 0xFBB0 init tag == 0xA5; if not, seed 0xFBA0..0xFBAF from 0xC160..0xC16F
     0x8EU, 0xB0U, 0xFBU,       // MOV A, !0xFBB0
     0x4DU, 0xA5U,              // CMP A, #0xA5
-    0xADU, 0x65U               // BZ  +101 -> copy_out (16*6 + 5 = 101)
+    0xADU, 0x19U               // BZ  +25 -> copy_out (20B copy loop + 5B mark = 25)
   };
   c.insert(c.end(), hdr, hdr + sizeof(hdr));
-  for (uint16_t i = 0; i < 16U; ++i) {
-    appendMovMemToMem78k0(c, (uint16_t)(0xC160U + i), (uint16_t)(0xFBA0U + i));
-  }
+  appendCopy16Loop78k0(c, 0xC160U, 0xFBA0U);
   const uint8_t mark[] = {0xA1U, 0xA5U, 0x9EU, 0xB0U, 0xFBU}; // MOV A, #0xA5; MOV !0xFBB0, A
   c.insert(c.end(), mark, mark + sizeof(mark));
   // copy_out: copy 0xFBA0..0xFBAF -> 0xF078..0xF087, set saddr 0x4A = 0x10, BR !0x3B04
-  for (uint16_t i = 0; i < 16U; ++i) {
-    appendMovMemToMem78k0(c, (uint16_t)(0xFBA0U + i), (uint16_t)(0xF078U + i));
-  }
+  appendCopy16Loop78k0(c, 0xFBA0U, 0xF078U);
   const uint8_t tail[] = {
     0x11U, 0x4AU, 0x10U,       // MOV 0xFE4A, #0x10 (16-byte DID payload)
     0x9BU, 0x04U, 0x3BU        // BR  !0x3B04 ($1A positive response epilogue)
@@ -236,25 +255,24 @@ inline void buildRec1aCave(std::vector<uint8_t> &c) {
   c.insert(c.end(), tail, tail + sizeof(tail));
 }
 
-inline void buildRec3bCave(const uint8_t orig6[6], std::vector<uint8_t> &c) {
+inline void buildRec3bCave(const uint8_t orig5[5], std::vector<uint8_t> &c) {
   c.clear();
-  // Check !0xF077 == 0xF7; if not, execute replaced 6 bytes & BR !0x3E6A
+  // Check !0xF077 == 0xF7; if not, execute replaced 5 bytes (CALL !0xAF58; AND A,#0x0C, preserving Z!) & BR !0x3E6A
   const uint8_t hdr[] = {
     0x8EU, 0x77U, 0xF0U,       // MOV A, !0xF077
     0x4DU, 0xF7U,              // CMP A, #0xF7
-    0xADU, 0x09U               // BZ  +9 -> is_f7
+    0xADU, 0x08U               // BZ  +8 -> is_f7 (5B orig5 + 3B BR !0x3E6A = 8)
   };
   c.insert(c.end(), hdr, hdr + sizeof(hdr));
-  c.insert(c.end(), orig6, orig6 + 6U);
-  c.push_back(0x9BU); c.push_back(0x6AU); c.push_back(0x3EU); // BR !0x3E6A
-  // is_f7: copy !0xF078..0xF087 -> !0xFBA0..0xFBAF, mark !0xFBB0 = 0xA5, set !0xF076 = 0x7B, BR !0x414B
-  for (uint16_t i = 0; i < 16U; ++i) {
-    appendMovMemToMem78k0(c, (uint16_t)(0xF078U + i), (uint16_t)(0xFBA0U + i));
-  }
+  c.insert(c.end(), orig5, orig5 + 5U);
+  c.push_back(0x9BU); c.push_back(0x6AU); c.push_back(0x3EU); // BR !0x3E6A (AD 03 = BZ +3)
+  // is_f7: copy !0xF078..0xF087 -> !0xFBA0..0xFBAF, mark !0xFBB0 = 0xA5, set !0xF076 = 0x7B, BR !0x4147
+  // (0x4147: CALL !0x598E sets 2B resp len !0xFB0E=2, then falls into 0x414A: MOV A,!0xF076; CMP A,#0x7B)
+  appendCopy16Loop78k0(c, 0xF078U, 0xFBA0U);
   const uint8_t tail[] = {
     0xA1U, 0xA5U, 0x9EU, 0xB0U, 0xFBU, // MOV !0xFBB0, #0xA5
     0xA1U, 0x7BU, 0x9EU, 0x76U, 0xF0U, // MOV !0xF076, #0x7B (positive $3B response)
-    0x9BU, 0x4BU, 0x41U                // BR  !0x414B ($3B response epilogue)
+    0x9BU, 0x47U, 0x41U                // BR  !0x4147 (exact $3B positive response epilogue boundary!)
   };
   c.insert(c.end(), tail, tail + sizeof(tail));
 }
@@ -269,12 +287,10 @@ inline void buildRecChmslCave(const uint8_t orig5[5], std::vector<uint8_t> &c) {
   const uint8_t chkInit[] = {
     0x8EU, 0xB0U, 0xFBU, // MOV A, !0xFBB0
     0x4DU, 0xA5U,        // CMP A, #0xA5
-    0xADU, 0x65U         // BZ  +101 -> after_init (16 * 6 + 5 = 101)
+    0xADU, 0x19U         // BZ  +25 -> after_init (20B copy loop + 5B mark = 25)
   };
   c.insert(c.end(), chkInit, chkInit + sizeof(chkInit));
-  for (uint16_t i = 0; i < 16U; ++i) {
-    appendMovMemToMem78k0(c, (uint16_t)(0xC160U + i), (uint16_t)(0xFBA0U + i));
-  }
+  appendCopy16Loop78k0(c, 0xC160U, 0xFBA0U);
   const uint8_t markInit[] = {0xA1U, 0xA5U, 0x9EU, 0xB0U, 0xFBU};
   c.insert(c.end(), markInit, markInit + sizeof(markInit));
 
@@ -336,20 +352,12 @@ inline bool buildPatchedRec12772126Ae(const std::vector<uint8_t> &inGbf,
 
   std::vector<uint8_t> stock = inGbf;
   uint8_t *srom = stock.data() + 20U;
-  // Normalize back to canonical stock if input was previously Gunk-patched (handles 5-byte & prior 6-byte 0xB4D2 hooks)
-  static constexpr uint8_t kStock3b_3E64[6] = {0x8EU, 0x77U, 0xF0U, 0x16U, 0x52U, 0x41U};
+  // Normalize back to canonical stock if input was previously Gunk-patched
+  // (handles both new 5-byte 0x3E65 hook and any prior 6-byte 0x3E64 / 0xB4D2 hooks!)
   if (memcmp(srom + rec_78k0::kRomOff1aHook, rec_78k0::kPatch1a_38DB, 3U) == 0) {
     memcpy(srom + rec_78k0::kRomOff1aHook, rec_78k0::kStock1a_38DB, 3U);
-    if (srom[rec_78k0::kCave3bOff + 7U] != 0xFFU) {
-      memcpy(srom + rec_78k0::kRomOff3bHook, srom + rec_78k0::kCave3bOff + 7U, 6U);
-    } else {
-      memcpy(srom + rec_78k0::kRomOff3bHook, kStock3b_3E64, 6U);
-    }
-    if (srom[rec_78k0::kCaveChmslOff] != 0xFFU) {
-      memcpy(srom + rec_78k0::kRomOffOutHook, srom + rec_78k0::kCaveChmslOff, 5U);
-    } else {
-      memcpy(srom + rec_78k0::kRomOffOutHook, rec_78k0::kStockOut_B4D2, 5U);
-    }
+    memcpy(srom + rec_78k0::kRomOff3bPre62, rec_78k0::kStock3bRegion_3E62, sizeof(rec_78k0::kStock3bRegion_3E62));
+    memcpy(srom + rec_78k0::kRomOffOutHook, rec_78k0::kStockOut_B4D2, 5U);
     if (srom[rec_78k0::kRomOffOutHook + 5U] != 0x8EU) {
       srom[rec_78k0::kRomOffOutHook + 5U] = 0x8EU; // Restore 0xB4D7 MOV A,!0xFCFB opcode if normalizing prior 6-byte buffer
     }
@@ -372,7 +380,7 @@ inline bool buildPatchedRec12772126Ae(const std::vector<uint8_t> &inGbf,
   uint8_t *rom = outGbf.data() + 20U;
   for (size_t i = rec_78k0::kCaveOptOff; i < rec_78k0::kCaveSpanEndOff; ++i) {
     if (rom[i] != 0xFFU) {
-      outErr = L"Fail-Closed Cave Check: 05_REC code cave 0xC160..0xC3FF is not clean 0xFF!";
+      outErr = L"Fail-Closed Cave Check: 05_REC code cave 0xC160..0xC47F is not clean 0xFF!";
       return false;
     }
   }
@@ -383,13 +391,21 @@ inline bool buildPatchedRec12772126Ae(const std::vector<uint8_t> &inGbf,
   rec_78k0::buildRec3bCave(rom + rec_78k0::kRomOff3bHook, c3b);
   rec_78k0::buildRecChmslCave(rom + rec_78k0::kRomOffOutHook, cOut);
 
+  if ((rec_78k0::kCaveOptOff + sizeof(opt) > rec_78k0::kCave1aOff) ||
+      (rec_78k0::kCave1aOff + c1a.size() > rec_78k0::kCave3bOff) ||
+      (rec_78k0::kCave3bOff + c3b.size() > rec_78k0::kCaveChmslOff) ||
+      (rec_78k0::kCaveChmslOff + cOut.size() > rec_78k0::kCaveSpanEndOff)) {
+    outErr = L"Fail-Closed Cave Layout Guard: 05_REC code caves overlap!";
+    return false;
+  }
+
   memcpy(rom + rec_78k0::kCave1aOff, c1a.data(), c1a.size());
   memcpy(rom + rec_78k0::kCave3bOff, c3b.data(), c3b.size());
   memcpy(rom + rec_78k0::kCaveChmslOff, cOut.data(), cOut.size());
 
   memcpy(rom + rec_78k0::kRomOff1aHook, rec_78k0::kPatch1a_38DB, 3U);
-  const uint8_t patch3b[6] = {0x9BU, 0x90U, 0xC2U, 0x00U, 0x00U, 0x00U}; // BR !0xC290; NOPx3
-  memcpy(rom + rec_78k0::kRomOff3bHook, patch3b, 6U);
+  const uint8_t patch3b[5] = {0x9BU, 0x90U, 0xC2U, 0x00U, 0x00U}; // BR !0xC290; NOPx2 (exact 5B @ 0x3E65..0x3E69)
+  memcpy(rom + rec_78k0::kRomOff3bHook, patch3b, 5U);
   memcpy(rom + rec_78k0::kRomOffOutHook, rec_78k0::kPatchOut_B4D2, 5U);
 
   updateNec78k0InternalRomChecksum(rom);
@@ -440,21 +456,22 @@ inline bool buildPatchedBlsRec12764433Ad(const std::vector<uint8_t> &inGbf,
     }
   }
 
-  static constexpr size_t  kBlsOff1aHook  = 0x38DBU - 0x2900U;
-  static constexpr size_t  kBlsOff3bHook  = 0x3E64U - 0x2900U;
-  static constexpr size_t  kBlsOffOutHook = 0xB426U - 0x2900U;
-  static constexpr uint8_t kBlsStock1a[3] = {0x9AU, 0xACU, 0xAEU};
-  static constexpr uint8_t kBlsStock3b[6] = {0x9AU, 0xACU, 0xAEU, 0x5DU, 0x0CU, 0xADU};
+  static constexpr size_t  kBlsOff1aHook    = 0x38DBU - 0x2900U;
+  static constexpr size_t  kBlsOff3bPre62   = 0x3E62U - 0x2900U;
+  static constexpr size_t  kBlsOff3bHook    = 0x3E65U - 0x2900U; // Exact 5B boundary (CALL !0xAEAC; AND A,#0x0C)
+  static constexpr size_t  kBlsOffOutHook   = 0xB426U - 0x2900U;
+  static constexpr uint8_t kBlsStock1a[3]   = {0x9AU, 0xACU, 0xAEU};
+  static constexpr uint8_t kBlsStock3bRegion_3E62[10] = {
+    0x9BU, 0x59U, 0x41U,             // 0x3E62: BR !0x4159 (untouched)
+    0x9AU, 0xACU, 0xAEU, 0x5DU, 0x0CU, // 0x3E65: CALL !0xAEAC; AND A, #0x0C (5B hook site)
+    0xADU, 0x03U                     // 0x3E6A: BZ +3
+  };
 
   std::vector<uint8_t> stock = inGbf;
   uint8_t *srom = stock.data() + 20U;
   if (memcmp(srom + kBlsOff1aHook, rec_78k0::kPatch1a_38DB, 3U) == 0) {
     memcpy(srom + kBlsOff1aHook, kBlsStock1a, 3U);
-    if (srom[rec_78k0::kCave3bOff + 7U] != 0xFFU) {
-      memcpy(srom + kBlsOff3bHook, srom + rec_78k0::kCave3bOff + 7U, 6U);
-    } else {
-      memcpy(srom + kBlsOff3bHook, kBlsStock3b, 6U);
-    }
+    memcpy(srom + kBlsOff3bPre62, kBlsStock3bRegion_3E62, sizeof(kBlsStock3bRegion_3E62));
     memcpy(srom + kBlsOffOutHook, rec_78k0::kStockOut_B4D2, 5U);
     memset(srom + rec_78k0::kCaveOptOff, 0xFF, rec_78k0::kCaveSpanEndOff - rec_78k0::kCaveOptOff);
     updateNec78k0InternalRomChecksum(srom);
@@ -474,7 +491,7 @@ inline bool buildPatchedBlsRec12764433Ad(const std::vector<uint8_t> &inGbf,
   uint8_t *rom = outGbf.data() + 20U;
   for (size_t i = rec_78k0::kCaveOptOff; i < rec_78k0::kCaveSpanEndOff; ++i) {
     if (rom[i] != 0xFFU) {
-      outErr = L"Fail-Closed Cave Check: BLS 05_REC code cave 0xC160..0xC3FF is not clean 0xFF!";
+      outErr = L"Fail-Closed Cave Check: BLS 05_REC code cave 0xC160..0xC47F is not clean 0xFF!";
       return false;
     }
   }
@@ -484,25 +501,25 @@ inline bool buildPatchedBlsRec12764433Ad(const std::vector<uint8_t> &inGbf,
     const uint8_t hdr[] = {
       0x8EU, 0x73U, 0xF0U, 0x4DU, 0xF7U, 0xADU, 0x06U,
       0x9AU, 0xACU, 0xAEU, 0x9BU, 0xDEU, 0x38U,
-      0x8EU, 0xB0U, 0xFBU, 0x4DU, 0xA5U, 0xADU, 0x65U
+      0x8EU, 0xB0U, 0xFBU, 0x4DU, 0xA5U, 0xADU, 0x19U
     };
     c1a.insert(c1a.end(), hdr, hdr + sizeof(hdr));
-    for (uint16_t i = 0; i < 16U; ++i) rec_78k0::appendMovMemToMem78k0(c1a, (uint16_t)(0xC160U + i), (uint16_t)(0xFBA0U + i));
+    rec_78k0::appendCopy16Loop78k0(c1a, 0xC160U, 0xFBA0U);
     const uint8_t mark[] = {0xA1U, 0xA5U, 0x9EU, 0xB0U, 0xFBU};
     c1a.insert(c1a.end(), mark, mark + sizeof(mark));
-    for (uint16_t i = 0; i < 16U; ++i) rec_78k0::appendMovMemToMem78k0(c1a, (uint16_t)(0xFBA0U + i), (uint16_t)(0xF074U + i));
+    rec_78k0::appendCopy16Loop78k0(c1a, 0xFBA0U, 0xF074U);
     const uint8_t tail[] = {0x11U, 0x4AU, 0x10U, 0x9BU, 0x04U, 0x3BU};
     c1a.insert(c1a.end(), tail, tail + sizeof(tail));
   }
 
   std::vector<uint8_t> c3b;
   {
-    const uint8_t hdr[] = {0x8EU, 0x73U, 0xF0U, 0x4DU, 0xF7U, 0xADU, 0x09U};
+    const uint8_t hdr[] = {0x8EU, 0x73U, 0xF0U, 0x4DU, 0xF7U, 0xADU, 0x08U}; // BZ +8 (5B orig5 + 3B BR !0x3E6A)
     c3b.insert(c3b.end(), hdr, hdr + sizeof(hdr));
-    c3b.insert(c3b.end(), rom + kBlsOff3bHook, rom + kBlsOff3bHook + 6U);
-    c3b.push_back(0x9BU); c3b.push_back(0x6AU); c3b.push_back(0x3EU);
-    for (uint16_t i = 0; i < 16U; ++i) rec_78k0::appendMovMemToMem78k0(c3b, (uint16_t)(0xF074U + i), (uint16_t)(0xFBA0U + i));
-    const uint8_t tail[] = {0xA1U, 0xA5U, 0x9EU, 0xB0U, 0xFBU, 0xA1U, 0x7BU, 0x9EU, 0x72U, 0xF0U, 0x9BU, 0x4BU, 0x41U};
+    c3b.insert(c3b.end(), rom + kBlsOff3bHook, rom + kBlsOff3bHook + 5U);
+    c3b.push_back(0x9BU); c3b.push_back(0x6AU); c3b.push_back(0x3EU); // BR !0x3E6A
+    rec_78k0::appendCopy16Loop78k0(c3b, 0xF074U, 0xFBA0U);
+    const uint8_t tail[] = {0xA1U, 0xA5U, 0x9EU, 0xB0U, 0xFBU, 0xA1U, 0x7BU, 0x9EU, 0x72U, 0xF0U, 0x9BU, 0x47U, 0x41U};
     c3b.insert(c3b.end(), tail, tail + sizeof(tail));
   }
 
@@ -513,14 +530,22 @@ inline bool buildPatchedBlsRec12764433Ad(const std::vector<uint8_t> &inGbf,
     cOut[cOut.size() - 1U] = 0xB4U;
   }
 
+  if ((rec_78k0::kCaveOptOff + sizeof(opt) > rec_78k0::kCave1aOff) ||
+      (rec_78k0::kCave1aOff + c1a.size() > rec_78k0::kCave3bOff) ||
+      (rec_78k0::kCave3bOff + c3b.size() > rec_78k0::kCaveChmslOff) ||
+      (rec_78k0::kCaveChmslOff + cOut.size() > rec_78k0::kCaveSpanEndOff)) {
+    outErr = L"Fail-Closed Cave Layout Guard: BLS 05_REC code caves overlap!";
+    return false;
+  }
+
   memcpy(rom + rec_78k0::kCaveOptOff, &opt, sizeof(opt));
   memcpy(rom + rec_78k0::kCave1aOff, c1a.data(), c1a.size());
   memcpy(rom + rec_78k0::kCave3bOff, c3b.data(), c3b.size());
   memcpy(rom + rec_78k0::kCaveChmslOff, cOut.data(), cOut.size());
 
   memcpy(rom + kBlsOff1aHook, rec_78k0::kPatch1a_38DB, 3U);
-  const uint8_t patch3b[6] = {0x9BU, 0x90U, 0xC2U, 0x00U, 0x00U, 0x00U};
-  memcpy(rom + kBlsOff3bHook, patch3b, 6U);
+  const uint8_t patch3b[5] = {0x9BU, 0x90U, 0xC2U, 0x00U, 0x00U}; // BR !0xC290; NOPx2 (exact 5B @ 0x3E65..0x3E69)
+  memcpy(rom + kBlsOff3bHook, patch3b, 5U);
   memcpy(rom + kBlsOffOutHook, rec_78k0::kPatchOut_B4D2, 5U);
 
   updateNec78k0InternalRomChecksum(rom);
@@ -573,6 +598,10 @@ static constexpr size_t kCaveSpanEndOff = 0xDC00U - 0x2900U;
 
 static constexpr uint8_t kStock1a_385D[3] = {0x9AU, 0x30U, 0xB7U};
 static constexpr uint8_t kPatch1a_385D[3] = {0x9BU, 0x40U, 0xD9U}; // BR !0xD940
+static constexpr uint8_t kStock3bRegion_3EF5[7] = {
+  0x9AU, 0x30U, 0xB7U, 0x5DU, 0x0CU, // 0x3EF5..0x3EF9: CALL !0xB730; AND A, #0x0C (exact 5B hook site)
+  0xADU, 0x03U                       // 0x3EFA..0x3EFB: BZ +3 (preserved intact in ROM!)
+};
 
 inline void buildUec1aCave(std::vector<uint8_t> &c) {
   c.clear();
@@ -584,17 +613,13 @@ inline void buildUec1aCave(std::vector<uint8_t> &c) {
     0x9BU, 0x60U, 0x38U,       // BR  !0x3860
     0x8EU, 0xB0U, 0xFBU,       // MOV A, !0xFBB0
     0x4DU, 0xA5U,              // CMP A, #0xA5
-    0xADU, 0x65U               // BZ  +101 -> copy_out
+    0xADU, 0x19U               // BZ  +25 -> copy_out (20B copy loop + 5B mark = 25)
   };
   c.insert(c.end(), hdr, hdr + sizeof(hdr));
-  for (uint16_t i = 0; i < 16U; ++i) {
-    rec_78k0::appendMovMemToMem78k0(c, (uint16_t)(0xD920U + i), (uint16_t)(0xFBA0U + i));
-  }
+  rec_78k0::appendCopy16Loop78k0(c, 0xD920U, 0xFBA0U);
   const uint8_t mark[] = {0xA1U, 0xA5U, 0x9EU, 0xB0U, 0xFBU};
   c.insert(c.end(), mark, mark + sizeof(mark));
-  for (uint16_t i = 0; i < 16U; ++i) {
-    rec_78k0::appendMovMemToMem78k0(c, (uint16_t)(0xFBA0U + i), (uint16_t)(0xF072U + i));
-  }
+  rec_78k0::appendCopy16Loop78k0(c, 0xFBA0U, 0xF072U);
   const uint8_t tail[] = {
     0x11U, 0x4AU, 0x10U,       // MOV 0xFE4A, #0x10
     0x9BU, 0x70U, 0x3BU        // BR  !0x3B70 ($1A positive response epilogue)
@@ -602,19 +627,17 @@ inline void buildUec1aCave(std::vector<uint8_t> &c) {
   c.insert(c.end(), tail, tail + sizeof(tail));
 }
 
-inline void buildUec3bCave(const uint8_t orig6[6], std::vector<uint8_t> &c) {
+inline void buildUec3bCave(const uint8_t orig5[5], std::vector<uint8_t> &c) {
   c.clear();
   const uint8_t hdr[] = {
     0x8EU, 0x71U, 0xF0U,
     0x4DU, 0xF7U,
-    0xADU, 0x09U
+    0xADU, 0x08U               // BZ +8 (5B orig5 + 3B BR !0x3EFA = 8)
   };
   c.insert(c.end(), hdr, hdr + sizeof(hdr));
-  c.insert(c.end(), orig6, orig6 + 6U);
-  c.push_back(0x9BU); c.push_back(0xFBU); c.push_back(0x3EU); // BR !0x3EFB
-  for (uint16_t i = 0; i < 16U; ++i) {
-    rec_78k0::appendMovMemToMem78k0(c, (uint16_t)(0xF072U + i), (uint16_t)(0xFBA0U + i));
-  }
+  c.insert(c.end(), orig5, orig5 + 5U);
+  c.push_back(0x9BU); c.push_back(0xFAU); c.push_back(0x3EU); // BR !0x3EFA (AD 03 = BZ +3)
+  rec_78k0::appendCopy16Loop78k0(c, 0xF072U, 0xFBA0U);
   const uint8_t tail[] = {
     0xA1U, 0xA5U, 0x9EU, 0xB0U, 0xFBU,
     0xA1U, 0x7BU, 0x9EU, 0x70U, 0xF0U, // !0xF070 = 0x7B
@@ -639,12 +662,10 @@ inline void buildUecFogCave(const uint8_t orig5[5], std::vector<uint8_t> &c) {
   const uint8_t chkInit[] = {
     0x8EU, 0xB0U, 0xFBU,
     0x4DU, 0xA5U,
-    0xADU, 0x65U // BZ +101 -> after_init
+    0xADU, 0x19U // BZ +25 -> after_init (20B copy loop + 5B mark = 25)
   };
   c.insert(c.end(), chkInit, chkInit + sizeof(chkInit));
-  for (uint16_t i = 0; i < 16U; ++i) {
-    rec_78k0::appendMovMemToMem78k0(c, (uint16_t)(0xD920U + i), (uint16_t)(0xFBA0U + i));
-  }
+  rec_78k0::appendCopy16Loop78k0(c, 0xD920U, 0xFBA0U);
   const uint8_t markInit[] = {0xA1U, 0xA5U, 0x9EU, 0xB0U, 0xFBU};
   c.insert(c.end(), markInit, markInit + sizeof(markInit));
 
@@ -684,7 +705,7 @@ inline void buildUecFogCave(const uint8_t orig5[5], std::vector<uint8_t> &c) {
   emit({0x8DU, 0x02U});                             // BC +2 (speed < maxSpeedKmh)
   size_t brTooFast = b.size(); emit({0xFAU, 0x00U});
   emit({0x8EU, 0xD9U, 0xFCU, 0x4DU, 0xA8U, 0xBDU, 0x0AU,
-        0x8EU, 0xC3U, 0xFEU, 0x6DU, 0x08U, 0x9EU, 0xC3U, 0xFEU, 0xFAU, 0x0DU,
+        0x8EU, 0xC3U, 0xFEU, 0x6DU, 0x08U, 0x9EU, 0xC3U, 0xFEU, 0xFAU, 0x0CU,
         0x4DU, 0x54U, 0xBDU, 0x08U,
         0x8EU, 0xC3U, 0xFEU, 0x6DU, 0x04U, 0x9EU, 0xC3U, 0xFEU});
   const size_t endPos = b.size();
@@ -735,9 +756,7 @@ inline bool buildPatchedUec12783250Be(const std::vector<uint8_t> &inGbf,
   static constexpr uint8_t kStockOut_AF33[5] = {0xB1U, 0xB7U, 0x16U, 0x7DU, 0xB1U};
   if (memcmp(srom + uec_78k0::kRomOff1aHook, uec_78k0::kPatch1a_385D, 3U) == 0) {
     memcpy(srom + uec_78k0::kRomOff1aHook, uec_78k0::kStock1a_385D, 3U);
-    if (srom[uec_78k0::kCave3bOff + 7U] != 0xFFU) {
-      memcpy(srom + uec_78k0::kRomOff3bHook, srom + uec_78k0::kCave3bOff + 7U, 6U);
-    }
+    memcpy(srom + uec_78k0::kRomOff3bHook, uec_78k0::kStock3bRegion_3EF5, sizeof(uec_78k0::kStock3bRegion_3EF5));
     memcpy(srom + uec_78k0::kRomOffOutHook, kStockOut_AF33, 5U);
     memset(srom + uec_78k0::kCaveOptOff, 0xFF, uec_78k0::kCaveSpanEndOff - uec_78k0::kCaveOptOff);
     updateNec78k0InternalRomChecksum(srom);
@@ -758,7 +777,7 @@ inline bool buildPatchedUec12783250Be(const std::vector<uint8_t> &inGbf,
   uint8_t *rom = outGbf.data() + 20U;
   for (size_t i = uec_78k0::kCaveOptOff; i < uec_78k0::kCaveSpanEndOff; ++i) {
     if (rom[i] != 0xFFU) {
-      outErr = L"Fail-Closed Cave Check: 04_UEC code cave 0xD920..0xDB5F is not clean 0xFF!";
+      outErr = L"Fail-Closed Cave Check: 04_UEC code cave 0xD920..0xDBFF is not clean 0xFF!";
       return false;
     }
   }
@@ -769,14 +788,22 @@ inline bool buildPatchedUec12783250Be(const std::vector<uint8_t> &inGbf,
   uec_78k0::buildUec3bCave(rom + uec_78k0::kRomOff3bHook, c3b);
   uec_78k0::buildUecFogCave(rom + uec_78k0::kRomOffOutHook, cFog);
 
+  if ((uec_78k0::kCaveOptOff + sizeof(opt) > uec_78k0::kCave1aOff) ||
+      (uec_78k0::kCave1aOff + c1a.size() > uec_78k0::kCave3bOff) ||
+      (uec_78k0::kCave3bOff + c3b.size() > uec_78k0::kCaveFogOff) ||
+      (uec_78k0::kCaveFogOff + cFog.size() > uec_78k0::kCaveSpanEndOff)) {
+    outErr = L"Fail-Closed Cave Layout Guard: 04_UEC code caves overlap!";
+    return false;
+  }
+
   memcpy(rom + uec_78k0::kCave1aOff, c1a.data(), c1a.size());
   memcpy(rom + uec_78k0::kCave3bOff, c3b.data(), c3b.size());
   memcpy(rom + uec_78k0::kCaveFogOff, cFog.data(), cFog.size());
 
   memcpy(rom + uec_78k0::kRomOff1aHook, uec_78k0::kPatch1a_385D, 3U);
-  const uint8_t patch3b[6]  = {0x9BU, 0xD0U, 0xD9U, 0x00U, 0x00U, 0x00U}; // BR !0xD9D0
-  const uint8_t patchOut[5] = {0x9BU, 0x50U, 0xDAU, 0x00U, 0x00U};       // BR !0xDA50
-  memcpy(rom + uec_78k0::kRomOff3bHook, patch3b, 6U);
+  const uint8_t patch3b[5]  = {0x9BU, 0xD0U, 0xD9U, 0x00U, 0x00U}; // BR !0xD9D0; NOPx2 (exact 5B @ 0x3EF5..0x3EF9)
+  const uint8_t patchOut[5] = {0x9BU, 0x50U, 0xDAU, 0x00U, 0x00U}; // BR !0xDA50
+  memcpy(rom + uec_78k0::kRomOff3bHook, patch3b, 5U);
   memcpy(rom + uec_78k0::kRomOffOutHook, patchOut, 5U);
 
   updateNec78k0InternalRomChecksum(rom);
@@ -852,8 +879,7 @@ inline void buildAccGate5BE80(std::vector<uint8_t> &c) {
   auto emit = [&](std::initializer_list<uint8_t> il) { c.insert(c.end(), il.begin(), il.end()); };
   emit({0x34U});                                     // PSHX
   emit({0xCEU, 0x0FU, 0xE0U});                       // LDX  #$0FE0
-  emit({0xE6U, 0x00U, 0xC1U, 0x47U, 0x26U, 0x06U});  // LDAB 0,X; CMPB #'G'; BNE use_be68
-  emit({0xE6U, 0x01U, 0xC1U, 0x4BU, 0x27U, 0x03U});  // LDAB 1,X; CMPB #'K'; BEQ chk_en
+  emit({0xECU, 0x00U, 0x8CU, 0x47U, 0x4BU, 0x27U, 0x03U}); // LDD 0,X; CPD #$474B ('GK'); BEQ chk_en (7B, fits 39B <= 40B 0x5BE78..0x5BE9F!)
   emit({0xCEU, 0xBEU, 0x68U});                       // use_be68: LDX #$BE68
   emit({0xA6U, 0x03U});                              // chk_en: LDAA 3,X
   const size_t bplStock = c.size(); emit({0x2AU, 0x00U});
@@ -1466,6 +1492,7 @@ inline bool buildPatchedAcc12758248Ca(const std::vector<uint8_t> &inGbf,
   const bool okStg6   = acc_hcs12::buildAccStageApplier6BEC0(cStg6);
   const bool okWin8   = acc_hcs12::buildAccWinTx79E70(cWin8);
   if (!okSeats3 || !okEng5 || !okStg6 || !okWin8 ||
+      cGate5.size() > 0x28U ||
       (0x3FA0U + cSeats3.size()) > 0x4000U ||
       (0x3EA0U + cEng5.size()) > 0x4000U ||
       (0x3EC0U + cStg6.size()) > 0x4000U ||

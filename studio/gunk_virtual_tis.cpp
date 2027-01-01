@@ -1344,22 +1344,16 @@ bool buildCim12842079SpsCalibration(const uint8_t *mod749Gbf, size_t mod749GbfLe
     return false;
   }
 
-  if (mode == GunkSpsCalMode::FACTORY_STOCK) {
-    outCal.app_payload = std::move(stock179k);
-  } else {
-    uint16_t crcsBe[3]{};
-    std::wstring wErr;
-    if (!gd_studio::cim_patches::buildDefaultGunkCim12842079(
-            stock179k.data(), stock179k.size(), outCal.app_payload, crcsBe, wErr, nullptr)) {
-      outCal.error = "Gunk Enhanced 12842079AA patch builder failed 3-stage CRC verification.";
-      return false;
-    }
-    if (optOverride) {
-      gd_studio::GunkModOptionBlock opt = *optOverride;
-      gd_studio::finalizeGunkOptionBlock(opt, gd_studio::kGunkModIdCim, true);
-      std::memcpy(outCal.app_payload.data() + gd_studio::cim_patches::kCimCaveOptBlockOff, &opt, sizeof(opt));
-      updateCim12842079ThreeBankCrc(outCal.app_payload.data(), outCal.app_payload.size());
-    }
+  uint16_t crcsBe[3]{};
+  std::wstring wErr;
+  const bool wantStock = (mode == GunkSpsCalMode::FACTORY_STOCK);
+  if (!gd_studio::cim_patches::buildMultiEraGunkCim179k(
+          stock179k.data(), stock179k.size(), wantStock, optOverride, nullptr,
+          outCal.app_payload, nullptr, nullptr, crcsBe, wErr)) {
+    outCal.error = wantStock
+                     ? "Stock 12842079AA baseline verification failed."
+                     : "Gunk Enhanced 12842079AA patch builder failed 3-stage CRC verification.";
+    return false;
   }
 
   outCal.three_bank_ok = verifyCim12842079ThreeBankCrc(outCal.app_payload.data(), outCal.app_payload.size());
