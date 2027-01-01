@@ -1381,19 +1381,92 @@ bool resolveCim12842079FromDirectories(const std::vector<std::string> &searchDir
   std::vector<uint8_t> mod749Bytes, appBytes;
   std::string foundDir;
 
-  for (const std::string &dir : searchDirsUtf8) {
+  std::vector<std::string> allDirs = searchDirsUtf8;
+#if defined(_WIN32)
+  allDirs.push_back(wideToUtf8Str(getWindowsVaultOriginalsCalDir(false) + L"\\raw"));
+  allDirs.push_back(wideToUtf8Str(getWindowsVaultOriginalsCalDir(false)));
+  allDirs.push_back(wideToUtf8Str(getWindowsGunkSuiteSpsCacheDir(false)));
+#endif
+
+  for (const std::string &dir : allDirs) {
     if (dir.empty()) continue;
     std::string base = dir;
     while (!base.empty() && (base.back() == '/' || base.back() == '\\')) base.pop_back();
 
-    const std::string pApp1 = base + "/01_MOD6186_12842079AA.gbf";
-    const std::string pLdr1 = base + "/02_MOD749_12789509AA.gbf";
-    if (mod749Bytes.empty()) (void)readEntireFileUtf8(pLdr1.c_str(), mod749Bytes, 65536U);
-    if (appBytes.empty())    (void)readEntireFileUtf8(pApp1.c_str(), appBytes, 524288U);
-    if (!mod749Bytes.empty() && !appBytes.empty()) {
-      foundDir = base;
-      break;
+    const char *kSubCandidates[] = { "", "/2006_Saab_93_LATEST_US_EN", "/raw" };
+    for (const char *sub : kSubCandidates) {
+      const std::string d = base + sub;
+      const std::string pApp1 = d + "/01_MOD6186_12842079AA.gbf";
+      const std::string pLdr1 = d + "/02_MOD749_12789509AA.gbf";
+      if (mod749Bytes.empty()) {
+        std::vector<uint8_t> cand, testLdr;
+        if (readEntireFileUtf8(pLdr1.c_str(), cand, 65536U) &&
+            extractMod749Loader867FromGbf(cand.data(), cand.size(), testLdr)) {
+          mod749Bytes = std::move(cand);
+        }
+      }
+      if (appBytes.empty()) {
+        std::vector<uint8_t> cand, testApp;
+        if (readEntireFileUtf8(pApp1.c_str(), cand, 524288U) &&
+            extractCim12842079Stock179kFromGbf(cand.data(), cand.size(), testApp)) {
+          appBytes = std::move(cand);
+        }
+      }
+      if (!mod749Bytes.empty() && !appBytes.empty()) {
+        foundDir = d;
+        break;
+      }
     }
+    if (!mod749Bytes.empty() && !appBytes.empty()) break;
+
+#if defined(_WIN32)
+    // Recursively walk up to depth 6 inside vault_originals/calibrations/raw (e.g. modules/03_CIM/ECU_6187/...)
+    std::function<void(const std::wstring &, int)> scanTree = [&](const std::wstring &curW, int depth) {
+      if (depth > 6 || (!mod749Bytes.empty() && !appBytes.empty())) return;
+      WIN32_FIND_DATAW ffd{};
+      HANDLE hFind = FindFirstFileW((curW + L"\\*").c_str(), &ffd);
+      if (hFind == INVALID_HANDLE_VALUE) return;
+      std::vector<std::wstring> childDirs;
+      do {
+        if (wcscmp(ffd.cFileName, L".") == 0 || wcscmp(ffd.cFileName, L"..") == 0) continue;
+        const std::wstring fullW = curW + L"\\" + ffd.cFileName;
+        if ((ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+          if (depth < 6) childDirs.push_back(fullW);
+        } else {
+          std::wstring fnLow = ffd.cFileName;
+          for (wchar_t &c : fnLow) c = static_cast<wchar_t>(towlower(c));
+          if (fnLow.size() > 4U && fnLow.substr(fnLow.size() - 4U) == L".gbf") {
+            if (mod749Bytes.empty() &&
+                (fnLow.find(L"mod749") != std::wstring::npos || fnLow.find(L"12789509") != std::wstring::npos)) {
+              std::vector<uint8_t> cand, testLdr;
+              if (readEntireFileUtf8(wideToUtf8Str(fullW).c_str(), cand, 65536U) &&
+                  extractMod749Loader867FromGbf(cand.data(), cand.size(), testLdr)) {
+                mod749Bytes = std::move(cand);
+              }
+            }
+            if (appBytes.empty() && fnLow.find(L"12842079") != std::wstring::npos) {
+              std::vector<uint8_t> cand, testApp;
+              if (readEntireFileUtf8(wideToUtf8Str(fullW).c_str(), cand, 524288U) &&
+                  extractCim12842079Stock179kFromGbf(cand.data(), cand.size(), testApp)) {
+                appBytes = std::move(cand);
+              }
+            }
+            if (!mod749Bytes.empty() && !appBytes.empty()) {
+              foundDir = wideToUtf8Str(curW);
+              break;
+            }
+          }
+        }
+      } while (FindNextFileW(hFind, &ffd));
+      FindClose(hFind);
+      for (const auto &cd : childDirs) {
+        if (!mod749Bytes.empty() && !appBytes.empty()) break;
+        scanTree(cd, depth + 1);
+      }
+    };
+    scanTree(utf8ToWideStr(base), 0);
+    if (!mod749Bytes.empty() && !appBytes.empty()) break;
+#endif
   }
 
   if (mod749Bytes.empty() || appBytes.empty()) {
@@ -4413,6 +4486,13 @@ bool isWindowsPortableModeActive(std::wstring *outPortableDir) {
 }
 
 std::wstring getWindowsGunkSuiteRootDir(bool createDirs) {
+  wchar_t envRoot[MAX_PATH]{};
+  if (GetEnvironmentVariableW(L"GUNKSUITE_ROOT", envRoot, MAX_PATH) > 0 && envRoot[0] != L'\0') {
+    std::wstring er(envRoot);
+    while (!er.empty() && (er.back() == L'\\' || er.back() == L'/')) er.pop_back();
+    if (createDirs) createDirRecursiveW(er);
+    return er;
+  }
   std::wstring portableDir;
   if (isWindowsPortableModeActive(&portableDir)) {
     if (createDirs) createDirRecursiveW(portableDir);
@@ -4428,8 +4508,32 @@ std::wstring getWindowsGunkSuiteRootDir(bool createDirs) {
   return root;
 }
 
+std::wstring getWindowsVaultOriginalsDir(bool createDirs) {
+  std::wstring d = getWindowsGunkSuiteRootDir(createDirs) + L"\\vault_originals";
+  if (createDirs) createDirRecursiveW(d);
+  return d;
+}
+
+std::wstring getWindowsVaultOriginalsCardDir(bool createDirs) {
+  std::wstring d = getWindowsVaultOriginalsDir(createDirs) + L"\\card";
+  if (createDirs) createDirRecursiveW(d);
+  return d;
+}
+
+std::wstring getWindowsVaultOriginalsCalDir(bool createDirs) {
+  std::wstring d = getWindowsVaultOriginalsDir(createDirs) + L"\\calibrations";
+  if (createDirs) createDirRecursiveW(d);
+  return d;
+}
+
+std::wstring getWindowsVaultOriginalsSecDir(bool createDirs) {
+  std::wstring d = getWindowsVaultOriginalsDir(createDirs) + L"\\security";
+  if (createDirs) createDirRecursiveW(d);
+  return d;
+}
+
 std::wstring getWindowsWorkingTech2Dir(bool createDirs) {
-  std::wstring d = getWindowsGunkSuiteRootDir(createDirs) + L"\\tech2";
+  std::wstring d = getWindowsGunkSuiteRootDir(createDirs) + L"\\tech2_work";
   if (createDirs) createDirRecursiveW(d);
   return d;
 }
@@ -4440,6 +4544,10 @@ std::wstring getWindowsWorkingTech2BinPath(bool createDirs) {
 
 std::wstring getWindowsWorkingTech2CowPath(bool createDirs) {
   return getWindowsWorkingTech2Dir(createDirs) + L"\\gunk_tech2_work.cow";
+}
+
+std::wstring getWindowsWorkingTech2Boot256kPath(bool createDirs) {
+  return getWindowsWorkingTech2Dir(createDirs) + L"\\boot256k_work.bin";
 }
 
 std::wstring getWindowsGunkSuiteVaultDir(bool createDirs) {

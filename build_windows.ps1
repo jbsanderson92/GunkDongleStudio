@@ -95,7 +95,19 @@ try {
     Pop-Location
 }
 
-Write-Host "[5/7] Compiling standalone zero-dependency GunkDongleSuite_9440.exe (v3.0.0)..."
+Write-Host "[5/7] Compiling shared MC68332 Musashi core & standalone zero-dependency GunkDongleSuite_9440.exe (v3.0.0)..."
+& x86_64-w64-mingw32-gcc.exe -std=c11 -O2 -Wno-unused-parameter -Wno-sign-compare `
+    -I"$Gunk68kDir\musashi" `
+    -c "$Gunk68kDir\musashi\m68kcpu.c" `
+    -o "$BuildDir\m68kcpu.o"
+if ($LASTEXITCODE -ne 0) { throw "m68kcpu.c build failed" }
+
+& x86_64-w64-mingw32-gcc.exe -std=c11 -O2 -Wno-unused-parameter -Wno-sign-compare `
+    -I"$Gunk68kDir\musashi" `
+    -c "$Gunk68kDir\musashi\m68kops.c" `
+    -o "$BuildDir\m68kops.o"
+if ($LASTEXITCODE -ne 0) { throw "m68kops.c build failed" }
+
 & x86_64-w64-mingw32-gcc.exe -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter `
     -finput-charset=UTF-8 -fexec-charset=UTF-8 `
     -I"$StudioDir" -I"$IncDir" `
@@ -105,6 +117,7 @@ if ($LASTEXITCODE -ne 0) { throw "cim_nvm_93lc66.c build failed" }
 
 $StudioSources = @(
     "$StudioDir\GunkDongleStudio.cpp",
+    "$Gunk68kDir\gunk68k_vm_core.cpp",
     "$StudioDir\tcm_aw55_codec.cpp",
     "$StudioDir\cim_93lc66_codec.cpp",
     "$StudioDir\dtc_decoder.cpp",
@@ -129,9 +142,11 @@ $StudioLibs = @("-lgdiplus", "-lgdi32", "-luser32", "-lkernel32", "-ladvapi32", 
 & x86_64-w64-mingw32-g++.exe -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter `
     -finput-charset=UTF-8 -fexec-charset=UTF-8 `
     -static -municode -mwindows `
-    -I"$StudioDir" -I"$IncDir" `
+    -I"$Gunk68kDir" -I"$StudioDir" -I"$IncDir" `
     @StudioSources `
     "$BuildDir\cim_nvm_93lc66.o" `
+    "$BuildDir\m68kcpu.o" `
+    "$BuildDir\m68kops.o" `
     "$BuildDir\studio_res.o" `
     @StudioLibs `
     -o "$BuildDir\GunkDongleSuite_9440.exe"
@@ -152,15 +167,17 @@ try {
 & x86_64-w64-mingw32-g++.exe -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter `
     -finput-charset=UTF-8 -fexec-charset=UTF-8 `
     -DGUNKDONGLE_SETUP_BUILD=1 -static -municode -mwindows `
-    -I"$StudioDir" -I"$IncDir" `
+    -I"$Gunk68kDir" -I"$StudioDir" -I"$IncDir" `
     @StudioSources `
     "$BuildDir\cim_nvm_93lc66.o" `
+    "$BuildDir\m68kcpu.o" `
+    "$BuildDir\m68kops.o" `
     "$BuildDir\setup_res.o" `
     @StudioLibs `
     -o "$DistDir\GunkDongleSuite_9440_Setup_v3.0.0.exe"
 if ($LASTEXITCODE -ne 0) { throw "GunkDongleSuite_9440_Setup_v3.0.0.exe build failed" }
 
-Write-Host "[7/7] Compiling standalone zero-dependency Gunk68K.exe (Blue Square Icon + Workspace Prep Gate + WinRT BLE)..."
+Write-Host "[7/7] Compiling standalone zero-dependency Gunk68K.exe (Blue Square Icon + Vault Originals + WinRT BLE)..."
 Push-Location $Gunk68kDir
 try {
     & x86_64-w64-mingw32-windres.exe "gunk68k.rc" -O coff -o "$BuildDir\gunk68k_res.o"
@@ -169,23 +186,12 @@ try {
     Pop-Location
 }
 
-& x86_64-w64-mingw32-gcc.exe -std=c11 -O2 -Wno-unused-parameter -Wno-sign-compare `
-    -I"$Gunk68kDir\musashi" `
-    -c "$Gunk68kDir\musashi\m68kcpu.c" `
-    -o "$BuildDir\m68kcpu.o"
-if ($LASTEXITCODE -ne 0) { throw "m68kcpu.c build failed" }
-
-& x86_64-w64-mingw32-gcc.exe -std=c11 -O2 -Wno-unused-parameter -Wno-sign-compare `
-    -I"$Gunk68kDir\musashi" `
-    -c "$Gunk68kDir\musashi\m68kops.c" `
-    -o "$BuildDir\m68kops.o"
-if ($LASTEXITCODE -ne 0) { throw "m68kops.c build failed" }
-
 & x86_64-w64-mingw32-g++.exe -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter `
     -finput-charset=UTF-8 -fexec-charset=UTF-8 `
     -static -municode -mwindows `
     -I"$Gunk68kDir" -I"$StudioDir" -I"$IncDir" `
     "$Gunk68kDir\Gunk68K.cpp" `
+    "$Gunk68kDir\gunk68k_vm_core.cpp" `
     "$StudioDir\gunk_virtual_tis.cpp" `
     "$StudioDir\gunk_gpack.cpp" `
     "$StudioDir\studio_winrt_ble.cpp" `

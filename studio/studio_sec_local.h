@@ -51,6 +51,12 @@ struct SecVaultSummary {
 // Structural 11-opcode detector for contiguous 3 x 256 x 13 (9,984 B) step tables
 bool findContiguousStepTables9984(const uint8_t *buf, size_t len, size_t &outOffset);
 
+// Resolves %LOCALAPPDATA%\GunkSuite\vault_originals\security\sec_vault_original.bin (primary self-contained original backup)
+std::wstring getVaultOriginalsSecurityFilePath(bool createDirs = false);
+
+// Persists current active runtime vault into vault_originals\security\sec_vault_original.bin (or custom path)
+bool saveVaultBackupToFile(const std::wstring &dstPath);
+
 // Resolves %LOCALAPPDATA%\GunkDongleStudio\Vault\sec_vault.bin (creating directories if createDirs=true)
 std::wstring getLocalVaultFilePath(bool createDirs = false);
 

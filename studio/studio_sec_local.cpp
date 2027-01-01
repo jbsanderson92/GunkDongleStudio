@@ -851,8 +851,7 @@ bool decodeVaultBlob(const std::vector<uint8_t> &blob, bool allowForeignSalt, Va
   return true;
 }
 
-bool saveRuntimeToLocalVaultLocked(const VaultRuntime &rt) {
-  std::wstring vaultPath = getLocalVaultFilePath(true);
+bool saveRuntimeToSpecificVaultFileLocked(const VaultRuntime &rt, const std::wstring &vaultPath) {
   if (vaultPath.empty()) return false;
 
   VaultHeader hdr = rt.hdr;
@@ -882,6 +881,20 @@ bool saveRuntimeToLocalVaultLocked(const VaultRuntime &rt) {
   const bool ok = WriteFile(hf, blob.data(), (DWORD)blob.size(), &wr, nullptr) && (wr == (DWORD)blob.size());
   CloseHandle(hf);
   return ok;
+}
+
+bool saveRuntimeToLocalVaultLocked(const VaultRuntime &rt) {
+  bool okAny = false;
+  const std::wstring origPath = gunk_vtis::getWindowsVaultOriginalsSecDir(true) + L"\\sec_vault_original.bin";
+  if (saveRuntimeToSpecificVaultFileLocked(rt, origPath)) okAny = true;
+  wchar_t isolateOnly[16]{};
+  if (GetEnvironmentVariableW(L"GUNKSUITE_ISOLATED_ONLY", isolateOnly, 16) == 0 || isolateOnly[0] != L'1') {
+    const std::wstring legacyPath = getLocalVaultFilePath(true);
+    if (!legacyPath.empty() && _wcsicmp(legacyPath.c_str(), origPath.c_str()) != 0) {
+      if (saveRuntimeToSpecificVaultFileLocked(rt, legacyPath)) okAny = true;
+    }
+  }
+  return okAny;
 }
 
 bool assemblePartsIntoRuntimeLocked(const ExtractedParts &parts, std::wstring *outMsg) {
@@ -1078,9 +1091,10 @@ bool isCandidateFilenameForAutoScan(const std::wstring &fileName, uint64_t fsz) 
   std::wstring low = fileName;
   for (wchar_t &c : low) c = (wchar_t)towlower(c);
 
-  if (low == L"dllsecurity.dll" || low == L"sec_tables.bin" ||
+  if (low == L"dllsecurity.dll" || low == L"sec_tables.bin" || low == L"sec_vault.bin" ||
+      low == L"sec_vault_original.bin" ||
       (wideEndsWithIgnoreCase(low, L".dll") && low.find(L"security") != std::wstring::npos)) {
-    return fsz >= kExtTablesBytes && fsz <= 8ULL * 1024ULL * 1024ULL;
+    return fsz >= sizeof(VaultHeader) && fsz <= 8ULL * 1024ULL * 1024ULL;
   }
   if (wideEndsWithIgnoreCase(low, L".jar") &&
       (low.find(L"sas") != std::wstring::npos ||
@@ -1155,14 +1169,43 @@ std::wstring getLocalAppDataStudioRoot(bool createDirs) {
 }
 
 bool loadCachedLocalVaultLocked() {
+  // 1. Primary self-contained backup inside %LOCALAPPDATA%\GunkSuite\vault_originals\security\sec_vault_original.bin
+  const std::wstring origVp = gunk_vtis::getWindowsVaultOriginalsSecDir(false) + L"\\sec_vault_original.bin";
+  std::vector<uint8_t> blob;
+  if (readEntireFilePassive(origVp, 24000U, blob)) {
+    VaultRuntime loaded;
+    if (decodeVaultBlob(blob, true, loaded)) {
+      loaded.sourceNote = L"vault_originals\\security\\sec_vault_original.bin";
+      g_rt = loaded;
+      return true;
+    }
+  }
+
+  // 2. Fallback to %LOCALAPPDATA%\GunkSuite\vault\sec_vault.bin
+  const std::wstring suiteVp = gunk_vtis::getWindowsGunkSuiteVaultDir(false) + L"\\sec_vault.bin";
+  if (readEntireFilePassive(suiteVp, 24000U, blob)) {
+    VaultRuntime loaded;
+    if (decodeVaultBlob(blob, true, loaded)) {
+      loaded.sourceNote = L"GunkSuite\\vault\\sec_vault.bin";
+      g_rt = loaded;
+      (void)saveRuntimeToSpecificVaultFileLocked(g_rt, gunk_vtis::getWindowsVaultOriginalsSecDir(true) + L"\\sec_vault_original.bin");
+      return true;
+    }
+  }
+
+  // 3. Unless strictly isolated for standalone testing, check legacy %LOCALAPPDATA%\GunkDongleStudio\Vault\sec_vault.bin
+  wchar_t isolateOnly[16]{};
+  if (GetEnvironmentVariableW(L"GUNKSUITE_ISOLATED_ONLY", isolateOnly, 16) > 0 && isolateOnly[0] == L'1') {
+    return false;
+  }
   std::wstring vp = getLocalVaultFilePath(false);
   if (vp.empty()) return false;
-  std::vector<uint8_t> blob;
   if (!readEntireFilePassive(vp, 24000U, blob)) return false;
   VaultRuntime loaded;
-  if (!decodeVaultBlob(blob, false, loaded)) return false;
+  if (!decodeVaultBlob(blob, true, loaded)) return false;
   loaded.sourceNote = L"sec_vault.bin";
   g_rt = loaded;
+  (void)saveRuntimeToSpecificVaultFileLocked(g_rt, gunk_vtis::getWindowsVaultOriginalsSecDir(true) + L"\\sec_vault_original.bin");
   return true;
 }
 
@@ -1312,6 +1355,16 @@ bool findContiguousStepTables9984(const uint8_t *buf, size_t len, size_t &outOff
     }
   }
   return false;
+}
+
+std::wstring getVaultOriginalsSecurityFilePath(bool createDirs) {
+  return gunk_vtis::getWindowsVaultOriginalsSecDir(createDirs) + L"\\sec_vault_original.bin";
+}
+
+bool saveVaultBackupToFile(const std::wstring &dstPath) {
+  std::lock_guard<std::mutex> lk(g_secMtx);
+  if (!g_rt.loaded && !loadCachedLocalVaultLocked()) return false;
+  return saveRuntimeToSpecificVaultFileLocked(g_rt, dstPath);
 }
 
 std::wstring getLocalVaultFilePath(bool createDirs) {

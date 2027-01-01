@@ -773,13 +773,18 @@ bool runHostDongleFwOtaCobs(const CobsRpcExchangeFn &rpc,
                             HostFwOtaStats &outStats);
 
 #if defined(_WIN32)
-// Windows portable_data\ (beside .exe) or %LOCALAPPDATA%\GunkSuite directory helpers
+// Windows portable_data\ (beside .exe), GUNKSUITE_ROOT override, or %LOCALAPPDATA%\GunkSuite directory helpers
 std::wstring getWindowsExeDirW();
 bool         isWindowsPortableModeActive(std::wstring *outPortableDir = nullptr);
 std::wstring getWindowsGunkSuiteRootDir(bool createDirs = true);
+std::wstring getWindowsVaultOriginalsDir(bool createDirs = true);
+std::wstring getWindowsVaultOriginalsCardDir(bool createDirs = true);
+std::wstring getWindowsVaultOriginalsCalDir(bool createDirs = true);
+std::wstring getWindowsVaultOriginalsSecDir(bool createDirs = true);
 std::wstring getWindowsWorkingTech2Dir(bool createDirs = true);
 std::wstring getWindowsWorkingTech2BinPath(bool createDirs = true);
 std::wstring getWindowsWorkingTech2CowPath(bool createDirs = true);
+std::wstring getWindowsWorkingTech2Boot256kPath(bool createDirs = true);
 std::wstring getWindowsGunkSuiteVaultDir(bool createDirs = true);
 std::wstring getWindowsGunkSuiteSpsCacheDir(bool createDirs = true);
 std::wstring getWindowsGunkSuiteBackupsDir(bool createDirs = true);

@@ -18,6 +18,7 @@
  * ============================================================================
  */
 #include "suite_edition.h"
+#include "gunk68k_vm_core.h"
 #include "gunk_virtual_tis.h"
 #include "gunk_workspace_prep.h"
 #include "studio_backend.h"
@@ -68,6 +69,8 @@ static constexpr UINT WM_APP_CHECK_GITHUB_UPDATE      = WM_APP + 20;
 static constexpr UINT WM_APP_GITHUB_UPDATE_FOUND      = WM_APP + 21;
 static constexpr UINT WM_APP_GITHUB_UPDATE_DOWNLOADED = WM_APP + 22;
 static constexpr UINT WM_APP_GUNK68K_FINISHED         = WM_APP + 23;
+static constexpr UINT WM_APP_FIRST_LAUNCH_VAULT       = WM_APP + 24;
+static constexpr UINT WM_APP_AUTO_PROV_P4_DONE        = WM_APP + 25;
 
 static constexpr int kStudioVerMajor = 3;
 static constexpr int kStudioVerMinor = 0;
@@ -102,7 +105,8 @@ enum StudioPageIdx : int {
   PAGE_DRIVERS_FW    = 7, // Tab 6 Sub-View: 1-Click Drivers & C6 FW
   PAGE_MANUAL_GUIDE  = 8, // Tab 6 Sub-View: Crash-Proof User Manual
   PAGE_SID_CUSTOM    = 9, // Tab 6 Sub-View: Custom SID
-  PAGE_COUNT         = 10
+  PAGE_GUNK68K_LIVE  = 10,// Embedded Live 32 MB Gunk68K Card Emulator View
+  PAGE_COUNT         = 11
 };
 
 static constexpr const wchar_t *kSingleInstanceMutexW = L"Local\\SandersonTech_GunkDongleStudio_SingleInstance";
@@ -111,6 +115,7 @@ static UINT g_wmActivateInstance = 0;
 
 static constexpr UINT_PTR TIMER_TELEM_POLL   = 1;
 static constexpr UINT_PTR TIMER_SCREENSHOT   = 2;
+static constexpr UINT_PTR TIMER_GUNK68K_VFD  = 3;
 
 enum YieldBannerState : int {
   YIELD_NONE            = 0,
@@ -158,7 +163,12 @@ struct StudioState {
   std::wstring              loadedFontName = L"Bahnschrift";
 
   // 6-Tab Navigation, Accordion & Scroll State
-  int                       activePage        = PAGE_GUNK_FW;
+  int                       activePage             = PAGE_GUNK_FW;
+  int                       prevPageBeforeGunk68k  = PAGE_GUNK_FW;
+  float                     mouseCanvasX           = -100.0f;
+  float                     mouseCanvasY           = -100.0f;
+  std::atomic<bool>         p4AutoProvInFlight{false};
+  std::wstring              lastAutoProvP4Com;
   float                     scrollY           = 0.0f;
   float                     maxScrollY        = 0.0f;
   float                     headerHeightPx    = 190.0f;
@@ -585,6 +595,9 @@ void connectSelectedPort(bool silentAutoResume = false) {
     g_app.cim.onDongleConnected();
     g_app.gunkFw.onDongleConnected();
     g_app.diagSps.onDongleConnected();
+    if (g_app.activePage == PAGE_GUNK68K_LIVE) {
+      gunk68k_vm::attachLiveDongleSession(&g_app.session);
+    }
     g_app.lastAutoReadCarTryMs = qpcNowMs();
     if (!g_app.session.hasActiveDongleJob() && g_app.telem.vbat_mv >= 11000U) {
       g_app.gunkFw.actionCheckCarAndModuleStatus();
@@ -625,107 +638,99 @@ void connectSelectedPort(bool silentAutoResume = false) {
 
 void disconnectPort() {
   if (g_app.busyWorker.load() || isAnySuiteWorkerBusy()) return;
+  gunk68k_vm::attachLiveDongleSession(nullptr);
   g_app.session.disconnect();
   g_app.session.clearActiveCarProfile();
   g_app.isConnected = false;
   g_app.yieldState  = YIELD_NONE;
   g_app.lastAutoYieldPort.clear();
-  setStatus(L"Disconnected from Gunk Dongle (vehicle tools locked until next READ CAR).", COL_TEXT_SECONDARY);
+  setStatus(L"Disconnected from Gunk Dongle (Gunk68K remains unlocked; vehicle write tools require READ CAR).", COL_TEXT_SECONDARY);
 }
 
 void connectSelectedPort(bool silentAutoResume);
 
+void leaveEmbeddedGunk68kView() {
+  if (g_app.activePage != PAGE_GUNK68K_LIVE) return;
+  if (g_app.hwnd) KillTimer(g_app.hwnd, TIMER_GUNK68K_VFD);
+  gunk68k_vm::attachLiveDongleSession(nullptr);
+  g_app.gunk68kRunning.store(false);
+  g_app.activePage = (g_app.prevPageBeforeGunk68k >= 0 && g_app.prevPageBeforeGunk68k < PAGE_GUNK68K_LIVE)
+                         ? g_app.prevPageBeforeGunk68k
+                         : PAGE_GUNK_FW;
+  g_app.scrollY = 0.0f;
+  if (g_app.hwnd) InvalidateRect(g_app.hwnd, nullptr, FALSE);
+}
+
+void triggerAsyncHandheldVaultProvision(HWND hwndTarget, bool forceRecheck = false) {
+  if (!hwndTarget || g_app.p4AutoProvInFlight.load() || g_app.busyWorker.load() ||
+      g_app.flashRunning || isAnySuiteJobOrPauseActive()) {
+    return;
+  }
+  if (forceRecheck) g_app.lastAutoProvP4Com.clear();
+  g_app.p4AutoProvInFlight.store(true);
+  std::thread([hwndTarget]() {
+    auto rep = workspace_prep::autoProvisionConnectedHandheldFromVault(L"", true, nullptr);
+    auto *pSummary = new std::wstring();
+    bool notify = false;
+    if (rep.handheld_detected && (rep.com_port != g_app.lastAutoProvP4Com || rep.sec_nvs_pushed || rep.gpack_pushed)) {
+      g_app.lastAutoProvP4Com = rep.com_port;
+      *pSummary = rep.summary;
+      notify = true;
+    }
+    g_app.p4AutoProvInFlight.store(false);
+    if (notify && IsWindow(hwndTarget)) {
+      PostMessageW(hwndTarget, WM_APP_AUTO_PROV_P4_DONE, rep.sec_nvs_verified ? 1 : 0, reinterpret_cast<LPARAM>(pSummary));
+    } else {
+      delete pSummary;
+    }
+  }).detach();
+}
+
 void actionLaunchGunk68KTech2() {
   if (g_app.busyWorker.load() || g_app.flashRunning || isAnySuiteJobOrPauseActive()) {
-    setStatus(L"Finish the active flash/diagnostic job before launching Gunk68K.", COL_AMBER);
+    setStatus(L"Finish the active flash/diagnostic job before opening Gunk68K.", COL_AMBER);
     return;
   }
-  if (g_app.gunk68kRunning.load()) {
-    HWND h68 = FindWindowW(L"Gunk68KTech2WorkstationWnd", nullptr);
-    if (h68) {
-      ShowWindow(h68, SW_RESTORE);
-      SetForegroundWindow(h68);
-    }
+  if (g_app.activePage == PAGE_GUNK68K_LIVE) {
+    leaveEmbeddedGunk68kView();
+    setStatus(L"Returned to Suite Tabs (Gunk68K 32 MB card state preserved in RAM).", COL_TEAL);
     return;
   }
 
-  // Mandatory Workspace Prep Gate before Gunk68K can launch!
+  // Never blocked by READ CAR or missing dongle! Only ensure self-contained vault_originals\ is ready.
   g_app.inModalDialog = true;
-  const bool wsOk = workspace_prep::ensureGunk68kWorkspaceOrRunWizard(g_app.hwnd, g_app.scale);
+  std::wstring vaultBanner;
+  bool freshImport = false;
+  const bool wsOk = workspace_prep::runSmartFirstLaunchVaultFlow(
+      g_app.hwnd, g_app.scale, true, false, &vaultBanner, &freshImport);
   g_app.inModalDialog = false;
   if (!wsOk) {
-    setStatus(L"Gunk68K launch blocked \u2014 complete the 1-Click Workspace Setup Wizard first.", COL_AMBER);
+    setStatus(L"Complete First-Time File Import & Backup Vault to boot the 32 MB card.", COL_AMBER);
     return;
   }
 
-  wchar_t selfExe[MAX_PATH]{};
-  GetModuleFileNameW(nullptr, selfExe, MAX_PATH);
-  std::wstring exeDir(selfExe);
-  const size_t sl = exeDir.find_last_of(L"\\/");
-  if (sl != std::wstring::npos) exeDir.resize(sl);
-
-  std::wstring g68Path = exeDir + L"\\Gunk68K.exe";
-  if (GetFileAttributesW(g68Path.c_str()) == INVALID_FILE_ATTRIBUTES) {
-    const std::wstring alt = exeDir + L"\\..\\build\\Gunk68K.exe";
-    if (GetFileAttributesW(alt.c_str()) != INVALID_FILE_ATTRIBUTES) g68Path = alt;
-  }
-  if (GetFileAttributesW(g68Path.c_str()) == INVALID_FILE_ATTRIBUTES) {
-    setStatus(L"Gunk68K.exe not found alongside DongleSuite93BLS.exe \u2014 run build_windows.ps1 first.", COL_DANGER);
-    return;
-  }
-
-  const bool wasConnected = g_app.isConnected;
-  const bool wasBle       = g_app.session.isBleLinkMode();
-  std::wstring handoffEndpoint = g_app.session.connectedPort();
-  if (handoffEndpoint.empty() && g_app.selectedPortIdx >= 0 && g_app.selectedPortIdx < (int)g_app.ports.size()) {
-    handoffEndpoint = g_app.ports[(size_t)g_app.selectedPortIdx].port;
-  }
-
-  if (wasConnected) {
-    g_app.lastAutoYieldPort = handoffEndpoint;
-    g_app.session.disconnect();
-    g_app.isConnected = false;
-  }
-
-  std::wstring cmdLine = L"\"" + g68Path + L"\"";
-  if (!handoffEndpoint.empty()) {
-    if (_wcsnicmp(handoffEndpoint.c_str(), L"BLE:", 4) == 0 || wasBle) {
-      const std::wstring mac = (_wcsnicmp(handoffEndpoint.c_str(), L"BLE:", 4) == 0)
-                                   ? handoffEndpoint.substr(4U)
-                                   : handoffEndpoint;
-      cmdLine += L" --ble " + mac;
-    } else {
-      cmdLine += L" --port " + handoffEndpoint;
-    }
-  }
-
-  STARTUPINFOW si{};
-  si.cb = sizeof(si);
-  PROCESS_INFORMATION pi{};
-  std::vector<wchar_t> mutableCmd(cmdLine.begin(), cmdLine.end());
-  mutableCmd.push_back(L'\0');
-
-  if (!CreateProcessW(g68Path.c_str(), mutableCmd.data(), nullptr, nullptr, FALSE, 0,
-                      nullptr, exeDir.c_str(), &si, &pi)) {
-    if (wasConnected) connectSelectedPort(true);
-    setStatus(L"Failed launching Gunk68K.exe.", COL_DANGER);
-    return;
-  }
-  CloseHandle(pi.hThread);
+  g_app.prevPageBeforeGunk68k = g_app.activePage;
+  g_app.activePage            = PAGE_GUNK68K_LIVE;
+  g_app.scrollY               = 0.0f;
   g_app.gunk68kRunning.store(true);
-  setStatus(L"Launched Gunk68K Card Emulator \u2014 Studio link paused & handed off (auto-resumes when Gunk68K closes).", COL_CYAN);
 
-  if (g_app.gunk68kWaitThread.joinable()) g_app.gunk68kWaitThread.join();
-  HWND hwndNotify = g_app.hwnd;
-  HANDLE hProc = pi.hProcess;
-  g_app.gunk68kWaitThread = std::thread([hwndNotify, hProc, wasConnected]() {
-    WaitForSingleObject(hProc, INFINITE);
-    CloseHandle(hProc);
-    g_app.gunk68kRunning.store(false);
-    if (hwndNotify && IsWindow(hwndNotify)) {
-      PostMessageW(hwndNotify, WM_APP_GUNK68K_FINISHED, wasConnected ? 1 : 0, 0);
-    }
-  });
+  gunk68k_vm::attachLiveDongleSession(g_app.isConnected ? &g_app.session : nullptr);
+  if (!gunk68k_vm::isVmBootedAndRunning()) {
+    std::wstring bootMsg;
+    (void)gunk68k_vm::bootWorkingCardFromVault(&bootMsg);
+  }
+  if (freshImport && !vaultBanner.empty()) {
+    gunk68k_vm::postOverlayToast(vaultBanner, 5000.0);
+  }
+  gunk68k_vm::startInteractiveWorkerThread();
+  if (g_app.hwnd) {
+    SetTimer(g_app.hwnd, TIMER_GUNK68K_VFD, 16, nullptr);
+    InvalidateRect(g_app.hwnd, nullptr, FALSE);
+  }
+  setStatus(g_app.isConnected
+                ? L"Gunk68K Live Inside Suite \u2022 Sharing Active GunkDong Link (0 Handoff Delay)"
+                : L"Gunk68K Live Inside Suite \u2022 Waiting for GunkDong (BLE / USB) \u2014 Virtual Bus Interface Active",
+            COL_CYAN);
 }
 
 [[maybe_unused]] void handleWindowUnfocusYield() {
@@ -2610,7 +2615,7 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
 
   // Setup & Handheld Sub-Navigation + Interface Theme & Display Settings Bar
   if (inSetupHandheld) {
-    const float barH = S(96.0f);
+    const float barH = S(138.0f);
     fillRoundRect(g, Gdiplus::RectF(marginX, startY, contentW, barH), S(9.0f), COL_BG_CARD, COL_BORDER_CARD, S(1.2f));
     const float gap = S(6.0f);
 
@@ -2635,7 +2640,7 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
                  });
     }
 
-    // Row 2 inside Settings: Interface Theme (True Black AMOLED default) + Technical Hex View + Minimize to Tray + Gunk68K Workspace Check
+    // Row 2 inside Settings: Interface Theme (True Black AMOLED default) + Technical Hex View + Minimize to Tray + Vault Status
     const float r2Y = startY + S(50.0f);
     const float cW  = (contentW - S(16) - gap * 3.0f) / 4.0f;
     Gdiplus::RectF rcThemeSet(marginX + S(8), r2Y, cW, S(36));
@@ -2669,14 +2674,39 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
 
     const auto wsRep = workspace_prep::verifyGunk68kWorkspaceReady();
     drawButton(g, fSubBold.get(), Gdiplus::RectF(marginX + S(8) + 3.0f * (cW + gap), r2Y, cW, S(36)),
-               wsRep.ready ? L"Gunk68K Workspace: READY [\u2713]" : L"Prepare Gunk68K Workspace...",
+               wsRep.ready ? L"Internal Backup Vault: READY [\u2713]" : L"Import Original Backup Vault...",
                wsRep.ready ? COL_DIAG_BLUE_BG : COL_AMBER_BG,
                wsRep.ready ? COL_DIAG_BLUE    : COL_AMBER,
                COL_TEXT_PRIMARY, false, true, []() {
                  g_app.inModalDialog = true;
-                 const bool ok = workspace_prep::ensureGunk68kWorkspaceOrRunWizard(g_app.hwnd, g_app.scale);
+                 std::wstring banner;
+                 const bool ok = workspace_prep::runSmartFirstLaunchVaultFlow(g_app.hwnd, g_app.scale, true, true, &banner, nullptr);
                  g_app.inModalDialog = false;
-                 if (ok) setStatus(L"Gunk68K & Offline .gpack Workspace verified (SHA-256 OK)!", COL_EMERALD);
+                 if (ok) setStatus(banner, COL_EMERALD);
+                 InvalidateRect(g_app.hwnd, nullptr, FALSE);
+               });
+
+    // Row 3 inside Settings: [Restore Virtual Card From Internal Original Backup] & [Re-Import / Manage Backup Vault]
+    const float r3Y = startY + S(94.0f);
+    const float halfW = (contentW - S(16) - gap) * 0.5f;
+    drawButton(g, fSubBold.get(), Gdiplus::RectF(marginX + S(8), r3Y, halfW, S(36)),
+               L"Restore Virtual Card From Internal Original Backup",
+               COL_EMERALD_BG, COL_EMERALD, COL_TEXT_PRIMARY, false, wsRep.ready, []() {
+                 std::wstring msg;
+                 const bool ok = gunk68k_vm::isVmBootedAndRunning()
+                                     ? gunk68k_vm::restoreVirtualCardAndReboot(&msg)
+                                     : workspace_prep::restoreWorkingCardFromOriginalVault(&msg);
+                 setStatus(msg, ok ? COL_EMERALD : COL_DANGER);
+                 InvalidateRect(g_app.hwnd, nullptr, FALSE);
+               });
+    drawButton(g, fSubBold.get(), Gdiplus::RectF(marginX + S(8) + halfW + gap, r3Y, halfW, S(36)),
+               L"Re-Import / Manage Backup Vault",
+               COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY, false, true, []() {
+                 g_app.inModalDialog = true;
+                 std::wstring banner;
+                 const bool ok = workspace_prep::runSmartFirstLaunchVaultFlow(g_app.hwnd, g_app.scale, true, true, &banner, nullptr);
+                 g_app.inModalDialog = false;
+                 if (!banner.empty()) setStatus(banner, ok ? COL_EMERALD : COL_AMBER);
                  InvalidateRect(g_app.hwnd, nullptr, FALSE);
                });
 
@@ -2742,6 +2772,22 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
         [](const Gdiplus::RectF &rc, std::function<void()> onClick) {
           return registerHit(rc, false, std::move(onClick));
         });
+  } else if (g_app.activePage == PAGE_GUNK68K_LIVE) {
+    Gdiplus::RectF panelRc(marginX, viewTop + S(6.0f), contentW, std::max(S(360.0f), viewH - S(12.0f)));
+    std::vector<gunk68k_vm::PanelHitBox> panelHits;
+    gunk68k_vm::renderInteractivePanel(
+        g, panelRc, g_app.scale, g_app.mouseCanvasX, g_app.mouseCanvasY,
+        /*embeddedInSuite=*/true,
+        []() { leaveEmbeddedGunk68kView(); },
+        []() {
+          if (g_app.isConnected) disconnectPort();
+          else connectSelectedPort(false);
+        },
+        panelHits);
+    for (auto &ph : panelHits) {
+      registerHit(ph.rc, false, std::move(ph.onClick));
+    }
+    totalContentH = panelRc.Height;
   } else {
     manual_ui::ManualUiFonts mFonts{fTabHdr.get(), fBody.get(), fBodyBold.get(), fSub.get(), fSubBold.get()};
     totalContentH = setupBarH + g_app.manualUi.renderTab(
@@ -2949,20 +2995,21 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
               headerActionsEnabled && g_app.isConnected && carLoaded,
               []() { g_app.cim.actionStartEngineViaCim(); });
 
-    // Diagnostic Blue (#0A58CA -> #06357A) Rounded Square "GUNK / 68K" Launcher Tile!
+    // Diagnostic Blue (#0A58CA -> #06357A) Rounded Square "GUNK / 68K" Embedded Live Launcher Tile!
+    // NEVER gated by READ CAR or VBAT!
     {
-      const bool g68Active = g_app.gunk68kRunning.load();
+      const bool g68Active = (g_app.activePage == PAGE_GUNK68K_LIVE);
       Gdiplus::RectF rG68(bx, hy, S(196), bh);
       const bool g68Hov = headerActionsEnabled && theme_v246::isCanvasRectHovered(rG68, true);
       const Gdiplus::ARGB g68Bg = !headerActionsEnabled
           ? COL_BG_DISABLED
-          : (g68Active ? COL_AMBER_BG
+          : (g68Active ? COL_EMERALD_DARK
                        : (g68Hov ? theme_v246::computeHoveredFill(COL_DIAG_BLUE_BG, theme_v246::isStudioThemeLight())
                                  : COL_DIAG_BLUE_BG));
       fillRoundRect(g, rG68, S(7.0f), g68Bg,
-                    !headerActionsEnabled ? COL_BORDER_DISABLED : (g68Active ? COL_AMBER : COL_DIAG_BLUE), S(1.3f));
+                    !headerActionsEnabled ? COL_BORDER_DISABLED : (g68Active ? COL_EMERALD : COL_DIAG_BLUE), S(1.3f));
       ownerdraw_ui::drawGunk68kBlueTileBadge(g, Gdiplus::RectF(rG68.X + S(5), rG68.Y + S(3), S(30), S(30)));
-      drawText(g, g68Active ? L"Gunk68K Active" : L"Launch Gunk68K", fSubBold.get(),
+      drawText(g, g68Active ? L"Gunk68K Live [\u2713]" : L"Gunk68K Live", fSubBold.get(),
                Gdiplus::RectF(rG68.X + S(40), rG68.Y, rG68.Width - S(46), rG68.Height),
                headerActionsEnabled ? COL_TEXT_PRIMARY : COL_TEXT_DISABLED, Gdiplus::StringAlignmentCenter);
       if (headerActionsEnabled) {
@@ -2974,10 +3021,11 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
     // Link Status Pill (USB-C or Bluetooth LE + 4-Bar Live Signal Strength)
     const float remW = std::max(S(210.0f), marginX + hdrW - bx);
     Gdiplus::RectF rcLink(bx, hy, remW, bh);
-    if (g_app.gunk68kRunning.load()) {
+    if (g_app.activePage == PAGE_GUNK68K_LIVE && !g_app.isConnected) {
       fillRoundRect(g, rcLink, S(7.0f), COL_AMBER_BG, COL_AMBER, S(1.3f));
-      drawText(g, L"GUNK68K ACTIVE \u2022 STUDIO LINK HANDED OFF (AUTO-RESUME)", fSubBold.get(), rcLink,
+      drawText(g, L"WAITING FOR GUNKDONG (BLE / USB)...", fSubBold.get(), rcLink,
                COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
+      registerHit(rcLink, true, []() { connectSelectedPort(false); });
     } else if (!g_app.isConnected && isAnySuiteJobOrPauseActive()) {
       fillRoundRect(g, rcLink, S(7.0f), COL_AMBER_BG, COL_AMBER, S(1.3f));
       drawText(g, L"LINK PAUSED \u2014 DONGLE COMPLETING FLASH AUTONOMOUSLY", fSubBold.get(), rcLink,
@@ -3028,6 +3076,11 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
     const float tabW   = (hdrW - tabGap * (float)(kNavSlotCount - 1)) / (float)kNavSlotCount;
 
     const auto switchToPage = [](int pageIdx) {
+      if (g_app.activePage == PAGE_GUNK68K_LIVE && pageIdx != PAGE_GUNK68K_LIVE) {
+        if (g_app.hwnd) KillTimer(g_app.hwnd, TIMER_GUNK68K_VFD);
+        gunk68k_vm::attachLiveDongleSession(nullptr);
+        g_app.gunk68kRunning.store(false);
+      }
       g_app.hexEditing     = false;
       g_app.txrxHexEditing = false;
       g_app.r1Editing      = false;
@@ -3798,10 +3851,41 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         SetTimer(hwnd, TIMER_SCREENSHOT, 350, nullptr);
       } else {
+        PostMessageW(hwnd, WM_APP_FIRST_LAUNCH_VAULT, 0, 0);
         PostMessageW(hwnd, WM_APP_DEFERRED_AUTOCONNECT, 0, 0);
         PostMessageW(hwnd, WM_APP_STARTUP_DRIVER_PROMPT, 0, 0);
         PostMessageW(hwnd, WM_APP_CHECK_GITHUB_UPDATE, 0, 0);
       }
+      return 0;
+    }
+
+    case WM_APP_FIRST_LAUNCH_VAULT: {
+      std::wstring vaultBanner;
+      bool freshImport = false;
+      g_app.inModalDialog = true;
+      const bool ok = workspace_prep::runSmartFirstLaunchVaultFlow(
+          hwnd, g_app.scale, true, false, &vaultBanner, &freshImport);
+      g_app.inModalDialog = false;
+      if (!vaultBanner.empty()) {
+        setStatus(vaultBanner, ok ? (freshImport ? COL_CYAN : COL_EMERALD) : COL_AMBER);
+      }
+      if (ok) {
+        triggerAsyncHandheldVaultProvision(hwnd, true);
+      }
+      InvalidateRect(hwnd, nullptr, FALSE);
+      return 0;
+    }
+
+    case WM_APP_AUTO_PROV_P4_DONE: {
+      auto *pSum = reinterpret_cast<std::wstring *>(lp);
+      if (pSum) {
+        if (!pSum->empty() && !g_app.busyWorker.load() && !g_app.flashRunning) {
+          setStatus(*pSum, (wp != 0) ? COL_EMERALD : COL_AMBER);
+        }
+        delete pSum;
+      }
+      g_app.vaultUi.refreshConnectedHandheldAndDrives();
+      InvalidateRect(hwnd, nullptr, FALSE);
       return 0;
     }
 
@@ -3822,6 +3906,9 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DEVICECHANGE: {
       if (wp == DBT_DEVNODES_CHANGED || wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE) {
         g_app.vaultUi.refreshConnectedHandheldAndDrives();
+        if (wp == DBT_DEVICEARRIVAL) {
+          triggerAsyncHandheldVaultProvision(hwnd, true);
+        }
         if (isAnySuiteJobOrPauseActive()) {
           refreshPortsList(true);
           pollAllSuiteHotplugWatchers();
@@ -3956,6 +4043,8 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEMOVE: {
       const float mx = (float)GET_X_LPARAM(lp);
       const float my = (float)GET_Y_LPARAM(lp);
+      g_app.mouseCanvasX = mx;
+      g_app.mouseCanvasY = my;
       theme_v246::updateGlobalHoverCursor(mx, my, g_app.headerHeightPx);
       {
         TRACKMOUSEEVENT tme{};
@@ -4139,6 +4228,10 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_KEYDOWN: {
+      if (g_app.activePage == PAGE_GUNK68K_LIVE && gunk68k_vm::handleWin32KeyDown(wp)) {
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+      }
       if (g_app.activePage == PAGE_TCM_SUITE && g_app.tcm.onKeyDown(wp)) {
         return 0;
       }
@@ -4355,6 +4448,14 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
       }
+      if (wp == TIMER_GUNK68K_VFD) {
+        if (g_app.activePage == PAGE_GUNK68K_LIVE) {
+          InvalidateRect(hwnd, nullptr, FALSE);
+        } else {
+          KillTimer(hwnd, TIMER_GUNK68K_VFD);
+        }
+        return 0;
+      }
       if (wp == TIMER_SCREENSHOT) {
         KillTimer(hwnd, TIMER_SCREENSHOT);
         RECT rc;
@@ -4544,6 +4645,9 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_DESTROY: {
       KillTimer(hwnd, TIMER_TELEM_POLL);
+      KillTimer(hwnd, TIMER_GUNK68K_VFD);
+      gunk68k_vm::attachLiveDongleSession(nullptr);
+      gunk68k_vm::stopInteractiveWorkerThread();
       ensureTrayIcon(hwnd, false);
       stopJ2534YieldWatcher();
       winrt_ble::stopBackgroundBleWatcher();
@@ -4958,6 +5062,40 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
         pOut(outLine);
         LocalFree(argv);
         return (ok1 && ok2 && strcmp(fwStr, "3.0.0") == 0) ? 0 : 1;
+      }
+      if (_wcsicmp(argv[i], L"--provision-p4-from-vault") == 0) {
+        std::wstring comArg = (i + 1 < argc && argv[i + 1][0] != L'-') ? argv[++i] : L"";
+        if (comArg == L"AUTO") comArg.clear();
+        bool forceSec = false;
+        for (int k = 1; k < argc; ++k) {
+          if (_wcsicmp(argv[k], L"--force-sec") == 0) forceSec = true;
+        }
+        std::wstring vBanner;
+        (void)workspace_prep::runSmartFirstLaunchVaultFlow(nullptr, 1.0f, false, false, &vBanner, nullptr);
+        const auto pr = workspace_prep::autoProvisionConnectedHandheldFromVault(comArg, true, nullptr, forceSec);
+        HANDLE hStd = GetStdHandle(STD_OUTPUT_HANDLE);
+        if (hStd && hStd != INVALID_HANDLE_VALUE) {
+          char line[512];
+          snprintf(line, sizeof(line),
+                   "[P4_VAULT_PROV] detected=%d port=%s sec_verified=%d sec_pushed=%d gpack_verified=%d gpack_pushed=%d "
+                   "k0365=%04X k034f=%04X kff00=%04X k0342=%04X k0339=%04X summary=%s\n",
+                   pr.handheld_detected ? 1 : 0,
+                   wideToUtf8(pr.com_port).c_str(),
+                   pr.sec_nvs_verified ? 1 : 0,
+                   pr.sec_nvs_pushed ? 1 : 0,
+                   pr.gpack_verified ? 1 : 0,
+                   pr.gpack_pushed ? 1 : 0,
+                   (unsigned)pr.key_0365_1234,
+                   (unsigned)pr.key_034f_1234,
+                   (unsigned)pr.key_ff00_1234,
+                   (unsigned)pr.key_0342_1234,
+                   (unsigned)pr.key_0339_1234,
+                   wideToUtf8(pr.summary).c_str());
+          DWORD wr = 0;
+          WriteFile(hStd, line, (DWORD)strlen(line), &wr, nullptr);
+        }
+        LocalFree(argv);
+        return (pr.handheld_detected && pr.sec_nvs_verified && pr.gpack_verified && pr.key_0365_1234 == 0xDB24U) ? 0 : 1;
       }
       if (_wcsicmp(argv[i], L"--quicksync-2006") == 0) {
         std::wstring comArg = (i + 1 < argc) ? argv[i + 1] : L"AUTO";
