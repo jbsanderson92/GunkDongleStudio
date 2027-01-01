@@ -96,11 +96,44 @@ void drawBtn(Gdiplus::Graphics &g, Gdiplus::Font *font, const Gdiplus::RectF &rc
              const std::wstring &label, Gdiplus::ARGB bgCol, Gdiplus::ARGB bdrCol,
              Gdiplus::ARGB txtCol, float scale, bool enabled,
              GunkFwRegisterHitFn &regHit, std::function<void()> onClick) {
-  fillCardRect(g, rc, 7.0f * scale, enabled ? bgCol : 0xFF14191D,
-               enabled ? bdrCol : COL_BORDER_SUBTLE, 1.2f * scale);
-  drawTxt(g, label, font, rc, enabled ? txtCol : COL_TEXT_MUTED,
+  const bool hov = enabled && theme_v246::isCanvasRectHovered(rc, false);
+  const Gdiplus::ARGB fill = enabled
+      ? (hov ? theme_v246::computeHoveredFill(bgCol, theme_v246::isStudioThemeLight()) : bgCol)
+      : COL_BG_DISABLED;
+  fillCardRect(g, rc, 7.0f * scale, fill,
+               enabled ? bdrCol : COL_BORDER_DISABLED, 1.2f * scale);
+  drawTxt(g, label, font, rc, enabled ? txtCol : COL_TEXT_DISABLED,
           Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
   if (enabled && onClick && regHit) regHit(rc, std::move(onClick));
+}
+
+struct ModulePillVisual {
+  std::wstring  pillText;
+  Gdiplus::ARGB bg;
+  Gdiplus::ARGB bdr;
+  Gdiplus::ARGB fg;
+};
+
+ModulePillVisual computeMechanicModuleStatusPill(bool carUnlocked,
+                                                 bool isGunked,
+                                                 bool stockUpdateAvail,
+                                                 bool upgradeReady,
+                                                 bool stockAlreadyLatest) {
+  if (!carUnlocked) {
+    return {L"LOCKED \u2014 READ CAR", COL_BG_DISABLED, COL_BORDER_DISABLED, COL_TEXT_DISABLED};
+  }
+  if (isGunked) {
+    return {L"GUNKED (v3)", COL_EMERALD_DARK, COL_EMERALD, 0xFFFFFFFFUL};
+  }
+  if (stockUpdateAvail) {
+    return {L"STOCK \u2014 UPDATE AVAILABLE", COL_AMBER_BG, COL_AMBER,
+            theme_v246::isStudioThemeLight() ? COL_TEXT_PRIMARY : COL_AMBER};
+  }
+  if (upgradeReady || !stockAlreadyLatest) {
+    return {L"FACTORY STOCK (UPGRADE READY)", COL_DIAG_BLUE_BG, COL_DIAG_BLUE,
+            theme_v246::isStudioThemeLight() ? COL_DIAG_BLUE_DARK : COL_TEXT_PRIMARY};
+  }
+  return {L"LATEST FACTORY STOCK", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_SECONDARY};
 }
 
 bool readBinFile(const std::wstring &path, std::vector<uint8_t> &out) {
@@ -160,12 +193,14 @@ void GunkFirmwareController::init(HWND hwnd,
                                   DongleSession *session,
                                   cim_suite::CimSuiteController *cimCtrl,
                                   GunkFwSetStatusFn statusCb,
-                                  GunkFwModalGuardFn modalCb) {
-  m_hwnd       = hwnd;
-  m_session    = session;
-  m_cimCtrl    = cimCtrl;
-  m_setStatus  = std::move(statusCb);
-  m_modalGuard = std::move(modalCb);
+                                  GunkFwModalGuardFn modalCb,
+                                  std::function<void(int)> jumpSettingsModCb) {
+  m_hwnd            = hwnd;
+  m_session         = session;
+  m_cimCtrl         = cimCtrl;
+  m_setStatus       = std::move(statusCb);
+  m_modalGuard      = std::move(modalCb);
+  m_jumpSettingsMod = std::move(jumpSettingsModCb);
 
   GunkFwTarget wTgt = GFW_TGT_REC;
   std::vector<uint8_t> dGbf, aGbf;
@@ -185,10 +220,13 @@ void GunkFirmwareController::shutdown() {
 
 void GunkFirmwareController::setAllCardsCollapsed(bool collapsed) {
   std::lock_guard<std::mutex> lk(m_mtx);
-  m_collapseCim = collapsed;
-  m_collapseRec = collapsed;
-  m_collapseUec = collapsed;
-  m_collapseAcc = collapsed;
+  m_collapseCim   = collapsed;
+  m_collapseRec   = collapsed;
+  m_collapseUec   = collapsed;
+  m_collapseAcc   = collapsed;
+  m_collapseBcm   = collapsed;
+  m_collapseDoors = collapsed;
+  m_collapseMiu   = collapsed;
 }
 
 bool GunkFirmwareController::isModuleGunked(int modIdx0To3) const {
@@ -282,7 +320,7 @@ void GunkFirmwareController::onHotplugPollTick() {
 // =============================================================================
 namespace {
 
-inline uint32_t parseCim1APnStemU32(const std::string &s) {
+[[maybe_unused]] inline uint32_t parseCim1APnStemU32(const std::string &s) {
   for (size_t i = 0; i < s.size(); ++i) {
     if (s[i] >= '0' && s[i] <= '9') {
       uint64_t v = 0ULL;
@@ -299,7 +337,7 @@ inline uint32_t parseCim1APnStemU32(const std::string &s) {
   return 0UL;
 }
 
-inline std::string extractCimDidAsciiOrBcdPn(const uint8_t* data, size_t len) {
+[[maybe_unused]] inline std::string extractCimDidAsciiOrBcdPn(const uint8_t* data, size_t len) {
   if (!data || len == 0U) return std::string();
   bool asciiOk = true;
   size_t digitRun = 0U;
@@ -373,7 +411,7 @@ inline bool isBlockedFor12842079FlashPn(uint32_t pn) {
   return false;
 }
 
-inline bool isCompatibleCim12842079Pn(uint32_t endPnNum, uint32_t swPnNum, uint32_t calPnNum, uint32_t basePnNum) {
+[[maybe_unused]] inline bool isCompatibleCim12842079Pn(uint32_t endPnNum, uint32_t swPnNum, uint32_t calPnNum, uint32_t basePnNum) {
   const uint32_t all[4] = {endPnNum, swPnNum, calPnNum, basePnNum};
   for (uint32_t p : all) {
     if (isBlockedFor12842079FlashPn(p)) return false;
@@ -445,66 +483,52 @@ bool verifyBatchCim12842079PreFlashGate(SessionT &sess, std::wstring &outErr) {
 void GunkFirmwareController::actionCheckCarAndModuleStatus() {
   launchWorker([this]() {
     if (!m_session || !m_session->isConnected()) {
-      notifyStatus(L"Connect GunkDong via wired USB-C first to check car & module status.", COL_AMBER);
+      notifyStatus(L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON", COL_DANGER);
       return;
     }
-    notifyStatus(L"Probing OEM SW ($1A C1/CB) & Gunk v2.5 ($1A F7) status across CIM (P-Bus) and REC / UEC / ACC (33.3k I-Bus)...", COL_CYAN);
-    (void)m_session->configureCanBus(GD_BUS_PBUS_500K, 500000UL, true, false, true);
-    (void)m_session->setSwcanMode(3U, true);
-    (void)m_session->configureCanBus(GD_BUS_IBUS_33K3, 33333UL, true, false, true);
-
-    struct ProbeSpec { uint8_t bus; uint16_t tx; const wchar_t *tag; const wchar_t *defPn; };
-    const ProbeSpec specs[4] = {
-      {GD_BUS_PBUS_500K, 0x245U, L"03_CIM", L"12842079AA"},
-      {GD_BUS_IBUS_33K3, 0x249U, L"05_REC", L"12772126AE"},
-      {GD_BUS_IBUS_33K3, 0x24FU, L"04_UEC", L"12783250BE"},
-      {GD_BUS_IBUS_33K3, 0x245U, L"16_ACC", L"12758248CA"},
+    notifyStatus(L"Running Sub-250ms Two-Stage Car Scan & On-CIM Registry Sync...", COL_CYAN);
+    gunk_vtis::FastCarManifestResult mf{};
+    std::wstring summary;
+    const auto keySolverFn = [](uint16_t algo, uint16_t seed, uint16_t &outKey) {
+      (void)sec_local::ensureLocalVaultReady(true, nullptr);
+      return sec_local::computeSeedKey16Internal(seed, algo, outKey, nullptr) && (seed == 0U || outKey != 0U);
     };
-
-    const uint8_t reqF7[2] = {0x1AU, kGunkOptDid};
-    std::vector<uint8_t> rx;
-    int gunkCnt = 0, onlineCnt = 0;
-    std::wstring summary = L"Car Scan: ";
-
-    for (int i = 0; i < 4; ++i) {
-      std::string hwPn, swPn;
-      const bool alive = globaltis_import::probeLiveModuleHwAndSwPn(
-          *m_session, specs[i].bus, specs[i].tx, specs[i].tx + 0x400U, hwPn, swPn);
-      bool hasFw = false;
-      uint8_t sVer = 0U;
-      GunkModOptionBlock blk{};
-      if (m_session->transceiveHwIsotp(specs[i].bus, specs[i].tx, specs[i].tx + 0x400U,
-                                       reqF7, 2U, rx, 750U) &&
-          rx.size() >= 18U && rx[0] == 0x5AU && rx[1] == kGunkOptDid &&
-          validateGunkOptionBlock(&rx[2], 16U, &blk)) {
-        hasFw = true;
-        sVer  = blk.schema_ver;
-        gunkCnt++;
-      }
-      const bool modOnline = alive || hasFw;
-      if (modOnline) onlineCnt++;
-
-      std::wstring swWide = specs[i].defPn;
-      if (!swPn.empty()) {
-        swWide.assign(swPn.begin(), swPn.end());
-      } else if (!hwPn.empty()) {
-        swWide.assign(hwPn.begin(), hwPn.end());
-      }
-
+    if (!m_session->runFastReadCarAndManifest(true, keySolverFn, mf, summary)) {
       {
         std::lock_guard<std::mutex> lk(m_mtx);
-        m_probed[i]    = true;
-        m_online[i]    = modOnline;
-        m_detected[i]  = hasFw;
-        m_schemaVer[i] = sVer;
-        if (modOnline) m_oemSwPn[i] = swWide;
+        m_tunerSummary = summary;
       }
-      summary += std::wstring(specs[i].tag) + L"=" +
-                 (hasFw ? L"[GUNK v2.5]  " : (modOnline ? L"[STOCK]  " : L"[OFFLINE]  "));
+      notifyStatus(summary, COL_DANGER);
+      return;
     }
 
+    // Map GD_FMOD_* (0=CIM, 1=UEC, 2=REC, 3=ACC) to GunkFirmwareController slots (0=CIM, 1=REC, 2=UEC, 3=ACC)
+    const int kFastToUi[4] = {GD_FMOD_CIM, GD_FMOD_REC, GD_FMOD_UEC, GD_FMOD_ACC};
+    const wchar_t *kDefPns[4] = {L"12842079AA", L"12772126AE", L"12783250BE", L"12758248CA"};
+    int gunkCnt = 0, onlineCnt = 0;
     {
       std::lock_guard<std::mutex> lk(m_mtx);
+      for (int ui = 0; ui < 4; ++ui) {
+        const auto &sl = mf.scan.mods[kFastToUi[ui]];
+        const bool on  = (sl.flags & GD_FMOD_FLG_ONLINE) != 0U;
+        const bool gk  = (sl.flags & GD_FMOD_FLG_GUNKED) != 0U;
+        m_probed[ui]    = true;
+        m_online[ui]    = on;
+        m_detected[ui]  = gk;
+        m_schemaVer[ui] = gk ? kGunkOptSchemaVer : 0U;
+        if (on) {
+          onlineCnt++;
+          const uint32_t pn = sl.sw_pn ? sl.sw_pn : sl.hw_pn;
+          if (pn != 0U) {
+            wchar_t pbuf[32];
+            swprintf(pbuf, 32, L"%u", (unsigned)pn);
+            m_oemSwPn[ui] = pbuf;
+          } else {
+            m_oemSwPn[ui] = kDefPns[ui];
+          }
+        }
+        if (gk) gunkCnt++;
+      }
       m_tunerSummary = summary;
     }
     notifyStatus(summary, gunkCnt > 0 ? COL_EMERALD : (onlineCnt > 0 ? COL_CYAN : COL_AMBER));
@@ -516,8 +540,9 @@ void GunkFirmwareController::actionGunkAllUngunkedModules() {
     notifyStatus(L"Another module flash is currently active.", COL_AMBER);
     return;
   }
-  if (!m_session || !m_session->isConnected()) {
-    notifyStatus(L"Connect GunkDong via wired USB-C first to Gunk un-gunked modules.", COL_AMBER);
+  std::wstring preGateErr;
+  if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, true, preGateErr)) {
+    notifyStatus(preGateErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preGateErr, COL_DANGER);
     return;
   }
 
@@ -533,7 +558,7 @@ void GunkFirmwareController::actionGunkAllUngunkedModules() {
     }
   }
   if (todoCnt == 0) {
-    notifyStatus(L"All 4 Saab 9-3 modules (CIM, REC, UEC & ACC) are already GUNK v2.5!", COL_EMERALD);
+    notifyStatus(L"All 4 core modules (CIM, REC, UEC & ACC) are already Gunk upgraded!", COL_EMERALD);
     return;
   }
 
@@ -551,20 +576,12 @@ void GunkFirmwareController::actionGunkAllUngunkedModules() {
   }
 
   launchWorker([this, doCim = doMod[0], doRec = doMod[1], doUec = doMod[2], doAcc = doMod[3]]() {
+    ScopedStudioExclusiveWriteLock exLock(m_session, true);
     int okCnt = 0;
     if (doCim && m_cimCtrl && !m_abortFlag.load()) {
-      m_progressStage = L"Batch 1/4: Verifying 03_CIM $1A (0xCB/0xC1/0xC2/0xCC) & Gunking 12842079AA...";
+      m_progressStage = L"Batch 1/4: Checking Steering Lock & Keys (CIM) & Installing Custom Upgrade...";
       m_progressPct.store(5);
       requestUiRefresh();
-      std::wstring cimGateErr;
-      if (!verifyBatchCim12842079PreFlashGate(*m_session, cimGateErr)) {
-        {
-          std::lock_guard<std::mutex> lk(m_mtx);
-          m_progressStage = cimGateErr;
-        }
-        notifyStatus(cimGateErr, COL_DANGER);
-        return;
-      }
       std::wstring cimSum;
       if (m_cimCtrl->runOnePassGunkCimBatchSync(false, cimSum)) {
         markModuleGunked(0, true);
@@ -584,8 +601,8 @@ void GunkFirmwareController::actionGunkAllUngunkedModules() {
       bool builtOk = false;
       if (tgt == GFW_TGT_REC) {
         const auto opt = makeRecOptionBlock(true, 3U, 0U, 6U);
-        builtOk = buildPatchedRec12772126Ae(rawAppGbf, true, opt, goldenStock, buildErr) &&
-                  buildPatchedRec12772126Ae(rawAppGbf, false, opt, targetAppGbf, buildErr);
+        builtOk = buildPatchedAnyRecGbf(rawAppGbf, true, opt, goldenStock, buildErr) &&
+                  buildPatchedAnyRecGbf(rawAppGbf, false, opt, targetAppGbf, buildErr);
       } else if (tgt == GFW_TGT_UEC) {
         const auto opt = makeUecOptionBlock(true, 28U, true, 25U, true);
         builtOk = buildPatchedUec12783250Be(rawAppGbf, true, opt, goldenStock, buildErr) &&
@@ -626,14 +643,22 @@ bool GunkFirmwareController::locateModuleSpsPair(GunkFwTarget tgt,
                                                  std::wstring &outErr) {
   outDriverGbf.clear();
   outAppGbf.clear();
-  const uint32_t wantPn = kTargetSpecs[tgt].expected_pn;
-  const size_t   wantSz = (tgt == GFW_TGT_ACC) ? kAcc12758248CaGbfBytes : kRec12772126AeGbfBytes;
+  uint32_t wantPn = kTargetSpecs[tgt].expected_pn;
+  if (tgt == GFW_TGT_REC && m_session && m_session->hasActiveCarProfile()) {
+    const auto mf = m_session->getActiveCarManifest();
+    if (mf.scan.platform_code == 2U || mf.scan.mods[GD_FMOD_REC].sw_pn == 12764433UL) {
+      wantPn = 12764433UL; // 9460 Cadillac BLS 05_REC (12764433AD)
+    }
+  }
+  const size_t wantSz = (tgt == GFW_TGT_ACC) ? kAcc12758248CaGbfBytes : kRec12772126AeGbfBytes;
 
   auto considerEntry = [&](const std::vector<uint8_t> &bytes, const std::wstring &name) {
     if (bytes.size() < 20U || bytes[4] != 0x21U) return;
     const uint16_t modId = rdBe16(&bytes[2]);
     const uint32_t pn    = rdBe32(&bytes[5]);
-    if (modId == 0x0001U && bytes.size() == wantSz && pn == wantPn && outAppGbf.empty()) {
+    const bool recMatch  = (tgt == GFW_TGT_REC) &&
+                           (pn == wantPn || (wantPn == 12772126UL && pn == 12764433UL));
+    if (modId == 0x0001U && bytes.size() == wantSz && (pn == wantPn || recMatch) && outAppGbf.empty()) {
       outAppGbf = bytes;
       outDesc   = name;
     } else if (modId == 0x0002U && bytes.size() <= 4096U && outDriverGbf.empty()) {
@@ -644,6 +669,38 @@ bool GunkFirmwareController::locateModuleSpsPair(GunkFwTarget tgt,
       }
     }
   };
+
+  // 0. Check compiled multi-year gunk_my03_11.gpack first (SD/loose-file-free workspace!)
+  {
+    gunk_gpack::GpackReader gp;
+    const std::wstring gpPathW = gunk_vtis::getWindowsGunkSuiteSpsCacheDir(false) + L"\\gunk_my03_11.gpack";
+    if (gp.openStdioFile(gunk_vtis::wideToUtf8Str(gpPathW).c_str(), false, nullptr)) {
+      const uint8_t fmod = (tgt == GFW_TGT_REC) ? GD_FMOD_REC : ((tgt == GFW_TGT_UEC) ? GD_FMOD_UEC : GD_FMOD_ACC);
+      uint8_t plat = 1U;
+      uint16_t my  = 2006U;
+      bool conv    = false;
+      uint32_t hwPn = 0UL, swPn = wantPn;
+      if (m_session && m_session->hasActiveCarProfile()) {
+        const auto mf = m_session->getActiveCarManifest();
+        plat = mf.scan.platform_code ? mf.scan.platform_code : 1U;
+        my   = mf.scan.model_year ? mf.scan.model_year : 2006U;
+        conv = (mf.scan.vin[5] == '7' || mf.scan.vin[5] == '6');
+        hwPn = mf.scan.mods[fmod].hw_pn;
+        swPn = mf.scan.mods[fmod].sw_pn;
+      }
+      const int cIdx = gp.findMatchingCalForModule(fmod, plat, my, conv, hwPn, swPn, 0U);
+      if (cIdx >= 0) {
+        std::vector<uint8_t> ld, ap;
+        if (gp.resolveModuleCalibration(cIdx, gunk_vtis::GunkSpsCalMode::FACTORY_STOCK, nullptr, ld, ap, nullptr, nullptr) &&
+            !ld.empty() && !ap.empty()) {
+          outDriverGbf = std::move(ld);
+          outAppGbf    = std::move(ap);
+          outDesc      = L"gunk_my03_11.gpack";
+          return true;
+        }
+      }
+    }
+  }
 
   // 1. User-selected manual .gbf override
   std::wstring manPath;
@@ -709,8 +766,8 @@ bool GunkFirmwareController::locateModuleSpsPair(GunkFwTarget tgt,
   }
 
   if (outAppGbf.empty() || outDriverGbf.empty()) {
-    outErr = std::wstring(L"Could not locate local SPS .gbf pair for ") + kTargetSpecs[tgt].name +
-             L" \u2014 index your SPS folder in [Local Vault] or click [Browse Local .gbf...].";
+    outErr = std::wstring(L"Could not locate local .gbf calibration pair for ") + kTargetSpecs[tgt].name +
+             L" \u2014 index your calibration folder in [Local Vault] or click [Browse Local .gbf...].";
     return false;
   }
   return true;
@@ -721,7 +778,7 @@ void GunkFirmwareController::actionBrowseModuleGbf(GunkFwTarget tgt) {
   OPENFILENAMEW ofn{};
   ofn.lStructSize = sizeof(ofn);
   ofn.hwndOwner   = m_hwnd;
-  ofn.lpstrFilter = L"Saab SPS GBF / ZIP (*.gbf;*.GBF;*.zip)\0*.gbf;*.GBF;*.zip\0";
+  ofn.lpstrFilter = L"Module Calibration GBF / ZIP (*.gbf;*.GBF;*.zip)\0*.gbf;*.GBF;*.zip\0";
   ofn.lpstrFile   = fileBuf;
   ofn.nMaxFile    = MAX_PATH;
   ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
@@ -734,7 +791,7 @@ void GunkFirmwareController::actionBrowseModuleGbf(GunkFwTarget tgt) {
   if (tgt == GFW_TGT_REC) m_recManualPath = fileBuf;
   else if (tgt == GFW_TGT_UEC) m_uecManualPath = fileBuf;
   else m_accManualPath = fileBuf;
-  notifyStatus(L"Selected local SPS .gbf source.", COL_EMERALD);
+  notifyStatus(L"Selected local .gbf calibration source.", COL_EMERALD);
 }
 
 std::wstring GunkFirmwareController::getWalPath() const {
@@ -802,6 +859,14 @@ void GunkFirmwareController::actionStartModuleFlash(GunkFwTarget tgt, bool resto
       }
     }
   } else {
+    // Step 0: Centralized Strict Live-Vehicle Connection Gate (`requireLiveVehicleReady` w/ >=10.70V flash floor)
+    std::wstring preGateErr;
+    if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_IBUS_33K3, kTargetSpecs[tgt].tx_id,
+                                                          kTargetSpecs[tgt].rx_id, true, true, preGateErr)) {
+      notifyStatus(preGateErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preGateErr, COL_DANGER);
+      return;
+    }
+
     // "Latest OEM SPS Firmware First" Gate against saab_1998_2011_catalog.json
     if (!restoreStock && m_session && m_session->isConnected()) {
       std::string liveHw, liveSw;
@@ -814,7 +879,7 @@ void GunkFirmwareController::actionStartModuleFlash(GunkFwTarget tgt, bool resto
             m_hwnd, kTargetSpecs[tgt].name, liveHw, liveSw,
             true, m_modalGuard, latestEnt, latestZip);
         if (dec == globaltis_import::SpsGateDecision::CANCELLED) {
-          notifyStatus(L"Gunk Firmware flash cancelled at Latest OEM SPS Firmware Gate.", COL_AMBER);
+          notifyStatus(L"Gunk Firmware flash cancelled at Latest Stock Calibration Gate.", COL_AMBER);
           return;
         }
         if (dec == globaltis_import::SpsGateDecision::UPGRADE_LATEST_STOCK_ONLY) {
@@ -845,8 +910,8 @@ void GunkFirmwareController::actionStartModuleFlash(GunkFwTarget tgt, bool resto
       std::lock_guard<std::mutex> lk(m_mtx);
       if (tgt == GFW_TGT_REC) {
         const auto opt = makeRecOptionBlock(m_recEn, m_recPulses, m_recSpeedMode, m_recCooldownS);
-        builtOk = buildPatchedRec12772126Ae(rawAppGbf, true, opt, goldenStock, buildErr) &&
-                  buildPatchedRec12772126Ae(rawAppGbf, restoreStock, opt, targetAppGbf, buildErr);
+        builtOk = buildPatchedAnyRecGbf(rawAppGbf, true, opt, goldenStock, buildErr) &&
+                  buildPatchedAnyRecGbf(rawAppGbf, restoreStock, opt, targetAppGbf, buildErr);
       } else if (tgt == GFW_TGT_UEC) {
         const auto opt = makeUecOptionBlock(m_uecCornerEn, m_uecMaxMph, m_uecAccompEn, m_uecAccompS, m_uecDeconflictSportTap);
         builtOk = buildPatchedUec12783250Be(rawAppGbf, true, opt, goldenStock, buildErr) &&
@@ -896,11 +961,44 @@ void GunkFirmwareController::executeGbfStreamFlashInWorker(GunkFwTarget tgt,
                                                            bool isResume,
                                                            uint32_t resumeStreamOff) {
   if (!m_session || !m_session->isConnected()) {
-    notifyStatus(L"Connect Gunk Dongle via USB-C or Wireless BLE first.", COL_DANGER);
+    notifyStatus(L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON", COL_DANGER);
     return;
   }
 
   const auto &spec = kTargetSpecs[tgt];
+  if (!isResume || resumeStreamOff == 0U) {
+    std::wstring liveGateErr;
+    if (!m_session->requireLiveVehicleReady(GD_BUS_IBUS_33K3, spec.tx_id, spec.rx_id, true, true, liveGateErr)) {
+      notifyStatus(liveGateErr, COL_DANGER);
+      return;
+    }
+    // Cross-flash hardware shield (prevents 9440 12772126AE <-> 9460 BLS 12764433AD REC cross-flash!)
+    const char *tagStr = (tgt == GFW_TGT_REC) ? "05_REC" : ((tgt == GFW_TGT_UEC) ? "04_UEC" : "16_ACC");
+    const uint32_t gbfPn = (targetAppGbf.size() >= 12U) ? rdBe32(&targetAppGbf[5]) : spec.expected_pn;
+    if (const auto *sTgt = gunk_vtis::findSaab93SpsTarget(tagStr, GD_BUS_IBUS_33K3, spec.tx_id)) {
+      gunk_vtis::LiveEcuSpsInfo liveInfo{};
+      if (gunk_vtis::gatherLiveEcuSpsInfo(
+              *sTgt,
+              [this](uint8_t bus, uint16_t txId, uint16_t rxId, const uint8_t *tx, uint16_t txLen,
+                     std::vector<uint8_t> &rxOut, uint8_t *outNrc, uint32_t tms) {
+                return m_session->transceiveHwIsotp(bus, txId, rxId, tx, txLen, rxOut, tms, true, outNrc);
+              },
+              liveInfo)) {
+        const auto shield = gunk_vtis::evaluateIbusModuleCrossFlashShield(tagStr, gbfPn, liveInfo);
+        if (!shield.allowed) {
+          notifyStatus(gunk_vtis::utf8ToWideStr(shield.reason), COL_DANGER);
+          return;
+        }
+      }
+    }
+  }
+
+  ScopedStudioExclusiveWriteLock exWriteLock(m_session, true);
+  const bool isStockImg = (targetAppGbf.size() >= 20U) &&
+                          ((gunkdong_crc32_ieee(targetAppGbf.data(), (uint32_t)targetAppGbf.size()) == kRec12772126AeStockCrc32) ||
+                           (gunkdong_crc32_ieee(targetAppGbf.data(), (uint32_t)targetAppGbf.size()) == kBlsRec12764433AdStockCrc32) ||
+                           (gunkdong_crc32_ieee(targetAppGbf.data(), (uint32_t)targetAppGbf.size()) == kUec12783250BeStockCrc32) ||
+                           (gunkdong_crc32_ieee(targetAppGbf.data(), (uint32_t)targetAppGbf.size()) == kAcc12758248CaStockCrc32));
   const bool hasBlkxStageV2 = m_session->supportsBlkxStageV2();
   GunkHelloInfoRsp hello{};
   GunkDongTelemetryRsp telem{};
@@ -937,8 +1035,8 @@ void GunkFirmwareController::executeGbfStreamFlashInWorker(GunkFwTarget tgt,
     notifyStatus(L"ABORTED: Engine must be OFF (RPM == 0) and Speed == 0.", COL_DANGER);
     return;
   }
-  if (telem.vbat_mv > 0U && telem.vbat_mv < 11400U) {
-    notifyStatus(L"ABORTED: Live VBAT is below 11.40 V hard floor \u2014 connect 12V battery tender!", COL_DANGER);
+  if (telem.vbat_mv < 10700U) {
+    notifyStatus(L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON", COL_DANGER);
     return;
   }
 
@@ -987,11 +1085,28 @@ void GunkFirmwareController::executeGbfStreamFlashInWorker(GunkFwTarget tgt,
     clearWal();
     std::wstring sweepNote;
     (void)sec_local::sweepPostFlashTransientUCodes(*m_session, 1500U, &sweepNote);
+    {
+      const uint16_t regBit = (tgt == GFW_TGT_REC) ? kGunkRegBitRec
+                            : (tgt == GFW_TGT_UEC) ? kGunkRegBitUec
+                                                   : kGunkRegBitAcc;
+      const int fmodIdx = (tgt == GFW_TGT_REC) ? GD_FMOD_REC
+                        : (tgt == GFW_TGT_UEC) ? GD_FMOD_UEC
+                                               : GD_FMOD_ACC;
+      (void)m_session->syncPostWriteRegistryF8(
+          isStockImg ? 0U : regBit,
+          isStockImg ? regBit : 0U,
+          fmodIdx,
+          isStockImg ? 0U : 0x61U,
+          [](uint16_t algo, uint16_t seed, uint16_t &outKey) {
+            (void)sec_local::ensureLocalVaultReady(true, nullptr);
+            return sec_local::computeSeedKey16Internal(seed, algo, outKey, nullptr) && (seed == 0U || outKey != 0U);
+          });
+    }
     m_progressPct.store(100);
     {
       std::lock_guard<std::mutex> lk(m_mtx);
       m_hasRecoveryWal         = false;
-      m_detected[(int)tgt + 1] = true;
+      m_detected[(int)tgt + 1] = !isStockImg;
       m_progressStage          = L"Complete \u2014 Module Software Verified & Neighbor Faults Cleared!";
     }
     notifyStatus(std::wstring(spec.name) + L" software update completed cleanly! " + sweepNote, COL_EMERALD);
@@ -1214,13 +1329,24 @@ float GunkFirmwareController::renderTab(Gdiplus::Graphics &g,
   const float gap = 12.0f * scale;
   float curY      = startY;
   const bool busy = isWorkerBusy() || (m_cimCtrl && m_cimCtrl->isWorkerBusy());
+  const bool carUnlocked = m_session && m_session->hasActiveCarProfile();
+  const bool vehWriteReady = dongleConnected && carUnlocked;
+
+  const auto activeMf = carUnlocked ? m_session->getActiveCarManifest() : gunk_vtis::FastCarManifestResult{};
+  const auto gpackRep = carUnlocked ? m_session->getLastGpackReadiness() : gunk_gpack::GpackCarReadinessReport{};
+
+  if (!carUnlocked) {
+    curY += ownerdraw_ui::renderReadCarLockBanner(
+        g, fonts.fBodyBold, fonts.fSub, contentX, curY, contentW, scale, dongleConnected, busy, regHit,
+        [this]() { actionCheckCarAndModuleStatus(); });
+  }
 
   // Mechanic Pre-Flight Readiness Summary Banner
   {
     const float cautH = 50.0f * scale;
     fillCardRect(g, Gdiplus::RectF(contentX, curY, contentW, cautH), 9.0f * scale,
                  COL_BG_CARD, COL_EMERALD, 1.3f * scale);
-    drawTxt(g, L"SHOP CHECKLIST: 12V Battery Charger Connected (>= 10.7 V)  \u2022  Key ON (Engine Off)  \u2022  USB-C or Wireless Ready",
+    drawTxt(g, L"SHOP CHECKLIST: 12V Battery Charger Connected (>= 10.7 V)  \u2022  Key ON (Engine Off)  \u2022  USB-C or Bluetooth LE Ready",
             fonts.fSubBold,
             Gdiplus::RectF(contentX + pad, curY + 5.0f * scale, contentW - 2.0f * pad, 20.0f * scale),
             COL_EMERALD);
@@ -1236,63 +1362,113 @@ float GunkFirmwareController::renderTab(Gdiplus::Graphics &g,
     fillCardRect(g, Gdiplus::RectF(contentX, curY, contentW, banH), 10.0f * scale, COL_AMBER_BG, COL_AMBER, 1.5f * scale);
     drawTxt(g, std::wstring(L"UNPLUG RECOVERY READY: ") + kTargetSpecs[m_recoveryTgt].name,
             fonts.fBodyBold, Gdiplus::RectF(contentX + pad, curY + 8.0f * scale, contentW - 240.0f * scale, 22.0f * scale), COL_AMBER);
-    drawTxt(g, L"GunkDong C6 $3E hold-alive + WAL checkpoint ready \u2014 click [RESUME FLASH] to finish.",
+    drawTxt(g, L"Dongle session hold-alive + recovery checkpoint ready \u2014 click [RESUME UPDATE] to finish.",
             fonts.fSub, Gdiplus::RectF(contentX + pad, curY + 30.0f * scale, contentW - 240.0f * scale, 20.0f * scale), COL_TEXT_PRIMARY);
     drawBtn(g, fonts.fSubBold, Gdiplus::RectF(contentX + contentW - 210.0f * scale, curY + 12.0f * scale, 194.0f * scale, 34.0f * scale),
-            L"RESUME FLASH", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale,
+            L"RESUME UPDATE", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale,
             dongleConnected && !busy, regHit, [this]() { actionStartModuleFlash(m_recoveryTgt, false, true); });
     curY += banH + gap;
   }
 
-  // 1. Top Hero Card — [Check Car & Module Status] + [Gunk All Un-Gunked Modules] + Live Badges
-  const bool showProg = (m_workerState.load() == GFW_WK_FLASHING || m_workerState.load() == GFW_WK_PAUSED_UNPLUGGED);
-  const float heroH   = (showProg ? 184.0f : 152.0f) * scale;
-  fillCardRect(g, Gdiplus::RectF(contentX, curY, contentW, heroH), 10.0f * scale, COL_BG_CARD, COL_EMERALD, 1.4f * scale);
+  // Resolve uniform status pills across all 7 body/chassis modules:
+  //   0=CIM (GD_FMOD_CIM), 1=REC (GD_FMOD_REC), 2=UEC (GD_FMOD_UEC), 3=ACC (GD_FMOD_ACC),
+  //   4=BCM (GD_FMOD_BCM), 5=Doors (GD_FMOD_DDM/PDM), 6=MIU (GD_FMOD_MIU)
+  auto getModPill7 = [&](int idx7) -> ModulePillVisual {
+    const int kMapFmod[7] = {GD_FMOD_CIM, GD_FMOD_REC, GD_FMOD_UEC, GD_FMOD_ACC,
+                             GD_FMOD_BCM, GD_FMOD_DDM, GD_FMOD_MIU};
+    const int fm = kMapFmod[idx7];
+    bool isGunk = (idx7 < 4) ? m_detected[idx7] : false;
+    if (carUnlocked) {
+      isGunk = isGunk ||
+               ((activeMf.scan.mods[fm].flags & GD_FMOD_FLG_GUNKED) != 0U) ||
+               ((activeMf.scan.live_gunked_mask16 & (1U << fm)) != 0U);
+    }
+    const bool updAvail = carUnlocked && gpackRep.pack_loaded && gpackRep.mods[fm].stock_update_available;
+    const bool upgReady = carUnlocked && ((idx7 < 4) || (gpackRep.pack_loaded && gpackRep.mods[fm].gunk_upgrade_available));
+    const bool latStock = carUnlocked && gpackRep.pack_loaded && gpackRep.mods[fm].stock_already_latest && !upgReady;
+    return computeMechanicModuleStatusPill(carUnlocked, isGunk, updAvail, upgReady, latStock);
+  };
 
-  drawTxt(g, L"MODULE UPGRADES & OPTIONS (2003\u20132014 SAAB 9-3 & CADILLAC BLS)",
+  auto getModSwPn7 = [&](int idx7) -> std::wstring {
+    if (idx7 < 4 && carUnlocked) return m_oemSwPn[idx7];
+    const int kMapFmod[7] = {GD_FMOD_CIM, GD_FMOD_REC, GD_FMOD_UEC, GD_FMOD_ACC,
+                             GD_FMOD_BCM, GD_FMOD_DDM, GD_FMOD_MIU};
+    if (carUnlocked) {
+      const auto &sl = activeMf.scan.mods[kMapFmod[idx7]];
+      const uint32_t pn = sl.sw_pn ? sl.sw_pn : sl.hw_pn;
+      if (pn != 0U) return std::to_wstring(pn);
+    }
+    return L"\u2014";
+  };
+
+  // 1. Top Hero Card — [READ CAR] + [Install All Custom Upgrades] + 7 Live Module Status Pills
+  const bool showProg = (m_workerState.load() == GFW_WK_FLASHING || m_workerState.load() == GFW_WK_PAUSED_UNPLUGGED);
+  const float heroH   = (showProg ? 222.0f : 190.0f) * scale;
+  fillCardRect(g, Gdiplus::RectF(contentX, curY, contentW, heroH), 10.0f * scale, COL_BG_CARD,
+               carUnlocked ? COL_EMERALD : COL_BORDER_CARD, 1.4f * scale);
+
+  std::wstring heroTitle = L"MODULE UPGRADES & OPTIONS";
+  if (carUnlocked) {
+    const std::wstring vBan = formatActiveVehicleBanner(activeMf);
+    if (!vBan.empty()) heroTitle += L"  \u2022  " + vBan;
+  } else {
+    heroTitle += L"  (2003\u20132014 9440 & 9460 PLATFORMS)";
+  }
+  drawTxt(g, heroTitle,
           fonts.fHdr, Gdiplus::RectF(contentX + pad, curY + 10.0f * scale, contentW - 180.0f * scale, 26.0f * scale), COL_TEXT_PRIMARY);
 
-  const bool anyOpen = !(m_collapseCim && m_collapseRec && m_collapseUec && m_collapseAcc);
+  const bool anyOpen = !(m_collapseCim && m_collapseRec && m_collapseUec && m_collapseAcc &&
+                         m_collapseBcm && m_collapseDoors && m_collapseMiu);
   drawBtn(g, fonts.fSubBold, Gdiplus::RectF(contentX + contentW - pad - 134.0f * scale, curY + 10.0f * scale, 134.0f * scale, 28.0f * scale),
           anyOpen ? L"COLLAPSE ALL" : L"EXPAND ALL", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_SECONDARY, scale,
           true, regHit, [this, anyOpen]() {
-            m_collapseCim = m_collapseRec = m_collapseUec = m_collapseAcc = anyOpen;
+            setAllCardsCollapsed(anyOpen);
             requestUiRefresh();
           });
 
-  // 4 Live Module Status Pills (OEM SW PN + STOCK vs GUNK v2.5)
-  const wchar_t *kModTags[4] = {
-      isStudioTechHexView() ? L"Steering & Keys [0x245]" : L"Steering & Keys (CIM)",
-      isStudioTechHexView() ? L"Rear Fusebox [0x249]"    : L"Rear Lights (REC)",
-      isStudioTechHexView() ? L"Front Fusebox [0x24F]"   : L"Front Lights (UEC)",
-      isStudioTechHexView() ? L"Climate Unit [0x245]"    : L"Climate & Seats (ACC)"};
-  const float pillW = (contentW - 2.0f * pad - 3.0f * 8.0f * scale) / 4.0f;
-  const float pillY = curY + 44.0f * scale;
-  for (int i = 0; i < 4; ++i) {
-    const std::wstring badge = m_detected[i] ? L"CUSTOM" : L"STOCK";
-    const std::wstring lbl   = std::wstring(kModTags[i]) + L" (" + m_oemSwPn[i] + L") \u2022 " + badge;
-    Gdiplus::RectF rP(contentX + pad + (float)i * (pillW + 8.0f * scale), pillY, pillW, 32.0f * scale);
-    fillCardRect(g, rP, 7.0f * scale,
-                 m_detected[i] ? COL_EMERALD_DARK : COL_BG_CTRL,
-                 m_detected[i] ? COL_EMERALD : (m_probed[i] ? COL_AMBER : COL_BORDER_CARD), 1.2f * scale);
-    drawTxt(g, lbl, fonts.fSubBold, rP, COL_TEXT_PRIMARY,
+  // Row 1 (4 Pills: Steering & Keys, Front Lights, Rear Lights, Climate) + Row 2 (3 Pills: Body & Locks, Doors, Gauge Cluster)
+  const wchar_t *kShortNames7[7] = {
+      L"Steering & Keys: ", L"Rear Lights: ", L"Front Lights: ", L"Climate & Seats: ",
+      L"Body & Locks: ",    L"Door Controls: ", L"Gauge Cluster: "};
+  const int kRow1Idx[4] = {0, 2, 1, 3}; // CIM, UEC, REC, ACC
+  const float p1W = (contentW - 2.0f * pad - 3.0f * 8.0f * scale) / 4.0f;
+  const float p1Y = curY + 42.0f * scale;
+  for (int c = 0; c < 4; ++c) {
+    const int mi = kRow1Idx[c];
+    const auto pv = getModPill7(mi);
+    Gdiplus::RectF rP(contentX + pad + (float)c * (p1W + 8.0f * scale), p1Y, p1W, 30.0f * scale);
+    fillCardRect(g, rP, 7.0f * scale, pv.bg, pv.bdr, 1.2f * scale);
+    drawTxt(g, std::wstring(kShortNames7[mi]) + pv.pillText, fonts.fSubBold, rP, pv.fg,
             Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
   }
 
-  const float actY  = pillY + 40.0f * scale;
+  const int kRow2Idx[3] = {4, 5, 6}; // BCM, Doors, MIU
+  const float p2W = (contentW - 2.0f * pad - 2.0f * 8.0f * scale) / 3.0f;
+  const float p2Y = p1Y + 36.0f * scale;
+  for (int c = 0; c < 3; ++c) {
+    const int mi = kRow2Idx[c];
+    const auto pv = getModPill7(mi);
+    Gdiplus::RectF rP(contentX + pad + (float)c * (p2W + 8.0f * scale), p2Y, p2W, 30.0f * scale);
+    fillCardRect(g, rP, 7.0f * scale, pv.bg, pv.bdr, 1.2f * scale);
+    drawTxt(g, std::wstring(kShortNames7[mi]) + pv.pillText, fonts.fSubBold, rP, pv.fg,
+            Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
+  }
+
+  const float actY  = p2Y + 38.0f * scale;
   const float halfW = (contentW - 2.0f * pad - 12.0f * scale) * 0.5f;
   drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(contentX + pad, actY, halfW, 38.0f * scale),
-          L"SCAN CONNECTED CAR MODULES", COL_CYAN_BG, COL_CYAN, COL_TEXT_PRIMARY, scale,
+          carUnlocked ? L"RE-READ CAR & MODULE STATUS" : L"READ CAR (UNLOCK VEHICLE TOOLS)",
+          COL_CYAN_BG, COL_CYAN, COL_TEXT_PRIMARY, scale,
           dongleConnected && !busy, regHit, [this]() { actionCheckCarAndModuleStatus(); });
   drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(contentX + pad + halfW + 12.0f * scale, actY, halfW, 38.0f * scale),
           L"INSTALL ALL CUSTOM UPGRADES", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale,
-          dongleConnected && !busy, regHit, [this]() { actionGunkAllUngunkedModules(); });
+          vehWriteReady && !busy, regHit, [this]() { actionGunkAllUngunkedModules(); });
 
   drawTxt(g, m_tunerSummary, fonts.fSub,
           Gdiplus::RectF(contentX + pad, actY + 42.0f * scale, contentW - 2.0f * pad, 20.0f * scale), COL_TEXT_SECONDARY);
 
   if (showProg) {
-    Gdiplus::RectF pBg(contentX + pad, curY + 150.0f * scale, contentW - 2.0f * pad, 24.0f * scale);
+    Gdiplus::RectF pBg(contentX + pad, curY + 188.0f * scale, contentW - 2.0f * pad, 24.0f * scale);
     fillCardRect(g, pBg, 6.0f * scale, COL_BG_CTRL, COL_BORDER_SUBTLE, 1.0f * scale);
     const float pw = std::max(0.0f, std::min(1.0f, (float)m_progressPct.load() / 100.0f)) * pBg.Width;
     if (pw > 2.0f) fillCardRect(g, Gdiplus::RectF(pBg.X, pBg.Y, pw, pBg.Height), 6.0f * scale, COL_EMERALD_DARK);
@@ -1301,7 +1477,8 @@ float GunkFirmwareController::renderTab(Gdiplus::Graphics &g,
   }
   curY += heroH + gap;
 
-  auto renderOnePassModuleCard = [&](int modIdx,
+  auto renderOnePassModuleCard = [&](int modIdx7,
+                                     int settingsModIdx,
                                      const std::wstring &modTitle,
                                      const std::wstring &installedModsDesc,
                                      const std::wstring &safetyProofDesc,
@@ -1309,20 +1486,25 @@ float GunkFirmwareController::renderTab(Gdiplus::Graphics &g,
                                      std::function<void()> onGunkThis,
                                      std::function<void()> onRestoreStock,
                                      std::function<void()> onBrowseOpt) {
-    const bool isGunk = m_detected[modIdx];
-    const std::wstring badge = L"Part No: " + m_oemSwPn[modIdx] + L"   \u2022   " +
-                               (isGunk ? L"[ CUSTOM ]" : L"[ STOCK ]");
+    const auto pv     = getModPill7(modIdx7);
+    const bool isGunk = (pv.pillText.find(L"GUNKED") != std::wstring::npos);
+    const std::wstring pnTxt = getModSwPn7(modIdx7);
     const float hdrH  = 46.0f * scale;
     const float bodyH = 104.0f * scale;
     const float totH  = collapsed ? hdrH : (hdrH + bodyH);
 
     Gdiplus::RectF rc(contentX, curY, contentW, totH);
     fillCardRect(g, rc, 10.0f * scale, COL_BG_CARD, isGunk ? COL_EMERALD : COL_BORDER_CARD, 1.3f * scale);
-    drawTxt(g, (collapsed ? L"[+]  " : L"[-]  ") + modTitle, fonts.fBodyBold,
-            Gdiplus::RectF(contentX + pad, curY, contentW * 0.62f, hdrH), COL_TEXT_PRIMARY);
-    drawTxt(g, badge, fonts.fSubBold,
-            Gdiplus::RectF(contentX + contentW * 0.60f, curY, contentW * 0.40f - pad, hdrH),
-            isGunk ? COL_EMERALD : COL_AMBER, Gdiplus::StringAlignmentFar);
+    const std::wstring leftHdr = (collapsed ? L"[+]  " : L"[-]  ") + modTitle +
+                                 ((pnTxt != L"\u2014") ? (L"  \u2022  Part " + pnTxt) : L"");
+    drawTxt(g, leftHdr, fonts.fBodyBold,
+            Gdiplus::RectF(contentX + pad, curY, contentW - 290.0f * scale, hdrH), COL_TEXT_PRIMARY);
+
+    Gdiplus::RectF rPill(contentX + contentW - pad - 258.0f * scale, curY + 9.0f * scale, 258.0f * scale, 28.0f * scale);
+    fillCardRect(g, rPill, 7.0f * scale, pv.bg, pv.bdr, 1.2f * scale);
+    drawTxt(g, pv.pillText, fonts.fSubBold, rPill, pv.fg,
+            Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
+
     regHit(Gdiplus::RectF(contentX, curY, contentW, hdrH), [this, &collapsed]() {
       collapsed = !collapsed;
       requestUiRefresh();
@@ -1338,20 +1520,36 @@ float GunkFirmwareController::renderTab(Gdiplus::Graphics &g,
               Gdiplus::RectF(bx, by + 24.0f * scale, bw, 22.0f * scale), COL_TEXT_SECONDARY);
 
       const float btnY = by + 54.0f * scale;
-      const bool hasBrowse = (bool)onBrowseOpt;
-      const float w1 = bw * (hasBrowse ? 0.50f : 0.64f);
-      const float w2 = bw * (hasBrowse ? 0.28f : 0.34f);
-      drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(bx, btnY, w1, 38.0f * scale),
-              isGunk ? L"RE-INSTALL CUSTOM UPGRADE" : L"INSTALL CUSTOM UPGRADE",
-              COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale,
-              dongleConnected && !busy, regHit, std::move(onGunkThis));
-      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(bx + w1 + 10.0f * scale, btnY, w2, 38.0f * scale),
-              L"RESTORE FACTORY STOCK SOFTWARE", COL_AMBER_BG, COL_AMBER, COL_AMBER, scale,
-              dongleConnected && !busy, regHit, std::move(onRestoreStock));
-      if (hasBrowse) {
-        drawBtn(g, fonts.fSub, Gdiplus::RectF(bx + w1 + w2 + 20.0f * scale, btnY, bw - w1 - w2 - 20.0f * scale, 38.0f * scale),
-                L"BROWSE .GBF...", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_SECONDARY, scale,
-                !busy, regHit, std::move(onBrowseOpt));
+      const bool hasFlashPair = (bool)onGunkThis && (bool)onRestoreStock;
+      if (hasFlashPair) {
+        const bool hasBrowse = (bool)onBrowseOpt;
+        const float w1 = bw * (hasBrowse ? 0.36f : 0.42f);
+        const float w2 = bw * (hasBrowse ? 0.24f : 0.28f);
+        const float w3 = bw * (hasBrowse ? 0.24f : 0.28f);
+        drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(bx, btnY, w1, 38.0f * scale),
+                isGunk ? L"RE-INSTALL CUSTOM UPGRADE" : L"INSTALL CUSTOM UPGRADE",
+                COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale,
+                vehWriteReady && !busy, regHit, std::move(onGunkThis));
+        drawBtn(g, fonts.fSubBold, Gdiplus::RectF(bx + w1 + 8.0f * scale, btnY, w2, 38.0f * scale),
+                L"CHANGE MODULE SETTINGS", COL_CYAN_BG, COL_CYAN, COL_TEXT_PRIMARY, scale,
+                vehWriteReady && !busy, regHit, [this, settingsModIdx]() {
+                  if (m_jumpSettingsMod) m_jumpSettingsMod(settingsModIdx);
+                });
+        drawBtn(g, fonts.fSubBold, Gdiplus::RectF(bx + w1 + w2 + 16.0f * scale, btnY, w3, 38.0f * scale),
+                L"RESTORE FACTORY STOCK", COL_AMBER_BG, COL_AMBER, COL_AMBER, scale,
+                vehWriteReady && !busy, regHit, std::move(onRestoreStock));
+        if (hasBrowse) {
+          const float usedW = w1 + w2 + w3 + 24.0f * scale;
+          drawBtn(g, fonts.fSub, Gdiplus::RectF(bx + usedW, btnY, bw - usedW, 38.0f * scale),
+                  L"SELECT FILE...", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_SECONDARY, scale,
+                  !busy, regHit, std::move(onBrowseOpt));
+        }
+      } else {
+        drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(bx, btnY, bw, 38.0f * scale),
+                L"CHANGE MODULE SETTINGS", COL_CYAN_BG, COL_CYAN, COL_TEXT_PRIMARY, scale,
+                vehWriteReady && !busy, regHit, [this, settingsModIdx]() {
+                  if (m_jumpSettingsMod) m_jumpSettingsMod(settingsModIdx);
+                });
       }
     }
     curY += totH + gap;
@@ -1359,10 +1557,10 @@ float GunkFirmwareController::renderTab(Gdiplus::Graphics &g,
 
   // Card 1: Steering Lock & Keys (CIM)
   renderOnePassModuleCard(
-      0,
+      0, 0,
       isStudioTechHexView() ? L"Steering Lock & Keys (CIM) [0x245 P-Bus]" : L"Steering Lock & Keys (CIM)",
-      L"Includes: Steering Column Lock Delete \u2022 Steering Wheel Gear Shifters \u2022 Lane-Change Blinkers \u2022 5-Car Key Sharing \u2022 Aftermarket Radio",
-      L"Automatic Key & Immobilizer backup saved before update \u2022 Configure settings anytime in [Module Settings] tab.",
+      L"Includes: Steering Column Lock Delete \u2022 Steering Wheel Gear Shifters \u2022 Lane-Change Blinkers \u2022 5-Car Key Sharing \u2022 Push-to-Start",
+      L"Automatic Key & Immobilizer backup saved before update \u2022 Syncs On-CIM Upgrade Registry automatically.",
       m_collapseCim,
       [this]() {
         if (m_cimCtrl) m_cimCtrl->actionStartOnePassGunkCimFlash(false);
@@ -1372,9 +1570,20 @@ float GunkFirmwareController::renderTab(Gdiplus::Graphics &g,
       },
       nullptr);
 
-  // Card 2: Rear Fusebox & Lights (REC)
+  // Card 2: Front Fusebox & Lights (UEC)
   renderOnePassModuleCard(
-      1,
+      2, 2,
+      isStudioTechHexView() ? L"Front Fusebox & Lights (UEC) [0x24F I-Bus]" : L"Front Fusebox & Lights (UEC)",
+      L"Includes: Low-Speed Cornering Fog Lights (<28 mph) \u2022 Smart LED / Full LED Bulb Modes \u2022 Headlight & DRL Voltage Saver",
+      L"Smooth cornering fog activation with turn signals & steering angle \u2022 Zero bulb-outage false alarms.",
+      m_collapseUec,
+      [this]() { actionStartModuleFlash(GFW_TGT_UEC, false); },
+      [this]() { actionStartModuleFlash(GFW_TGT_UEC, true); },
+      [this]() { actionBrowseModuleGbf(GFW_TGT_UEC); });
+
+  // Card 3: Rear Fusebox & Lights (REC)
+  renderOnePassModuleCard(
+      1, 1,
       isStudioTechHexView() ? L"Rear Fusebox & Lights (REC) [0x249 I-Bus]" : L"Rear Fusebox & Lights (REC)",
       L"Includes: 3x Center Brake Light Tap Pulse \u2022 Hard-Braking Strobe \u2022 Smart LED / Full LED Bulb Modes \u2022 Tail Light Voltage Saver",
       L"Eliminates cold LED bulb flicker while keeping dead-bulb warnings active \u2022 Zero fault codes.",
@@ -1383,20 +1592,9 @@ float GunkFirmwareController::renderTab(Gdiplus::Graphics &g,
       [this]() { actionStartModuleFlash(GFW_TGT_REC, true); },
       [this]() { actionBrowseModuleGbf(GFW_TGT_REC); });
 
-  // Card 3: Front Fusebox & Lights (UEC)
-  renderOnePassModuleCard(
-      2,
-      isStudioTechHexView() ? L"Front Fusebox & Lights (UEC) [0x24F I-Bus]" : L"Front Fusebox & Lights (UEC)",
-      L"Includes: Low-Speed Cornering Fog Lights (<28 mph) \u2022 Smart LED / Full LED Bulb Modes \u2022 Daytime Running Light & Headlight Voltage Saver",
-      L"Smooth cornering fog activation with turn signals & steering angle \u2022 Zero bulb-outage false alarms.",
-      m_collapseUec,
-      [this]() { actionStartModuleFlash(GFW_TGT_UEC, false); },
-      [this]() { actionStartModuleFlash(GFW_TGT_UEC, true); },
-      [this]() { actionBrowseModuleGbf(GFW_TGT_UEC); });
-
   // Card 4: Climate & Heated Seats (ACC)
   renderOnePassModuleCard(
-      3,
+      3, 3,
       isStudioTechHexView() ? L"Climate & Heated Seats (ACC) [0x245 I-Bus]" : L"Climate & Heated Seats (ACC)",
       L"Includes: Automatic Cold-Start Heated Seats & Defrost -> Warm-Engine Cabin Comfort Preset \u2022 Parked Warmup Window Venting",
       L"Waits for stable alternator charging after engine start; touching any climate button cancels preset immediately.",
@@ -1404,6 +1602,30 @@ float GunkFirmwareController::renderTab(Gdiplus::Graphics &g,
       [this]() { actionStartModuleFlash(GFW_TGT_ACC, false); },
       [this]() { actionStartModuleFlash(GFW_TGT_ACC, true); },
       [this]() { actionBrowseModuleGbf(GFW_TGT_ACC); });
+
+  // Card 5: Body & Locks (BCM)
+  renderOnePassModuleCard(
+      4, 4,
+      isStudioTechHexView() ? L"Body & Locks (BCM) [0x242 I-Bus]" : L"Body & Locks (BCM)",
+      L"Includes: Key-Fob Comfort Window Close \u2022 Auto Speed Door Lock (8 mph) \u2022 Key-Out Auto Unlock \u2022 Factory Software Check",
+      L"Original factory comfort & lock configuration backed up automatically before applying changes.",
+      m_collapseBcm, nullptr, nullptr, nullptr);
+
+  // Card 6: Driver & Passenger Doors
+  renderOnePassModuleCard(
+      5, 4,
+      isStudioTechHexView() ? L"Driver & Passenger Doors [0x243/0x248 I-Bus]" : L"Driver & Passenger Doors",
+      L"Includes: One-Touch Auto-Up Pinch Protection \u2022 Mirror Tilt & Folding Options \u2022 Door Module Software Check",
+      L"Configure front and rear door comfort & window anti-pinch behavior in <1 second.",
+      m_collapseDoors, nullptr, nullptr, nullptr);
+
+  // Card 7: Gauge Cluster (MIU)
+  renderOnePassModuleCard(
+      6, 0,
+      isStudioTechHexView() ? L"Gauge Cluster (MIU) [0x246 I-Bus]" : L"Gauge Cluster (MIU)",
+      L"Includes: Cluster Info HUD (Boost, Coolant, Volts, Torque, Ethanol) \u2022 Shift Light & Turbo Gauge Unlock \u2022 Sport/Winter Lamp Test",
+      L"Odometer memory strictly write-protected \u2022 Controlled right from steering-wheel buttons.",
+      m_collapseMiu, nullptr, nullptr, nullptr);
 
   return curY - startY;
 }

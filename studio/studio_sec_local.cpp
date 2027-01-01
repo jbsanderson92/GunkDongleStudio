@@ -1410,12 +1410,12 @@ bool locateInstalledTisInteractive(HWND hwndOwner, std::wstring &outMsg) {
   ofn.lStructSize = sizeof(ofn);
   ofn.hwndOwner   = hwndOwner;
   ofn.lpstrFilter =
-      L"Installed TIS / GlobalTIS / Tech2Win Files (dllsecurity.dll; *.jar; *.bin; *.ssa)\0"
+      L"Local Security & Card Archive Files (dllsecurity.dll; *.jar; *.bin; *.ssa)\0"
       L"dllsecurity.dll;*security*.dll;*.jar;*.bin;*.ssa\0"
       L"All Files (*.*)\0*.*\0";
   ofn.lpstrFile   = fileBuf;
   ofn.nMaxFile    = MAX_PATH;
-  ofn.lpstrTitle  = L"Locate Installed TIS2000 / GlobalTIS / Tech2Win File (Passive Offline Read Only)";
+  ofn.lpstrTitle  = L"Locate Local Security or 32 MB Card File (Passive Offline Read Only)";
   ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
   if (!GetOpenFileNameW(&ofn)) {
     outMsg = L"Offline security file selection cancelled.";
@@ -1434,7 +1434,7 @@ SecVaultSummary queryVaultSummary() {
   if (!g_rt.loaded) {
     s.ready        = false;
     s.status_badge = L"VAULT NOT PROVISIONED";
-    s.detail_text  = L"Locate local TIS2000 / GlobalTIS / Tech2Win install to cache offline $27 vault.";
+    s.detail_text  = L"Locate local calibration/security archive to cache offline $27 vault.";
     return s;
   }
 
@@ -1450,12 +1450,12 @@ SecVaultSummary queryVaultSummary() {
     wchar_t buf[160];
     swprintf(buf, 160, L"Machine-salted SCV1 cached (%u GMLAN ch%ls)",
              (unsigned)s.channel_count,
-             s.has_sas_record ? L" + Tech2 SAS" : L", 11-opcode tables verified");
+             s.has_sas_record ? L" + 68K Access" : L", 11-opcode tables verified");
     s.detail_text = buf;
   } else {
-    s.status_badge = L"OFFLINE VAULT READY (TECH2 SAS)";
+    s.status_badge = L"OFFLINE VAULT READY (68K ACCESS)";
     wchar_t buf[160];
-    swprintf(buf, 160, L"Authorized Tech2 card SAS cached (%u solved slots, %u GMLAN ch)",
+    swprintf(buf, 160, L"Authorized 68K card access cached (%u solved slots, %u GMLAN ch)",
              (unsigned)s.sas_solved_count, (unsigned)s.channel_count);
     s.detail_text = buf;
   }
@@ -1469,7 +1469,7 @@ bool exportRawPipeVaultForHandheld(std::vector<uint8_t> &outPipeBlob, std::wstri
     (void)loadCachedLocalVaultLocked();
   }
   if (!g_rt.loaded) {
-    if (outErr) *outErr = L"Offline Security Vault is not ready yet \u2014 run Auto-Scan or locate TIS / Tech2Win first.";
+    if (outErr) *outErr = L"Offline Security Vault is not ready yet \u2014 run Auto-Scan or locate your local archive first.";
     return false;
   }
 
@@ -1571,18 +1571,18 @@ bool unlockModule27(DongleSession &session,
       const uint8_t nrc = rx[2];
       if (nrc == 0x37U && attempt < maxNrc37Retries) {
         if (onStageNote) {
-          wchar_t wmsg[96];
-          swprintf(wmsg, 96, L"ECU security time-delay active (NRC 0x37) \u2014 waiting 2.0s (%u/%u)...",
+          wchar_t wmsg[112];
+          swprintf(wmsg, 112, L"Security Wait Timer \u2014 Keep Key ON (10.5s, retry %u/%u)...",
                    (unsigned)(attempt + 1U), (unsigned)maxNrc37Retries);
           onStageNote(wmsg);
         }
-        // Keep S3 session alive with $3E 00 during 2000 ms NRC 0x37 delay
-        for (int slice = 0; slice < 20; ++slice) {
+        // Hold GMLAN S3 session alive with $3E 00 every 1.8s across full 10,500 ms NRC 0x37 delay
+        for (int slice = 0; slice < 105; ++slice) {
           if (abortFlag && abortFlag->load()) {
             outErr = L"Security unlock cancelled by user.";
             return false;
           }
-          if (slice == 10) {
+          if ((slice % 18) == 9) {
             const uint8_t tp[8] = {0x02U, 0x3EU, 0x00U, 0, 0, 0, 0, 0};
             (void)session.sendRawCan(bus, txId, tp, 8U, false);
           }
@@ -1619,8 +1619,11 @@ bool unlockModule27(DongleSession &session,
   uint16_t keyVal = 0U;
   const bool calcOk = computeSeedKey16Internal(seedVal, algoId, keyVal, &outErr);
   SecureZeroMemory(&seedVal, sizeof(seedVal));
-  if (!calcOk) {
+  if (!calcOk || keyVal == 0x0000U) {
     SecureZeroMemory(&keyVal, sizeof(keyVal));
+    if (outErr.empty()) {
+      outErr = L"SEC VAULT NOT LOADED - CHECK SECURITY ACCESS";
+    }
     return false;
   }
 
@@ -1854,8 +1857,14 @@ bool sweepPostFlashTransientUCodes(DongleSession &session,
     bool hasU = false, hasOther = false;
     if (!queryNodeA9(n, hasU, hasOther)) continue;
     if (hasU && !hasOther) {
+      const uint8_t clr04[1] = {0x04U};
       const uint8_t clr14[1] = {0x14U};
-      if (session.transceiveHwIsotp(n.bus, n.txId, n.rxId, clr14, 1U, crx, 450U)) {
+      bool clrSent = session.transceiveHwIsotp(n.bus, n.txId, n.rxId, clr04, 1U, crx, 450U) &&
+                     !crx.empty() && crx[0] == 0x44U;
+      if (!clrSent) {
+        clrSent = session.transceiveHwIsotp(n.bus, n.txId, n.rxId, clr14, 1U, crx, 450U);
+      }
+      if (clrSent) {
         ++clearedModules;
         Sleep(120);
         bool stillU = false, stillOther = false;

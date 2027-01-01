@@ -1,0 +1,34 @@
+#include <windows.h>
+#include "gunk68k_res.h"
+
+IDI_GUNK68K_ICON ICON "gunk68k.ico"
+1 RT_MANIFEST "../studio/studio.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     3,0,0,0
+PRODUCTVERSION  3,0,0,0
+FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
+FILEFLAGS       0x0L
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_APP
+FILESUBTYPE     0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "Sanderson Tech LLC\0"
+            VALUE "FileDescription",  "Gunk68K v3.0.0 - 68EC020 Diagnostic Card Emulator & Background Calibrator\0"
+            VALUE "FileVersion",      "3.0.0.0\0"
+            VALUE "InternalName",     "Gunk68K\0"
+            VALUE "LegalCopyright",   "Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC\0"
+            VALUE "OriginalFilename", "Gunk68K.exe\0"
+            VALUE "ProductName",      "Gunk68K - 68EC020 Diagnostic Card Emulator\0"
+            VALUE "ProductVersion",   "3.0.0.0\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

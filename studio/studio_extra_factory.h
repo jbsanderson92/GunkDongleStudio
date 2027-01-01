@@ -6,7 +6,6 @@
 #pragma once
 
 #include "studio_backend.h"
-#include "studio_garage.h"
 #include "studio_gunk_fw.h"
 #include "studio_og95_kw82.h"
 #include "gunk_mod_option_block.h"
@@ -51,7 +50,6 @@ public:
 
   void init(HWND hwnd,
             DongleSession *session,
-            garage::GarageController *garageCtrl,
             gunk_fw::GunkFirmwareController *gunkFwCtrl,
             ExtraSetStatusFn statusCb,
             ExtraModalGuardFn modalCb);
@@ -93,10 +91,12 @@ private:
   void actionReadOg95DiceTwice();
   void actionApplyOg95DiceTwice();
   void actionRestoreOriginalCarCoding();
+  void actionReadClusterHudConfig();
+  void actionApplyClusterHudConfig();
+  void actionUnlockFaceliftIpcFeatures();
 
   HWND                             m_hwnd    = nullptr;
   DongleSession                   *m_session = nullptr;
-  garage::GarageController        *m_garage  = nullptr;
   gunk_fw::GunkFirmwareController *m_gunkFw  = nullptr;
   ExtraSetStatusFn                 m_setStatus;
   ExtraModalGuardFn                m_modalGuard;
@@ -118,6 +118,8 @@ private:
   bool                             m_cimOppCancel    = true;
   bool                             m_cimNoIcm        = false;
   bool                             m_cimUnpluggedScl = true;
+  bool                             m_cimPushStart    = true;
+  bool                             m_cimFob4Start    = true;
   uint8_t                          m_cimTcmBtnMode   = CIM_TCM_BTN_OFF;
   bool                             m_cimDriveChime   = true;
 
@@ -155,6 +157,13 @@ private:
   bool                             m_doorPinchOn[4]     = {true, true, true, true};
   bool                             m_autoSpeedLock12kph = false;
   bool                             m_keyOutAutoUnlock   = false;
+  bool                             m_clusterHudEnable   = false;
+  uint8_t                          m_clusterHudPage     = 0U;
+  uint8_t                          m_clusterHudBlinks   = 3U;
+  bool                             m_clusterHudUsUnits  = true;
+  bool                             m_ipcTurboGaugeEn    = true;
+  bool                             m_ipcShiftLightEn    = true;
+  std::wstring                     m_clusterHudPreview  = L"Cluster Info HUD Standby (2007\u20132011 9-3 & 2006\u20132010 BLS)";
   og95_kw82::Og95DiceTwiceCoding   m_og95Coding{};
 };
 

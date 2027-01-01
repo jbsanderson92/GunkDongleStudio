@@ -148,6 +148,7 @@ public:
   // 1-Pass v2.4.5 Gunk CIM Flasher entry points (called from Tab 1 Gunk Modules & batch [Gunk All Un-Gunked Modules])
   void actionStartOnePassGunkCimFlash(bool restoreStockOnly = false);
   bool runOnePassGunkCimBatchSync(bool restoreStockOnly, std::wstring &outSummary);
+  void actionStartEngineViaCim();
 
   void onDongleConnected();
   void onHotplugPollTick();
@@ -186,19 +187,27 @@ private:
   void actionRemoveSpareKeySlot(int slotIdx1Based);
   void actionRestoreSpareKeySlot(int slotIdx1Based);
 
-  // Wizard 2 Actions (Guided Key Marriage & Read-Only Mystery Key Inspector)
+  // Wizard 2 Actions (Guided Key Marriage, Zero-Hex Blank Key Wizard A, 5-Car Share Wizard B & Mystery Key Inspector)
   void actionStartKeyMarriage();
   void actionProgramCurrentKey();
   void actionAdvanceNextKey();
   void actionFinishKeyMarriage();
+  void actionWizardAddBlankKeyStep1();
+  void actionWizardAddBlankKeyStep2();
+  void actionWizardShareKeyCopyDonor();
+  void actionWizardShareKeyPrepareTarget();
+  void actionWizardShareKeyCommitTarget();
+  bool loadPersistedSharedDonorKey();
+  bool savePersistedSharedDonorKey(const SavedSharedKeyProfile &prof);
   void actionProbeMysteryKeyReadOnly();
   void actionExportMysteryKeyCsv();
 
-  // Wizard 3 Actions (Gunk CIM Firmware Flasher 12842079AA)
+  // Wizard 3 Actions (Multi-Era 2003-2011 9440 & 9460 BLS Gunk CIM Firmware Flasher)
   bool locateLocalCimSpsFiles(std::vector<uint8_t> &outLoader867,
                               std::vector<uint8_t> &outStockApp179k,
                               std::wstring &outSourceDesc,
-                              std::wstring &outErr);
+                              std::wstring &outErr,
+                              uint32_t preferredCalPn = 0UL);
   void actionBrowseLocalCimGbf();
   void actionImportDonorIskForSlot(int slotIdx2To5);
   void actionClearDonorIskForSlot(int slotIdx2To5);
@@ -268,25 +277,32 @@ private:
   std::wstring               m_nvmSourceLabel       = L"No 512B image loaded";
   std::wstring               m_goldenEepromPath;
 
-  // Wizard 2: Guided Key Marriage & Mystery Key Inspector
+  // Wizard 2: Guided Key Marriage, Wizard A (Add Blank Key), Wizard B (Share Key Across Cars) & Mystery Key Inspector
   CimKeyWizStage             m_keyWizStage          = CIM_KW_IDLE;
   uint8_t                    m_keyWizSlot           = 1;
-  std::wstring               m_keyWizPrompt         = L"Click [1. Start Key Marriage] to auto-backup 93LC66A and enter 125 kHz ISM learn mode.";
+  bool                       m_blankWizSwapReady    = false;
+  bool                       m_shareWizSwapReady    = false;
+  bool                       m_hasSavedDonorKey     = false;
+  SavedSharedKeyProfile      m_savedDonorKey        = {};
+  std::wstring               m_savedDonorBadge      = L"No Donor Key Copied Yet";
+  std::wstring               m_keyWizPrompt         = L"Choose Guided Wizard A [Add New Blank Key] or Wizard B [Share Existing Key Across 2\u20135 Cars] (Zero Manual Codes).";
   std::vector<MysteryKeyProbeEntry> m_keyProbes;
 
-  // Wizard 3: Gunk CIM Firmware Flasher (12842079AA)
+  // Wizard 3: Multi-Era Gunk CIM Firmware Flasher (2003-2011 9440 & 9460 BLS)
   bool                       m_patchSclRepair       = true;
   bool                       m_patchComfortBlink    = true;
   uint8_t                    m_comfortFlashes       = 3;
   uint8_t                    m_comfortTapMode       = 0; // 0=350ms, 1=250ms, 2=450ms
   bool                       m_comfortOppCancel     = true;
   bool                       m_patch5Isk            = true;
+  bool                       m_patchPushStart       = true;
+  bool                       m_patchFob4thStart     = true;
   bool                       m_patchNoIcmDelete     = false;
   bool                       m_patchTelemetry5Hz    = false;
   SharedSlotDonorInfo        m_sharedSlots[4];      // Slots #2..#5 (idx 0..3)
   std::wstring               m_manualCimGbfPath;
   std::wstring               m_manualMod749Path;
-  std::wstring               m_fwFlashNote          = L"Ready \u2014 auto-discovers user-local 03_CIM 12842079AA package from Local Vault / SPS folder.";
+  std::wstring               m_fwFlashNote          = L"Ready \u2014 auto-discovers user-local 03_CIM 12842079AA package from Local Vault / calibration folder.";
   CimRecoveryBannerMode      m_recoveryMode         = CIM_REC_NONE;
   uint32_t                   m_recoveryOffset       = 0;
   std::atomic<bool>          m_waitingReplugResume{false};

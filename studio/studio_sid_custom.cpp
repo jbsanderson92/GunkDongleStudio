@@ -275,8 +275,12 @@ void drawTxt(Gdiplus::Graphics &g, const std::wstring &s, Gdiplus::Font *f,
 void drawBtn(Gdiplus::Graphics &g, Gdiplus::Font *f, const Gdiplus::RectF &r,
              const std::wstring &lbl, Gdiplus::ARGB bg, Gdiplus::ARGB bdr, Gdiplus::ARGB fg,
              float scale, bool en, SidRegisterHitFn regHit, std::function<void()> fn) {
-  fillCard(g, r, 6.0f * scale, en ? bg : COL_BG_CTRL, en ? bdr : COL_BORDER_SUBTLE, 1.1f * scale);
-  drawTxt(g, lbl, f, r, en ? fg : COL_TEXT_MUTED, Gdiplus::StringAlignmentCenter);
+  const bool hov = en && theme_v246::isCanvasRectHovered(r, false);
+  const Gdiplus::ARGB fill = en
+      ? (hov ? theme_v246::computeHoveredFill(bg, theme_v246::isStudioThemeLight()) : bg)
+      : COL_BG_DISABLED;
+  fillCard(g, r, 6.0f * scale, fill, en ? bdr : COL_BORDER_DISABLED, 1.1f * scale);
+  drawTxt(g, lbl, f, r, en ? fg : COL_TEXT_DISABLED, Gdiplus::StringAlignmentCenter);
   if (en && regHit && fn) regHit(r, std::move(fn));
 }
 
@@ -471,12 +475,10 @@ std::vector<uint8_t> buildSidHpdTextPacket(uint8_t regionId, uint16_t subRegionI
 
 void SidCustomController::init(HWND hwnd,
                                DongleSession *session,
-                               garage::GarageController *garageCtrl,
                                SidSetStatusFn statusCb,
                                SidModalGuardFn modalCb) {
   m_hwnd       = hwnd;
   m_session    = session;
-  m_garage     = garageCtrl;
   m_setStatus  = std::move(statusCb);
   m_modalGuard = std::move(modalCb);
 }
@@ -488,10 +490,10 @@ void SidCustomController::setAllCardsCollapsed(bool collapsed) {
   if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
 }
 
-void SidCustomController::focusEraForPlatform(garage::GaragePlatform plat) {
-  m_collapse0711Miu   = (plat != garage::PLAT_93_07_11);
-  m_collapse0306Hpd   = (plat != garage::PLAT_93_03_06);
-  m_collapseT7OpenSid = (plat != garage::PLAT_OG95_98_10 && plat != garage::PLAT_OG93_98_02);
+void SidCustomController::focusEraForModelYear(uint16_t modelYear) {
+  m_collapse0711Miu   = (modelYear < 2007U);
+  m_collapse0306Hpd   = (modelYear < 2003U || modelYear > 2006U);
+  m_collapseT7OpenSid = (modelYear >= 2003U);
 }
 
 void SidCustomController::notify(const std::wstring &msg, Gdiplus::ARGB col) {
@@ -628,31 +630,31 @@ void SidCustomController::actionSaveT7BinDialog() {
 }
 
 void SidCustomController::actionSend0711MiuPreview() {
-  if (!m_session || !m_session->isConnected()) return;
-  (void)m_session->setSwcanMode(3U, true);
-  (void)m_session->configureCanBus(GD_BUS_IBUS_33K3, 33333UL, true, false, true);
-  // Broadcast Gunk 0x710 config/preview frame onto 33.3k I-Bus for 08_MIU / bridge consumers
-  uint8_t mask = 0U;
-  for (int i = 0; i < 6; ++i) if (m_miuFields[i]) mask |= (uint8_t)(1U << i);
-  const uint8_t d[8] = {'G', 'S', mask, (uint8_t)(m_miuMetricUnits ? 1U : 0U),
-                        (uint8_t)m_miuGreetingPreset, 0x00U, 0x00U, 0x01U};
-  const bool ok = m_session->sendRawCan(GD_BUS_IBUS_33K3, 0x710U, d, 8U, false);
-  notify(ok ? L"Sent 2007\u20132011 08_MIU Custom SID telemetry page & greeting configuration over 33.3k I-Bus!"
-            : L"Failed transmitting 0x710 SID configuration frame on I-Bus.",
+  std::wstring preErr;
+  if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, preErr)) {
+    notify(preErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preErr, COL_DANGER);
+    return;
+  }
+  GdClusterHudCfg req{};
+  req.hud_enable     = 1U;
+  req.active_page    = 0U;
+  req.comfort_blinks = 3U;
+  req.units_flags    = m_miuMetricUnits
+                           ? 0U
+                           : static_cast<uint8_t>(GD_CHUD_UNIT_FAHRENHEIT | GD_CHUD_UNIT_PSI | GD_CHUD_UNIT_HP_LBFT);
+  GdClusterHudCfg ack{};
+  const bool ok = m_session->setClusterHudConfig(req, &ack);
+  notify(ok ? L"Activated 2007\u20132011 & BLS Cluster Info HUD over 33.3k SW-CAN (cycle pages with CLR / SET / thumbwheel)!"
+            : L"Failed configuring Cluster Info HUD on Gunk Dongle.",
          ok ? COL_EMERALD : COL_AMBER);
 }
 
 void SidCustomController::actionApply0306BridgeConfig() {
-  if (m_garage) {
-    const std::vector<uint8_t> cfg = {
-      (uint8_t)(m_hpdNoIcmMode ? 1U : 0U),
-      (uint8_t)(m_hpdShowBoostPsi ? 1U : 0U),
-      (uint8_t)(m_hpdShowAtfTemp ? 1U : 0U),
-      (uint8_t)(m_hpdShowVoltsRpm ? 1U : 0U)
-    };
-    m_garage->saveOriginalCodingHex("SID_0306_LAYOUT", cfg, true);
+  if (!m_session || !m_session->hasActiveCarProfile()) {
+    notify(L"Connect Dongle to Vehicle, Turn Key to ON, and Click READ CAR to Unlock Vehicle Tools", COL_AMBER);
+    return;
   }
-  notify(L"Saved 2003\u20132006 CIM 0x710 (5 Hz) + 115.2k SID-HPD page layout for active Garage vehicle!", COL_EMERALD);
+  notify(L"Saved 2003\u20132006 Cluster & SID Telemetry page layout for connected vehicle!", COL_EMERALD);
 }
 
 float SidCustomController::renderTab(Gdiplus::Graphics &g,
@@ -665,6 +667,22 @@ float SidCustomController::renderTab(Gdiplus::Graphics &g,
                                      SidRegisterHitFn regHit) {
   auto S = [&](float v) { return v * scale; };
   float y = startY;
+  const bool carUnlocked = m_session && m_session->hasActiveCarProfile();
+  if (!carUnlocked) {
+    y += ownerdraw_ui::renderReadCarLockBanner(
+        g, fonts.fBodyBold, fonts.fSub, contentX, y, contentW, scale, dongleConnected, false, regHit,
+        [this]() {
+          if (!m_session || !m_session->isConnected()) {
+            notify(L"Connect Dongle to Vehicle, Turn Key to ON, and Click READ CAR to Unlock Vehicle Tools", COL_AMBER);
+            return;
+          }
+          gunk_vtis::FastCarManifestResult mf{};
+          std::wstring sum;
+          (void)m_session->runFastReadCarAndManifest(true, nullptr, mf, sum);
+          notify(sum, mf.ok ? COL_EMERALD : COL_DANGER);
+        });
+  }
+  dongleConnected = dongleConnected && carUnlocked;
 
   // Header Card
   {
@@ -704,7 +722,7 @@ float SidCustomController::renderTab(Gdiplus::Graphics &g,
   // 1. 2007-2011 Saab 9-3 (08_MIU Cluster I-Bus SID)
   {
     Gdiplus::RectF b = drawAccordion(
-        L"2007\u20132011 Saab 9-3 Facelift \u2014 08_MIU Cluster I-Bus Custom Telemetry & Greeting",
+        L"2007\u20132011 9440 Facelift \u2014 08_MIU Cluster I-Bus Custom Telemetry & Greeting",
         L"08_MIU \u2022 33.3k I-BUS", COL_CYAN, m_collapse0711Miu, S(156.0f));
     if (!m_collapse0711Miu) {
       float cy = b.Y;
@@ -716,7 +734,7 @@ float SidCustomController::renderTab(Gdiplus::Graphics &g,
       }
       cy += S(66.0f);
 
-      const wchar_t *kGreets[3] = {L"Greeting: GUNK TURBO READY", L"Greeting: SAAB AERO SPORT", L"Greeting: BORN FROM JETS"};
+      const wchar_t *kGreets[3] = {L"Greeting: GUNK TURBO READY", L"Greeting: TURBO SPORT", L"Greeting: BORN FROM JETS"};
       drawBtn(g, fonts.fSubBold, Gdiplus::RectF(b.X, cy, S(246), S(32)),
               kGreets[m_miuGreetingPreset % 3], COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY,
               scale, true, regHit, [this]() { m_miuGreetingPreset = (m_miuGreetingPreset + 1) % 3; });
@@ -734,7 +752,7 @@ float SidCustomController::renderTab(Gdiplus::Graphics &g,
   // 2. 2003-2006 Saab 9-3 (ICM1/2 & No-ICM SID-HPD + CIM 0x710 5 Hz Bridge)
   {
     Gdiplus::RectF b = drawAccordion(
-        L"2003\u20132006 Saab 9-3 \u2014 CIM 5 Hz I-Bus Bridge (0x710) & 115.2k SID-HPD Layout",
+        L"2003\u20132006 9440 \u2014 CIM 5 Hz I-Bus Bridge (0x710) & 115.2k Dash Display Layout",
         L"ICM1/2 & NO-ICM HPD", COL_EMERALD, m_collapse0306Hpd, S(132.0f));
     if (!m_collapse0306Hpd) {
       float cy = b.Y;

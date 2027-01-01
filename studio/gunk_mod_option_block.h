@@ -15,15 +15,25 @@ namespace gd_studio {
 
 static constexpr uint8_t kGunkOptMagic0    = 'G';   // 0x47
 static constexpr uint8_t kGunkOptMagic1    = 'K';   // 0x4B
-static constexpr uint8_t kGunkOptSchemaVer = 0x26U; // v2.4.6 (accepts 0x23..0x26)
+static constexpr uint8_t kGunkOptSchemaVer = 0x26U; // v2.4.6+ (accepts 0x23..0x30)
 static constexpr uint8_t kGunkOptDid       = 0xF7U; // 16 B GunkModOptionBlock @ CIM SRAM 0x1720..0x172F
-static constexpr uint8_t kGunk5IskDidLo    = 0xF8U; // 20 B Cim5IskSlot[0..1] (Slots #2..#3) @ CIM SRAM 0x1750..0x1763
-static constexpr uint8_t kGunk5IskDidHi    = 0xF9U; // 20 B Cim5IskSlot[2..3] (Slots #4..#5) @ CIM SRAM 0x1764..0x1777
+static constexpr uint8_t kGunkCarRegDid    = 0xF8U; // 24 B GunkCarRegistry @ CIM SRAM 0x1778..0x178F & M16C Data Flash 0x00F000..0x00FFFF
+static constexpr uint8_t kGunk5IskDidLo    = 0xF9U; // 20 B Cim5IskSlot[0..1] (Slots #2..#3) @ CIM SRAM 0x1750..0x1763
+static constexpr uint8_t kGunk5IskDidHi    = 0xFAU; // 20 B Cim5IskSlot[2..3] (Slots #4..#5) @ CIM SRAM 0x1764..0x1777
+static constexpr uint8_t kGunkCimCtrlDid   = 0xFBU; //  8 B GunkCimControlCmd / Status @ CIM SRAM 0x1790..0x1797
 
-static constexpr uint8_t kGunkModIdCim = 0x03U; // 03_CIM 12842079AA (M16C/6N4)
+static constexpr uint8_t kGunkModIdCim = 0x03U; // 03_CIM 2003-2011 9440 & 9460 (M16C/6N4)
 static constexpr uint8_t kGunkModIdUec = 0x04U; // 04_UEC 12783250BE (NEC 78K0)
-static constexpr uint8_t kGunkModIdRec = 0x05U; // 05_REC 12772126AE (NEC 78K0)
-static constexpr uint8_t kGunkModIdAcc = 0x16U; // 16_ACC 12758248CA (MC9S12DG128)
+static constexpr uint8_t kGunkModIdRec = 0x05U; // 05_REC 12772126AE / 12764433AD (NEC 78K0)
+static constexpr uint8_t kGunkModIdBcm = 0x06U; // 06_BCM 2003-2011 9440 & 9460
+static constexpr uint8_t kGunkModIdMiu = 0x08U; // 08_MIU / IPC 2003-2011 9440 & 9460
+static constexpr uint8_t kGunkModIdAcc = 0x16U; // 16_ACC 12758248CA / 12772896AA / 12765900EA
+static constexpr uint8_t kGunkModIdDdm = 0x17U; // 17_DDM
+static constexpr uint8_t kGunkModIdPdm = 0x18U; // 18_PDM
+
+// CIM GunkModOptionBlock.param8 bitmask (Push-to-Start & 4th-Button Fob-Hold Start):
+static constexpr uint8_t kCimOptP8PushStartEn   = 0x01U; // Default ON: [ Start Engine ] CAN crank when valid Key == ON
+static constexpr uint8_t kCimOptP8Fob4thStartEn = 0x02U; // Default ON: 4th fob button ~5s hold crank when Key == ON & RPM==0
 
 // CIM GunkModOptionBlock.flags bitmask (@ Flash 0x0F0094 / SRAM 0x1724):
 static constexpr uint8_t kCimOptFlagComfort      = 0x01U;
@@ -282,6 +292,7 @@ inline GunkModOptionBlock makeDefaultCimOptionBlock(bool enableComfort = true,
   b.param5    = mautoDnBtn;
   b.param6    = (mautoMuteMode != 0U) ? 1U : 0U;
   b.param7    = tcmDriveBtnMode;
+  b.param8    = static_cast<uint8_t>(kCimOptP8PushStartEn | kCimOptP8Fob4thStartEn | (5U << 4U)); // 5s 4th-btn hold default
   b.nv_packed = static_cast<uint8_t>((enableComfort ? 0x40U : 0x00U) |
                                      (((flashes - 3U) & 0x07U) << 3) |
                                      ((tapMode & 0x03U) << 1) |
@@ -975,6 +986,403 @@ inline void evalAcc2StageEngineTick(const GunkModOptionBlock &opt,
     triggerStage2();
   } else {
     s.timerTicks = 0U;
+  }
+}
+
+// =============================================================================
+// v3.0 On-CIM Vehicle Gunk Registry (DID 0xF8, 24 Bytes in M16C Internal Data Flash)
+//   - Persisted strictly in M16C Internal Data Flash Block A (0x00F000..0x00F7FF)
+//     and Block B (0x00F800..0x00FFFF) via 128 wear-leveled 32-byte append slots.
+//   - NEVER touches or shifts any of the 24 factory 93LC66A immobilizer/ISK/VIN/SAS blocks!
+// =============================================================================
+static constexpr uint16_t kGunkCarRegMagic       = 0x474BU; // "GK"
+static constexpr uint8_t  kGunkCarRegSchemaVer   = 0x01U;
+
+static constexpr uint16_t kGunkRegBitCim = (1U << 0);
+static constexpr uint16_t kGunkRegBitUec = (1U << 1);
+static constexpr uint16_t kGunkRegBitRec = (1U << 2);
+static constexpr uint16_t kGunkRegBitAcc = (1U << 3);
+static constexpr uint16_t kGunkRegBitBcm = (1U << 4);
+static constexpr uint16_t kGunkRegBitMiu = (1U << 5);
+static constexpr uint16_t kGunkRegBitDdm = (1U << 6);
+static constexpr uint16_t kGunkRegBitPdm = (1U << 7);
+static constexpr uint16_t kGunkRegBitEcm = (1U << 8);
+static constexpr uint16_t kGunkRegBitTcm = (1U << 9);
+
+#pragma pack(push, 1)
+struct GunkCarRegistry {
+  uint16_t magic;               // 0x474B ("GK")
+  uint8_t  schemaVer;           // 1
+  uint8_t  platformEra;         // low nib: 1=9440, 2=9460; high nib: CIM Era 1..3
+  uint16_t vinTailCrc16;        // CRC-16/CCITT-FALSE of 17-char chassis VIN (swapped-CIM detector)
+  uint16_t gunkedMask16;        // Bitmask (bits 0..9: CIM, UEC, REC, ACC, BCM, MIU/IPC, DDM, PDM, ECM, TCM)
+  uint8_t  moduleRevAndOpts[10];// Per-module: bits 7..5 = patch gen (1..7), bits 4..0 = 5-bit option-CRC summary
+  uint16_t syncSeq16;           // Monotonic wear-level / auto-sync generation counter
+  uint16_t flags16;             // bit0=ClusterHudEn, bit1=PushStartEn, bit2=Fob4thStartEn
+  uint16_t crc16;               // CRC-16/CCITT-FALSE over bytes [0..21]
+};
+
+// 32-byte wear-leveled append record inside M16C Internal Data Flash 0x00F000..0x00FFFF
+struct CimDataFlashF8Slot32 {
+  uint16_t        slotTag;      // 0xA5F8 when programmed, 0xFFFF when erased
+  uint16_t        writeSeq16;   // Monotonic slot sequence (1..65534)
+  GunkCarRegistry reg24;        // Exact 24-byte DID 0xF8 payload
+  uint16_t        slotCrc16;    // CRC-16/CCITT-FALSE over bytes [0..27]
+  uint16_t        pad16;        // 0x0000 commit marker
+};
+
+// DID 0xFB (8 B): Authenticated CIM-Native Crank Sequencer & ISM Key-Swap Gate Hold
+enum GunkCimCtrlOp : uint8_t {
+  GUNK_CIM_CMD_NOP               = 0x00U,
+  GUNK_CIM_CMD_START_ENGINE      = 0x01U, // Authenticated [ Start Engine ] crank (Key==ON, 0 RPM, 0 km/h, P/N, >=10.2V)
+  GUNK_CIM_CMD_HOLD_ISM_KEY_SWAP = 0x02U, // Hold ISM rotation gate unlocked + INHIBIT starter crank during key swap
+  GUNK_CIM_CMD_RELEASE_ISM_SWAP  = 0x03U, // Restore normal ISM gate & clear crank inhibit
+  GUNK_CIM_CMD_ABORT_CRANK       = 0x04U, // Immediate crank abort
+};
+
+enum GunkCimCrankState : uint8_t {
+  GUNK_CRANK_IDLE              = 0U,
+  GUNK_CRANK_ACTIVE_ST         = 1U, // Native CIM P-Bus ST (+50 crank + +54 load-shed) asserted
+  GUNK_CRANK_RUNNING_CUTOFF    = 2U, // Completed: RPM >= 650 sustained for >= 250 ms
+  GUNK_CRANK_TIMEOUT_3S5       = 3U, // Stopped cleanly at 3.5 s max crank timeout
+  GUNK_CRANK_REJECT_PRECOND    = 4U, // Blocked by safety precondition (Key/RPM/Speed/Gear/VBAT/Inhibit)
+  GUNK_CRANK_ISM_SWAP_HOLD     = 5U, // ISM gate unlocked + starter crank inhibited for guided key swap
+};
+
+static constexpr uint8_t kCimCtrlStatusKeyInOn     = (1U << 0);
+static constexpr uint8_t kCimCtrlStatusKeyMarried  = (1U << 1);
+static constexpr uint8_t kCimCtrlStatusBlankMikron = (1U << 2); // Blank PCF7946 transport key ("MIKRON" 4D494B52 4F4E)
+static constexpr uint8_t kCimCtrlStatusParkNeutral = (1U << 3);
+static constexpr uint8_t kCimCtrlStatusGateHeld    = (1U << 4);
+static constexpr uint8_t kCimCtrlStatusCrankInhib  = (1U << 5);
+static constexpr uint8_t kCimCtrlStatusLoadShed54  = (1U << 6);
+
+struct GunkCimControlCmd {
+  uint8_t  magic0;       // 'G' (0x47)
+  uint8_t  magic1;       // 'C' (0x43)
+  uint8_t  op;           // GunkCimCtrlOp
+  uint8_t  holdTimeoutS; // For HOLD_ISM_KEY_SWAP (default 90s) or max crank deciseconds (default 35 = 3.5s)
+  uint16_t token16;      // Anti-replay / session nonce
+  uint16_t crc16;        // CRC-16/CCITT-FALSE over bytes [0..5]
+};
+
+struct GunkCimControlStatus {
+  uint8_t crankState;    // GunkCimCrankState
+  uint8_t statusFlags;   // kCimCtrlStatus*
+  uint8_t coilIde[4];    // Live 125 kHz ISM coil transponder 32-bit IDE (big-endian)
+  uint8_t lastRejectBit; // 0=None, 1=NoMarriedKeyOn, 2=RpmNonZero, 3=SpeedNonZero, 4=NotParkNeutral, 5=LowVbat, 6=CrankInhibited
+  uint8_t crc8;          // (sum(bytes[0..6]) + 0x5A) & 0xFF
+};
+
+// Saved Donor Key profile for Wizard B (Share Existing Key Across 2-5 Cars — Zero Manual Hex Entry)
+struct SavedSharedKeyProfile {
+  uint16_t magic;        // 0x4B53 ("SK")
+  uint8_t  version;      // 1
+  uint8_t  slotHint;     // 2..5
+  char     donorVin[18]; // Source car VIN ("Saved Key (VIN ...XXXX)")
+  uint8_t  ide[4];       // 32-bit transponder IDE read live from Donor ISM coil
+  uint8_t  isk[6];       // 48-bit Donor Hitag2 ISK read over authenticated CAN
+  uint16_t crc16;        // CRC-16/CCITT-FALSE over bytes [0..31]
+};
+#pragma pack(pop)
+
+static_assert(sizeof(GunkCarRegistry) == 24, "GunkCarRegistry (DID 0xF8) must be exactly 24 bytes");
+static_assert(sizeof(CimDataFlashF8Slot32) == 32, "CimDataFlashF8Slot32 must be 32 bytes");
+static_assert(sizeof(GunkCimControlCmd) == 8, "GunkCimControlCmd (DID 0xFB) must be 8 bytes");
+static_assert(sizeof(GunkCimControlStatus) == 8, "GunkCimControlStatus (DID 0xFB) must be 8 bytes");
+static_assert(sizeof(SavedSharedKeyProfile) == 34, "SavedSharedKeyProfile must be 34 bytes");
+
+inline uint16_t computeRegCrc16Ccitt(const uint8_t *data, size_t len) {
+  uint16_t crc = 0xFFFFU;
+  for (size_t i = 0; i < len; ++i) {
+    crc ^= static_cast<uint16_t>(static_cast<uint16_t>(data[i]) << 8U);
+    for (int b = 0; b < 8; ++b) {
+      crc = (crc & 0x8000U) ? static_cast<uint16_t>((crc << 1U) ^ 0x1021U)
+                            : static_cast<uint16_t>(crc << 1U);
+    }
+  }
+  return crc;
+}
+
+inline uint16_t computeVinTailCrc16(const char *vin17) {
+  if (!vin17 || std::strlen(vin17) < 17U) return 0U;
+  uint8_t norm[17];
+  for (size_t i = 0; i < 17U; ++i) {
+    char c = vin17[i];
+    if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+    norm[i] = static_cast<uint8_t>(c);
+  }
+  const uint16_t c = computeRegCrc16Ccitt(norm, 17U);
+  return (c == 0U || c == 0xFFFFU) ? 0x474BU : c;
+}
+
+inline uint8_t encodeModuleRevAndOpts(uint8_t patchGen1To7, const GunkModOptionBlock *optOrNull) {
+  const uint8_t gen = static_cast<uint8_t>((patchGen1To7 & 0x07U) << 5U);
+  if (!optOrNull) return gen;
+  const uint8_t c5 = static_cast<uint8_t>((optOrNull->crc8 ^ optOrNull->flags ^ optOrNull->nv_packed) & 0x1FU);
+  return static_cast<uint8_t>(gen | c5);
+}
+
+inline void finalizeGunkCarRegistry(GunkCarRegistry &reg, const char *vin17OrNull) {
+  reg.magic     = kGunkCarRegMagic;
+  reg.schemaVer = kGunkCarRegSchemaVer;
+  if (vin17OrNull && std::strlen(vin17OrNull) >= 17U) {
+    reg.vinTailCrc16 = computeVinTailCrc16(vin17OrNull);
+  }
+  reg.crc16 = computeRegCrc16Ccitt(reinterpret_cast<const uint8_t *>(&reg), 22U);
+}
+
+inline bool validateGunkCarRegistry(const uint8_t *raw24, size_t len, GunkCarRegistry *outReg = nullptr) {
+  if (!raw24 || len < sizeof(GunkCarRegistry)) return false;
+  GunkCarRegistry tmp{};
+  std::memcpy(&tmp, raw24, sizeof(tmp));
+  if (tmp.magic != kGunkCarRegMagic || tmp.schemaVer != kGunkCarRegSchemaVer) return false;
+  const uint16_t calc = computeRegCrc16Ccitt(raw24, 22U);
+  if (tmp.crc16 != calc) return false;
+  if (outReg) *outReg = tmp;
+  return true;
+}
+
+inline bool isGunkCarRegistryMatchingVin(const GunkCarRegistry &reg, const char *liveVin17) {
+  if (!liveVin17 || std::strlen(liveVin17) < 17U) return false;
+  if (reg.vinTailCrc16 == 0U || reg.vinTailCrc16 == 0xFFFFU) return false;
+  return reg.vinTailCrc16 == computeVinTailCrc16(liveVin17);
+}
+
+// Wear-leveled M16C/6N4 Internal 4 KB Data Flash (0x00F000..0x00FFFF: Block A 2 KB + Block B 2 KB)
+struct CimM16cDataFlash4k {
+  static constexpr uint32_t kBaseAddr    = 0x00F000UL;
+  static constexpr size_t   kBlockBytes  = 2048U; // Block A: 0..2047, Block B: 2048..4095
+  static constexpr size_t   kTotalBytes  = 4096U;
+  static constexpr size_t   kSlotBytes   = sizeof(CimDataFlashF8Slot32); // 32 B
+  static constexpr size_t   kSlotsPerBlk = kBlockBytes / kSlotBytes;     // 64 slots
+  static constexpr size_t   kTotalSlots  = kTotalBytes / kSlotBytes;     // 128 slots
+
+  uint8_t  bytes[kTotalBytes];
+  uint32_t blockEraseCount[2] = {0U, 0U};
+
+  CimM16cDataFlash4k() { std::memset(bytes, 0xFF, sizeof(bytes)); }
+
+  bool loadLatest(GunkCarRegistry &outReg, size_t *outSlotIdx = nullptr) const {
+    bool found = false;
+    uint16_t bestSeq = 0U;
+    size_t bestIdx = 0U;
+    for (size_t i = 0; i < kTotalSlots; ++i) {
+      CimDataFlashF8Slot32 sl{};
+      std::memcpy(&sl, &bytes[i * kSlotBytes], kSlotBytes);
+      if (sl.slotTag != 0xA5F8U) continue;
+      const uint16_t sc = computeRegCrc16Ccitt(&bytes[i * kSlotBytes], 28U);
+      if (sl.slotCrc16 != sc) continue;
+      GunkCarRegistry cand{};
+      if (!validateGunkCarRegistry(reinterpret_cast<const uint8_t *>(&sl.reg24), sizeof(cand), &cand)) continue;
+      if (!found || static_cast<int16_t>(sl.writeSeq16 - bestSeq) > 0) {
+        found   = true;
+        bestSeq = sl.writeSeq16;
+        bestIdx = i;
+        outReg  = cand;
+      }
+    }
+    if (found && outSlotIdx) *outSlotIdx = bestIdx;
+    return found;
+  }
+
+  bool appendWearLeveled(GunkCarRegistry reg, size_t *outWrittenSlot = nullptr) {
+    GunkCarRegistry prev{};
+    size_t lastIdx = 0U;
+    const bool hadPrev = loadLatest(prev, &lastIdx);
+    const uint16_t nextSeq = hadPrev ? static_cast<uint16_t>(prev.syncSeq16 + 1U) : 1U;
+    reg.syncSeq16 = (nextSeq == 0U || nextSeq == 0xFFFFU) ? 1U : nextSeq;
+    reg.crc16     = computeRegCrc16Ccitt(reinterpret_cast<const uint8_t *>(&reg), 22U);
+
+    auto isSlotErased = [&](size_t idx) -> bool {
+      const uint8_t *p = &bytes[idx * kSlotBytes];
+      for (size_t k = 0; k < kSlotBytes; ++k) {
+        if (p[k] != 0xFFU) return false;
+      }
+      return true;
+    };
+
+    size_t targetSlot = kTotalSlots;
+    const size_t startSearch = hadPrev ? ((lastIdx + 1U) % kTotalSlots) : 0U;
+    for (size_t step = 0; step < kTotalSlots; ++step) {
+      const size_t cand = (startSearch + step) % kTotalSlots;
+      if (isSlotErased(cand)) {
+        targetSlot = cand;
+        break;
+      }
+    }
+
+    if (targetSlot >= kTotalSlots) {
+      // Ping-pong erase the inactive 2 KB Data Flash block (EW1 0x0020 / 0x00D0)
+      const size_t activeBlk   = hadPrev ? (lastIdx / kSlotsPerBlk) : 0U;
+      const size_t inactiveBlk = (activeBlk == 0U) ? 1U : 0U;
+      std::memset(&bytes[inactiveBlk * kBlockBytes], 0xFF, kBlockBytes);
+      blockEraseCount[inactiveBlk]++;
+      targetSlot = inactiveBlk * kSlotsPerBlk;
+    }
+
+    // If entering slot 0 of the alternate block while the old block is full, erase the old block on next wrap
+    CimDataFlashF8Slot32 sl{};
+    sl.slotTag    = 0xA5F8U;
+    sl.writeSeq16 = reg.syncSeq16;
+    sl.reg24      = reg;
+    sl.slotCrc16  = computeRegCrc16Ccitt(reinterpret_cast<const uint8_t *>(&sl), 28U);
+    sl.pad16      = 0x0000U;
+
+    // Simulate NOR flash bit-AND physics (1 -> 0 only)
+    uint8_t *dst = &bytes[targetSlot * kSlotBytes];
+    const uint8_t *src = reinterpret_cast<const uint8_t *>(&sl);
+    for (size_t k = 0; k < kSlotBytes; ++k) {
+      dst[k] = static_cast<uint8_t>(dst[k] & src[k]);
+    }
+    if (outWrittenSlot) *outWrittenSlot = targetSlot;
+    return true;
+  }
+};
+
+inline GunkCimControlCmd makeCimControlCmd(GunkCimCtrlOp op, uint8_t holdOrTimeout = 35U, uint16_t token = 0x474BU) {
+  GunkCimControlCmd c{};
+  c.magic0       = 'G';
+  c.magic1       = 'C';
+  c.op           = static_cast<uint8_t>(op);
+  c.holdTimeoutS = holdOrTimeout;
+  c.token16      = token;
+  c.crc16        = computeRegCrc16Ccitt(reinterpret_cast<const uint8_t *>(&c), 6U);
+  return c;
+}
+
+inline bool validateCimControlCmd(const uint8_t *raw8, size_t len, GunkCimControlCmd *outCmd = nullptr) {
+  if (!raw8 || len < sizeof(GunkCimControlCmd)) return false;
+  if (raw8[0] != 'G' || raw8[1] != 'C') return false;
+  const uint16_t calc = computeRegCrc16Ccitt(raw8, 6U);
+  GunkCimControlCmd tmp{};
+  std::memcpy(&tmp, raw8, sizeof(tmp));
+  if (tmp.crc16 != calc) return false;
+  if (outCmd) *outCmd = tmp;
+  return true;
+}
+
+// Reference 1:1 CIM-Native Crank Sequencer & 4th-Button Fob-Hold Evaluator
+struct CimCrankRuntimeState {
+  GunkCimCrankState state             = GUNK_CRANK_IDLE;
+  uint32_t          crankElapsedMs    = 0U;
+  uint32_t          rpmAbove650Ms     = 0U;
+  uint32_t          fob4thHoldMs      = 0U;
+  uint32_t          fobRfSilenceMs    = 0U;
+  uint32_t          ismSwapHoldRemMs  = 0U;
+  bool              fobTriggeredOnce  = false;
+  bool              ismGateHeld       = false;
+  bool              ismCrankInhibited = false;
+  bool              pbusCrankStActive = false;
+  bool              pbusLoadShed54    = false;
+  bool              panicSirenMuted   = false;
+  uint8_t           lastRejectReason  = 0U;
+};
+
+inline void evalCimNativeCrankStep(const GunkModOptionBlock &cimOpt,
+                                   uint32_t dtMs,
+                                   bool keyMarriedAuthInIsm,
+                                   bool keyPosOn15AndX,
+                                   uint16_t rpm,
+                                   uint16_t speedKph10,
+                                   bool gearParkNeutralOrClutch,
+                                   uint16_t vbatMv,
+                                   bool canStartCmdPulse,
+                                   bool rfFob4thBtnPressed,
+                                   CimCrankRuntimeState &rt) {
+  // 1. Service ISM Key-Swap Gate Hold & Starter Crank Inhibit timer (auto-cancels if car moves!)
+  if (rt.ismGateHeld || rt.ismCrankInhibited) {
+    if (speedKph10 > 0U || rt.ismSwapHoldRemMs <= dtMs) {
+      rt.ismSwapHoldRemMs  = 0U;
+      rt.ismGateHeld       = false;
+      rt.ismCrankInhibited = false;
+      if (rt.state == GUNK_CRANK_ISM_SWAP_HOLD) rt.state = GUNK_CRANK_IDLE;
+    } else {
+      rt.ismSwapHoldRemMs -= dtMs;
+      rt.state             = GUNK_CRANK_ISM_SWAP_HOLD;
+    }
+  }
+
+  auto checkPreconditions = [&]() -> uint8_t {
+    if (rt.ismCrankInhibited)                     return 6U;
+    if (!keyMarriedAuthInIsm || !keyPosOn15AndX)  return 1U;
+    if (rpm > 0U)                                 return 2U;
+    if (speedKph10 > 0U)                          return 3U;
+    if (!gearParkNeutralOrClutch)                 return 4U;
+    if (vbatMv < 10200U)                          return 5U;
+    return 0U;
+  };
+
+  // 2. Service Key Fob 4th-Button Continuous Hold (~5.0s configurable within PCF7946AT RF timeout)
+  const bool fobEn = (cimOpt.param8 == 0U) || ((cimOpt.param8 & kCimOptP8Fob4thStartEn) != 0U);
+  uint32_t reqHoldMs = static_cast<uint32_t>((cimOpt.param8 >> 4U) & 0x0FU) * 1000UL;
+  if (reqHoldMs < 3000UL || reqHoldMs > 8000UL) reqHoldMs = 5000UL;
+  static constexpr uint32_t kPcf7946RfBurstTimeoutMs = 6500UL;
+
+  bool fobStartPulse = false;
+  if (fobEn && keyMarriedAuthInIsm && keyPosOn15AndX && rpm == 0U && rfFob4thBtnPressed) {
+    rt.panicSirenMuted = true; // Suppress Panic siren while Key == ON & Engine Off!
+    rt.fobRfSilenceMs  = 0U;
+    rt.fob4thHoldMs   += dtMs;
+    if (!rt.fobTriggeredOnce && rt.fob4thHoldMs >= reqHoldMs && rt.fob4thHoldMs <= kPcf7946RfBurstTimeoutMs) {
+      rt.fobTriggeredOnce = true;
+      fobStartPulse       = true;
+    }
+  } else {
+    rt.panicSirenMuted = false;
+    rt.fob4thHoldMs    = 0U;
+    if (!rfFob4thBtnPressed) rt.fobTriggeredOnce = false;
+  }
+
+  // 3. Handle Active Crank State vs Start Triggers
+  if (rt.state == GUNK_CRANK_ACTIVE_ST) {
+    // Immediate safety abort if key turned off, car moves, or shifted out of P/N!
+    if (!keyMarriedAuthInIsm || !keyPosOn15AndX || speedKph10 > 0U || !gearParkNeutralOrClutch || rt.ismCrankInhibited) {
+      rt.pbusCrankStActive = false;
+      rt.pbusLoadShed54    = false;
+      rt.state             = GUNK_CRANK_REJECT_PRECOND;
+      rt.lastRejectReason  = checkPreconditions();
+      return;
+    }
+    rt.crankElapsedMs += dtMs;
+    if (rpm >= 650U) {
+      rt.rpmAbove650Ms += dtMs;
+      if (rt.rpmAbove650Ms >= 250UL) {
+        rt.pbusCrankStActive = false;
+        rt.pbusLoadShed54    = false;
+        rt.state             = GUNK_CRANK_RUNNING_CUTOFF;
+        return;
+      }
+    } else {
+      rt.rpmAbove650Ms = 0U;
+    }
+    if (rt.crankElapsedMs >= 3500UL) {
+      rt.pbusCrankStActive = false;
+      rt.pbusLoadShed54    = false;
+      rt.state             = GUNK_CRANK_TIMEOUT_3S5;
+      return;
+    }
+    rt.pbusCrankStActive = true;
+    rt.pbusLoadShed54    = true;
+    return;
+  }
+
+  const bool pushEn = (cimOpt.param8 == 0U) || ((cimOpt.param8 & kCimOptP8PushStartEn) != 0U);
+  if ((canStartCmdPulse && pushEn) || fobStartPulse) {
+    const uint8_t rej = checkPreconditions();
+    if (rej != 0U) {
+      rt.pbusCrankStActive = false;
+      rt.pbusLoadShed54    = false;
+      rt.lastRejectReason  = rej;
+      rt.state             = GUNK_CRANK_REJECT_PRECOND;
+      return;
+    }
+    rt.lastRejectReason  = 0U;
+    rt.crankElapsedMs    = 0U;
+    rt.rpmAbove650Ms     = 0U;
+    rt.pbusCrankStActive = true;
+    rt.pbusLoadShed54    = true;
+    rt.state             = GUNK_CRANK_ACTIVE_ST;
   }
 }
 

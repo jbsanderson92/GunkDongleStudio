@@ -14,7 +14,6 @@
 #include "studio_cim.h"
 #include "studio_diag_sps.h"
 #include "studio_extra_factory.h"
-#include "studio_garage.h"
 #include "studio_globaltis_import.h"
 #include "studio_gunk_fw.h"
 #include "studio_local_vault_ui.h"
@@ -135,6 +134,7 @@ inline int runCoexistenceAndAntiBrickAudit(bool runLiveHardwareIfPresent, const 
       {"5IskSlots",   cim_patches::kCimCave5IskSlotsOff,    cim_patches::kCimCave5IskSlotsOff    + 40U},
       {"DtcMask",     cim_patches::kCimCaveDtcMaskOff,      cim_patches::kCimCaveDtcMaskOff      + 14U},
       {"TelemFlg",    cim_patches::kCimCaveTelemFlagOff,    cim_patches::kCimCaveTelemFlagOff    + 1U},
+      {"RegF8Seed",   cim_patches::kCimCaveRegF8SeedOff,    cim_patches::kCimCaveRegF8SeedOff    + 24U},
       {"5IskIde",     cim_patches::kCimCave5IskIdeMatchOff, cim_patches::kCimCave5IskIdeMatchOff + sizeof(cim_patches::kCave5IskIdeMatch)},
       {"OptInit",     cim_patches::kCimCaveOptInitOff,      cim_patches::kCimCaveOptInitOff      + sizeof(cim_patches::kCaveBootOptInit)},
       {"5IskTramp",   cim_patches::kCimCave5IskOff,         cim_patches::kCimCave5IskOff         + sizeof(cim_patches::kCave5IskTrampoline)},
@@ -145,6 +145,12 @@ inline int runCoexistenceAndAntiBrickAudit(bool runLiveHardwareIfPresent, const 
       {"3bF7",        cim_patches::kCimCave3bF7Off,         cim_patches::kCimCave3bF7Off         + sizeof(cim_patches::kCave3bF7Handler)},
       {"3bF8",        cim_patches::kCimCave3bF8Off,         cim_patches::kCimCave3bF8Off         + sizeof(cim_patches::kCave3bF8Handler)},
       {"3bF9",        cim_patches::kCimCave3bF9Off,         cim_patches::kCimCave3bF9Off         + sizeof(cim_patches::kCave3bF9Handler)},
+      {"1aFa",        cim_patches::kCimCave1aFaOff,         cim_patches::kCimCave1aFaOff         + sizeof(cim_patches::kCave1aFaHandler)},
+      {"3bFa",        cim_patches::kCimCave3bFaOff,         cim_patches::kCimCave3bFaOff         + sizeof(cim_patches::kCave3bFaHandler)},
+      {"1aFb",        cim_patches::kCimCave1aFbOff,         cim_patches::kCimCave1aFbOff         + sizeof(cim_patches::kCave1aFbHandler)},
+      {"3bFb",        cim_patches::kCimCave3bFbOff,         cim_patches::kCimCave3bFbOff         + sizeof(cim_patches::kCave3bFbHandler)},
+      {"DataFlash",   cim_patches::kCimCaveDataFlashOff,    cim_patches::kCimCaveDataFlashOff    + sizeof(cim_patches::kCaveM16cDataFlashF8)},
+      {"CrankSeq",    cim_patches::kCimCaveCrankSeqOff,     cim_patches::kCimCaveCrankSeqOff     + sizeof(cim_patches::kCaveCimCrankSequencer)},
       {"ColdBoot",    cim_patches::kCimCaveColdBootOff,     cim_patches::kCimCaveColdBootOff     + sizeof(cim_patches::kCaveUnpluggedSclColdBoot)},
       {"Solenoid",    cim_patches::kCimCaveSolenoidOff,     cim_patches::kCimCaveSolenoidOff     + sizeof(cim_patches::kCaveUnpluggedSclSolenoid)},
       {"DtcFilt",     cim_patches::kCimCaveDtcFilterOff,    cim_patches::kCimCaveDtcFilterOff    + sizeof(cim_patches::kCaveDtcAllowFilter)},
@@ -152,8 +158,8 @@ inline int runCoexistenceAndAntiBrickAudit(bool runLiveHardwareIfPresent, const 
       {"MautoShift",  cim_patches::kCimCaveMautoShiftOff,   cim_patches::kCimCaveMautoShiftOff   + sizeof(cim_patches::kCaveMautoWheelShifter)},
       {"MautoSid",    cim_patches::kCimCaveMautoSidOff,     cim_patches::kCimCaveMautoSidOff     + sizeof(cim_patches::kCaveMautoRightSidMute)},
       {"TcmMode",     cim_patches::kCimCaveTcmDriveOff,     cim_patches::kCimCaveTcmDriveOff     + sizeof(cim_patches::kCaveTcmDriveMode)},
-      {"1aTbl",       cim_patches::kCimCave1aTblOff,        cim_patches::kCimCave1aTblOff        + 52U * 18U},
-      {"3bTbl",       cim_patches::kCimCave3bTblOff,        cim_patches::kCimCave3bTblOff        + 45U * 18U},
+      {"1aTbl",       cim_patches::kCimCave1aTblOff,        cim_patches::kCimCave1aTblOff        + 54U * 18U},
+      {"3bTbl",       cim_patches::kCimCave3bTblOff,        cim_patches::kCimCave3bTblOff        + 47U * 18U},
     };
     bool zeroOverlap = true;
     const size_t nSpans = sizeof(spans) / sizeof(spans[0]);
@@ -167,7 +173,7 @@ inline int runCoexistenceAndAntiBrickAudit(bool runLiveHardwareIfPresent, const 
         }
       }
     }
-    check(zeroOverlap, "CIM 12842079AA 23 Code-Cave & DID Table Intervals (0x0F0090..0x0F16FA): Zero Byte Overlaps");
+    check(zeroOverlap, "CIM 12842079AA 30 Code-Cave & DID Table Intervals (0x0F0090..0x0F1760): Zero Byte Overlaps");
 
     // Verify Unplugged-SCL is ON BY DEFAULT in GunkModOptionBlock
     const GunkModOptionBlock defOpt = makeDefaultCimOptionBlock();
@@ -883,9 +889,8 @@ inline int runCoexistenceAndAntiBrickAudit(bool runLiveHardwareIfPresent, const 
         gunk_fw::GunkFirmwareController gfwC;
         gfwC.init(nullptr, &dummySess, &cimC, nullptr, nullptr);
         gfwC.setBenchMode(true);
-        garage::GarageController garC;
         extra_factory::ExtraFactoryController extC;
-        extC.init(nullptr, &dummySess, &garC, &gfwC, nullptr, nullptr);
+        extC.init(nullptr, &dummySess, &gfwC, nullptr, nullptr);
         tcm_suite::TcmSuiteController tcmC;
         tcmC.init(nullptr, &dummySess, nullptr, nullptr);
         diag_sps::DiagSpsController diagC;
@@ -977,7 +982,7 @@ inline int runCoexistenceAndAntiBrickAudit(bool runLiveHardwareIfPresent, const 
   }
 
   // ---------------------------------------------------------------------------
-  // 9. v2.4.8 Virtual TIS (.COW 32 MB Isolation, Auto-SAS & Offline GunkSPS Shield)
+  // 9. v2.4.8 Virtual TIS (.COW 32 MB Isolation, Auto-SAS & Standalone Programmer Shield)
   // ---------------------------------------------------------------------------
   {
     std::vector<uint8_t> synth32m(gunk_vtis::kTech2CardExactBytes, 0xFFU);
@@ -1006,7 +1011,267 @@ inline int runCoexistenceAndAntiBrickAudit(bool runLiveHardwareIfPresent, const 
                           !gunk_vtis::evaluateCimCrossFlashShield(c2004).allowed &&
                           !gunk_vtis::evaluateCimCrossFlashShield(c2010).allowed;
     check(sasOk && sasSum.granted && strcmp(sha0, sha1) == 0 && shieldOk,
-          "v2.4.8 Virtual TIS 32 MB .COW Source SHA-256 Zero-Mutation, Auto-SAS & Offline GunkSPS Cross-Flash Shield");
+          "v2.4.8 Virtual TIS 32 MB .COW Source SHA-256 Zero-Mutation, Auto-SAS & Standalone Programmer Cross-Flash Shield");
+  }
+
+  // ---------------------------------------------------------------------------
+  // 10. v3.0 Carbon Master: Live-Car Gate, DID 0xF8 M16C Data Flash, Multi-Era & Crank
+  // ---------------------------------------------------------------------------
+  {
+    // (a) Unplugged desk (0 mV) MUST block requireLiveVehicleReady!
+    gunk_vtis::LiveVehicleGateReq greq{};
+    gunk_vtis::LiveVehicleGateState desk{};
+    desk.link_active        = true;
+    desk.live_vbat_mv       = 0U;
+    desk.car_profile_loaded = true;
+    strcpy(desk.profile_vin, "YS3FH49Y661012345");
+    const auto deskVerdict = gunk_vtis::evaluateLiveVehicleReady(
+        greq, desk,
+        [](uint8_t, uint16_t, uint16_t, const uint8_t *, uint16_t, std::vector<uint8_t> &rx, uint8_t *, uint32_t) {
+          rx = { 0x5AU, 0xCBU, 0x00U, 0xC3U, 0x5BU, 0xCEA & 0xFF };
+          return true;
+        });
+    check(!deskVerdict.ok && deskVerdict.ui_message == gunk_vtis::kLiveCarGateBlockMsg,
+          "v3.0 Live-Vehicle Gate Blocks 0V Unplugged Desk ('CONNECT TO VEHICLE OBD PORT & TURN KEY ON')");
+
+    // (b) DID 0xF8 24B M16C Data Flash 140-write wear-leveling wrap (zero 93LC66A mutation)
+    CimM16cDataFlash4k df;
+    bool dfOk = true;
+    for (uint16_t w = 1U; w <= 140U; ++w) {
+      GunkCarRegistry reg{};
+      reg.platformEra  = 0x21U;
+      reg.gunkedMask16 = (uint16_t)(kGunkRegBitCim | ((w & 1U) ? kGunkRegBitUec : kGunkRegBitRec));
+      finalizeGunkCarRegistry(reg, "YS3FH49Y661012345");
+      dfOk = dfOk && df.appendWearLeveled(reg);
+    }
+    GunkCarRegistry latest{};
+    dfOk = dfOk && df.loadLatest(latest) &&
+           isGunkCarRegistryMatchingVin(latest, "YS3FH49Y661012345") &&
+           !isGunkCarRegistryMatchingVin(latest, "YSCBC49Y881099999") &&
+           (df.blockEraseCount[0] + df.blockEraseCount[1] >= 1U);
+    check(dfOk, "v3.0 DID 0xF8 (24 B) M16C Internal Data Flash Wear-Leveled Persistence & Swapped-CIM VIN Guard");
+
+    // (c) Multi-Year (2003-2011 9440 + 9460 BLS) Era Isolation + Cluster Info HUD + CIM Crank Cutoff
+    gunk_vtis::LiveEcuSpsInfo e2004{}, e2010{};
+    e2004.online = true; e2004.model_year = 2004U; e2004.hw_pn = 12802314UL; e2004.sw_pn = 12805099UL;
+    e2010.online = true; e2010.model_year = 2010U; e2010.hw_pn = 12803038UL; e2010.sw_pn = 12821667UL;
+    const bool eraOk =
+        gunk_vtis::evaluateMultiYearCimCrossFlashShield(e2004, 12805099UL).allowed &&
+        !gunk_vtis::evaluateMultiYearCimCrossFlashShield(e2004, 12821667UL).allowed &&
+        gunk_vtis::evaluateMultiYearCimCrossFlashShield(e2010, 12821667UL).allowed &&
+        !gunk_vtis::evaluateMultiYearCimCrossFlashShield(e2010, 12805099UL).allowed;
+
+    GdClusterHudCfg hud{};
+    hud.hud_enable       = 1U;
+    hud.active_page      = GD_CHUD_PAGE_BOOST_VAC;
+    hud.live_boost_kpa10 = 1150;
+    char line21[21]{};
+    const bool hudOk = gunk_vtis::formatClusterInfoHudLine20(hud, 14100U, 89, 18, 2200U, line21) &&
+                       (strstr(line21, "BOOST") != nullptr);
+
+    CimCrankRuntimeState crt{};
+    const GunkModOptionBlock copt = makeDefaultCimOptionBlock();
+    evalCimNativeCrankStep(copt, 100U, true, true, 0U, 0U, true, 12400U, true, false, crt);
+    const bool started = (crt.state == GUNK_CRANK_ACTIVE_ST && crt.pbusCrankStActive && crt.pbusLoadShed54);
+    evalCimNativeCrankStep(copt, 300U, true, true, 820U, 0U, true, 13800U, false, false, crt);
+    const bool cutoff = (crt.state == GUNK_CRANK_RUNNING_CUTOFF && !crt.pbusCrankStActive);
+    check(eraOk && hudOk && started && cutoff,
+          "v3.0 Multi-Era 2003-2011/9460 Shield, Cluster Info HUD & CIM-Native Crank Sequencer");
+  }
+
+  // ---------------------------------------------------------------------------
+  // 11. v3.0 Mission 2: Multi-Year .gpack Container + READ CAR Flags + Dual-OTA
+  // ---------------------------------------------------------------------------
+  {
+    // (a) Build clean-room synthetic .gpack with Deflate + 1-hop XOR-delta deduplication,
+    //     verify GPK1 manifest + pool SHA-256, tamper 1 bit, and test READ CAR detection!
+    auto makeMiniGbf = [](uint32_t addr, const std::vector<uint8_t> &body) {
+      std::vector<uint8_t> g(20U + body.size(), 0U);
+      g[2] = 0x21U; g[11] = 0x01U;
+      g[12] = (uint8_t)((addr >> 24U) & 0xFFU);
+      g[13] = (uint8_t)((addr >> 16U) & 0xFFU);
+      g[14] = (uint8_t)((addr >> 8U) & 0xFFU);
+      g[15] = (uint8_t)(addr & 0xFFU);
+      const uint32_t sz = (uint32_t)body.size();
+      g[16] = (uint8_t)((sz >> 24U) & 0xFFU);
+      g[17] = (uint8_t)((sz >> 16U) & 0xFFU);
+      g[18] = (uint8_t)((sz >> 8U) & 0xFFU);
+      g[19] = (uint8_t)(sz & 0xFFU);
+      std::memcpy(g.data() + 20U, body.data(), body.size());
+      return g;
+    };
+
+    std::vector<uint8_t> ldrPay(512U, 0x5AU);
+    std::vector<uint8_t> appA(4096U), appB(4096U);
+    for (size_t i = 0U; i < 4096U; ++i) {
+      appA[i] = (uint8_t)((i * 37U + 11U) & 0xFFU);
+      appB[i] = appA[i];
+    }
+    appB[128] ^= 0x3CU; // Sibling variant for 1-hop XOR-delta test!
+
+    std::vector<gunk_gpack::GpackBuildInputCal> inCals(2);
+    inCals[0].meta.fmod_idx      = GD_FMOD_BCM;
+    inCals[0].meta.platform_mask = gunk_gpack::GPACK_PLAT_9440;
+    inCals[0].meta.era_mask      = gunk_gpack::GPACK_ERA_B_06_09;
+    inCals[0].meta.my_min        = 2006U;
+    inCals[0].meta.my_max        = 2009U;
+    inCals[0].meta.body_mask     = gunk_gpack::GPACK_BODY_ALL;
+    inCals[0].meta.caps_flags    = gunk_gpack::GPACK_CAP_FACTORY_STOCK;
+    inCals[0].meta.primary_algo27= 0x0342U;
+    inCals[0].meta.chunk_bytes   = 240U;
+    inCals[0].meta.target_sw_pn  = 12779986UL;
+    std::strcpy(inCals[0].meta.alpha_code, "AA");
+    inCals[0].meta.arch_tag_addr = 0x008000UL;
+    inCals[0].meta.compat_hw_pns[0] = 12769700UL;
+    inCals[0].meta.older_sw_pns[0]  = 12761000UL;
+    std::strcpy(inCals[0].meta.label, "BCM 06-09 12779986AA");
+    inCals[0].raw_loader_gbf = makeMiniGbf(0x000400UL, ldrPay);
+    inCals[0].raw_app_gbf    = makeMiniGbf(0x008000UL, appA);
+
+    inCals[1] = inCals[0];
+    inCals[1].meta.platform_mask = gunk_gpack::GPACK_PLAT_9460;
+    inCals[1].meta.target_sw_pn  = 12779987UL;
+    inCals[1].meta.compat_hw_pns[0] = 12769701UL;
+    std::strcpy(inCals[1].meta.label, "BCM BLS 12779987AA");
+    inCals[1].raw_app_gbf = makeMiniGbf(0x008000UL, appB);
+
+    std::vector<uint8_t> gpackBuf;
+    const bool builtOk = gunk_gpack::buildGpackContainerBuffer(inCals, true, gpackBuf);
+    gunk_gpack::GpackReader gr;
+    std::vector<uint8_t> extB;
+    const bool readOk = builtOk &&
+                        gr.openMemory(gpackBuf.data(), gpackBuf.size(), true) &&
+                        gr.blobs().size() == 3U && // 1 shared loader + 2 apps!
+                        gr.extractBlob(gr.cals()[1].app_blob_idx, extB) &&
+                        (extB == inCals[1].raw_app_gbf);
+
+    std::vector<uint8_t> tampered = gpackBuf;
+    if (!tampered.empty()) tampered.back() ^= 0x01U;
+    gunk_gpack::GpackReader badGr;
+    const bool tamperBlocked = !badGr.openMemory(tampered.data(), tampered.size(), true);
+
+    GdFastCarScanRsp scan{};
+    scan.status             = GD_STATUS_OK;
+    scan.cim_online         = 1U;
+    scan.model_year         = 2006U;
+    scan.platform_code      = 1U;
+    scan.live_online_mask16 = (1U << GD_FMOD_BCM);
+    std::strcpy(scan.vin, "YS3FH49Y661012345");
+    scan.mods[GD_FMOD_BCM].hw_pn = 12769700UL;
+    scan.mods[GD_FMOD_BCM].sw_pn = 12761000UL; // Outdated factory SW!
+    scan.mods[GD_FMOD_BCM].flags = GD_FMOD_FLG_ONLINE;
+    const auto rep = gunk_gpack::evaluateCarAgainstGpack(gr, scan);
+    check(readOk && tamperBlocked && rep.pack_loaded &&
+              rep.mods[GD_FMOD_BCM].stock_update_available &&
+              rep.mods[GD_FMOD_BCM].target_sw_pn == 12779986UL,
+          "v3.0 SD-Free .gpack ('GPK1') XOR-Delta Dedup, SHA-256 Tamper Reject & READ CAR Stock-Update Flag");
+
+    // (b) ESP32-C6 / ESP32-P4 Firmware Image Header + Trailing SHA-256 + BLE 8-Chunk Dual-OTA State Machine
+    auto makeMockEspImage = [](uint16_t chipId, size_t bodyBytes) {
+      std::vector<uint8_t> img(bodyBytes + 32U, 0xA5U);
+      img[0]  = GD_ESP_IMAGE_MAGIC; // 0xE9
+      img[1]  = 4U;                 // 4 segments
+      img[12] = (uint8_t)(chipId & 0xFFU);
+      img[13] = (uint8_t)((chipId >> 8U) & 0xFFU);
+      img[23] = 1U;                 // hash_appended = 1
+      gunk_vtis::sha256Compute(img.data(), bodyBytes, img.data() + bodyBytes);
+      return img;
+    };
+    const auto c6Fw = makeMockEspImage(GD_ESP_CHIP_ID_C6, 16384U);
+    const auto p4Fw = makeMockEspImage(GD_ESP_CHIP_ID_P4, 16384U);
+    auto badC6      = c6Fw;
+    badC6[500] ^= 0x80U; // 1-bit flip breaks trailing SHA-256
+
+    const bool hdrGatesOk =
+        gunk_vtis::validateEspFirmwareImage(c6Fw.data(), c6Fw.size(), GD_ESP_CHIP_ID_C6) &&
+        gunk_vtis::validateEspFirmwareImage(p4Fw.data(), p4Fw.size(), GD_ESP_CHIP_ID_P4) &&
+        !gunk_vtis::validateEspFirmwareImage(p4Fw.data(), p4Fw.size(), GD_ESP_CHIP_ID_C6) &&
+        !gunk_vtis::validateEspFirmwareImage(c6Fw.data(), c6Fw.size(), GD_ESP_CHIP_ID_P4) &&
+        !gunk_vtis::validateEspFirmwareImage(badC6.data(), badC6.size(), GD_ESP_CHIP_ID_C6);
+
+    // Simulate C6 Dual-OTA over 8-chunk 480 B BLE 5.0 sliding window (ota_0 -> ota_1)
+    std::vector<uint8_t> simNorSlot1;
+    uint8_t simActiveSlot = 0U;
+    bool    simCanBusy    = true;
+    uint8_t simSessId     = 0U;
+
+    auto simHandleOta = [&](uint8_t cmd, const void *pl, uint16_t plen, GdFwOtaRsp &outR) {
+      outR = {};
+      outR.running_slot   = simActiveSlot;
+      outR.target_slot    = (simActiveSlot == 0U) ? 1U : 0U;
+      outR.target_chip_id = GD_ESP_CHIP_ID_C6;
+      outR.slot_capacity  = 1376256UL;
+      outR.staged_bytes   = (uint32_t)simNorSlot1.size();
+      if (cmd == GD_CMD_FW_OTA_QUERY) {
+        outR.status = GD_OTA_OK;
+        return;
+      }
+      if (cmd == GD_CMD_FW_OTA_BEGIN && plen >= sizeof(GdFwOtaBeginReq)) {
+        if (simCanBusy) { outR.status = GD_OTA_ERR_CAN_BUSY; return; }
+        GdFwOtaBeginReq br{};
+        std::memcpy(&br, pl, sizeof(br));
+        if (br.target_chip_id != GD_ESP_CHIP_ID_C6) { outR.status = GD_OTA_ERR_BAD_HDR; return; }
+        simSessId = br.session_id;
+        simNorSlot1.clear();
+        outR.status = GD_OTA_OK;
+        outR.state  = GD_OTA_STATE_RECEIVING;
+        return;
+      }
+      if (cmd == GD_CMD_FW_OTA_DATA && plen >= sizeof(GdFwOtaDataHdr)) {
+        GdFwOtaDataHdr dh{};
+        std::memcpy(&dh, pl, sizeof(dh));
+        const uint8_t *ch = static_cast<const uint8_t *>(pl) + sizeof(dh);
+        if (dh.offset != simNorSlot1.size()) {
+          outR.status       = GD_OTA_ERR_SEQ_OFFSET;
+          outR.staged_bytes = (uint32_t)simNorSlot1.size();
+          return;
+        }
+        simNorSlot1.insert(simNorSlot1.end(), ch, ch + dh.chunk_len);
+        outR.status       = GD_OTA_OK;
+        outR.state        = GD_OTA_STATE_RECEIVING;
+        outR.staged_bytes = (uint32_t)simNorSlot1.size();
+        return;
+      }
+      if (cmd == GD_CMD_FW_OTA_COMMIT && plen >= sizeof(GdFwOtaCommitReq)) {
+        GdFwOtaCommitReq cr{};
+        std::memcpy(&cr, pl, sizeof(cr));
+        uint8_t sha[32]{};
+        gunk_vtis::sha256Compute(simNorSlot1.data(), simNorSlot1.size(), sha);
+        if (std::memcmp(sha, cr.expected_sha256, 32U) != 0) {
+          outR.status = GD_OTA_ERR_SHA256;
+          return;
+        }
+        simActiveSlot = 1U;
+        outR.status   = GD_OTA_OK;
+        outR.state    = GD_OTA_STATE_REBOOTING;
+      }
+    };
+
+    auto simRpc = [&](uint8_t cmd, const void *pl, uint16_t plen, uint8_t &rspCmd, std::vector<uint8_t> &rsp, uint32_t) {
+      GdFwOtaRsp r{};
+      simHandleOta(cmd, pl, plen, r);
+      rspCmd = GD_RSP_FW_OTA;
+      rsp.resize(sizeof(r));
+      std::memcpy(rsp.data(), &r, sizeof(r));
+      return true;
+    };
+    auto simNoReply = [&](uint8_t cmd, const void *pl, uint16_t plen) {
+      GdFwOtaRsp r{};
+      simHandleOta(cmd, pl, plen, r);
+      return true;
+    };
+
+    gunk_vtis::HostFwOtaStats busySt{}, okSt{};
+    const bool blockedWhenCanBusy =
+        !gunk_vtis::runHostDongleFwOtaCobs(simRpc, simNoReply, true, 517U, c6Fw.data(), (uint32_t)c6Fw.size(), 0U, nullptr, busySt) &&
+        (busySt.final_status == GD_OTA_ERR_CAN_BUSY) && (simActiveSlot == 0U);
+    simCanBusy = false;
+    const bool switchedCleanly =
+        gunk_vtis::runHostDongleFwOtaCobs(simRpc, simNoReply, true, 517U, c6Fw.data(), (uint32_t)c6Fw.size(), 0U, nullptr, okSt) &&
+        (simActiveSlot == 1U) && (simNorSlot1 == c6Fw);
+
+    check(hdrGatesOk && blockedWhenCanBusy && switchedCleanly,
+          "v3.0 Brick-Proof Dual-OTA: Cross-MCU Header/SHA-256 Gate, Active-CAN Lockout & 8-Chunk BLE Slot Switch");
   }
 
   logf("----------------------------------------------------------------------\n");

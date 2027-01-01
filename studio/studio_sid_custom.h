@@ -6,7 +6,6 @@
 #pragma once
 
 #include "studio_backend.h"
-#include "studio_garage.h"
 
 #include <objidl.h>
 #include <gdiplus.h>
@@ -89,12 +88,11 @@ public:
 
   void init(HWND hwnd,
             DongleSession *session,
-            garage::GarageController *garageCtrl,
             SidSetStatusFn statusCb,
             SidModalGuardFn modalCb);
 
   void setAllCardsCollapsed(bool collapsed);
-  void focusEraForPlatform(garage::GaragePlatform plat);
+  void focusEraForModelYear(uint16_t modelYear);
   bool loadT7BinFromPath(const std::wstring &path);
 
   float renderTab(Gdiplus::Graphics &g,
@@ -117,7 +115,6 @@ private:
 
   HWND                      m_hwnd    = nullptr;
   DongleSession            *m_session = nullptr;
-  garage::GarageController *m_garage  = nullptr;
   SidSetStatusFn            m_setStatus;
   SidModalGuardFn           m_modalGuard;
 

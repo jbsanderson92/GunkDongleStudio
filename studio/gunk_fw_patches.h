@@ -29,6 +29,7 @@ namespace gunk_fw {
 static constexpr size_t   kRec12772126AeGbfBytes   = 50180U;
 static constexpr size_t   kRec78k0RomBytes         = 50016U; // 0x2900..0xEC5F (0xC360)
 static constexpr uint32_t kRec12772126AeStockCrc32 = 0x3FFF4FD8UL;
+static constexpr uint32_t kBlsRec12764433AdStockCrc32 = 0xFDF00548UL; // 2006-2010 Cadillac BLS 9460 ECU3554 REC
 
 static constexpr size_t   kUec12783250BeGbfBytes   = 50180U;
 static constexpr size_t   kUec78k0RomBytes         = 50016U; // 0x2900..0xEC5F (0xC360)
@@ -406,6 +407,148 @@ inline bool buildPatchedRec12772126Ae(const std::vector<uint8_t> &inGbf,
     }
   }
   return true;
+}
+
+// =============================================================================
+// 1b. Cadillac BLS (9460) 05_REC (12764433AD — NEC 78K0 ECU3554):
+//     Verified via disassembly:
+//       - $1A ReadDID hook : 0x38DB (9A AC AE -> 9B 00 C2; DID @ !0xF073, out @ !0xF074..0xF083, epilogue !0x3B04)
+//       - $3B WriteDID hook: 0x3E64 (after 31 63 26 03 9B 59 41; DID @ !0xF073, in @ !0xF074..0xF083, !0xF072=0x7B, !0x414B)
+//       - CHMSL muxer hook : 0xB426 (B1 B3 B5 4B 27 -> 9B 10 C3 00 00, returns !0xB42B)
+//       - Clean 0xFF Cave  : 0xC160..0xC3FF, Stock GBF CRC32 == 0xFDF00548, hdr CS == 0xC50A
+// =============================================================================
+inline bool buildPatchedBlsRec12764433Ad(const std::vector<uint8_t> &inGbf,
+                                         bool restoreStock,
+                                         const GunkModOptionBlock &opt,
+                                         std::vector<uint8_t> &outGbf,
+                                         std::wstring &outErr) {
+  if (inGbf.size() != kRec12772126AeGbfBytes) {
+    outErr = L"Fail-Closed Size Mismatch: Expected 50,180 B ECU3554_01_MOD3553_12764433AD.gbf.";
+    return false;
+  }
+  if (rdBe32(&inGbf[5]) != 12764433UL || inGbf[9] != 'A' || inGbf[10] != 'D') {
+    outErr = L"Fail-Closed Signature Mismatch: GBF header is not 12764433AD!";
+    return false;
+  }
+  {
+    char stageAErr[160]{};
+    if (!boot_guard::verifyStageAStockBaseline(boot_guard::GUNK_GUARD_ECU_REC,
+                                               inGbf.data(), inGbf.size(),
+                                               stageAErr, sizeof(stageAErr))) {
+      outErr.assign(stageAErr, stageAErr + strlen(stageAErr));
+      return false;
+    }
+  }
+
+  static constexpr size_t  kBlsOff1aHook  = 0x38DBU - 0x2900U;
+  static constexpr size_t  kBlsOff3bHook  = 0x3E64U - 0x2900U;
+  static constexpr size_t  kBlsOffOutHook = 0xB426U - 0x2900U;
+  static constexpr uint8_t kBlsStock1a[3] = {0x9AU, 0xACU, 0xAEU};
+  static constexpr uint8_t kBlsStock3b[6] = {0x9AU, 0xACU, 0xAEU, 0x5DU, 0x0CU, 0xADU};
+
+  std::vector<uint8_t> stock = inGbf;
+  uint8_t *srom = stock.data() + 20U;
+  if (memcmp(srom + kBlsOff1aHook, rec_78k0::kPatch1a_38DB, 3U) == 0) {
+    memcpy(srom + kBlsOff1aHook, kBlsStock1a, 3U);
+    if (srom[rec_78k0::kCave3bOff + 7U] != 0xFFU) {
+      memcpy(srom + kBlsOff3bHook, srom + rec_78k0::kCave3bOff + 7U, 6U);
+    } else {
+      memcpy(srom + kBlsOff3bHook, kBlsStock3b, 6U);
+    }
+    memcpy(srom + kBlsOffOutHook, rec_78k0::kStockOut_B4D2, 5U);
+    memset(srom + rec_78k0::kCaveOptOff, 0xFF, rec_78k0::kCaveSpanEndOff - rec_78k0::kCaveOptOff);
+    updateNec78k0InternalRomChecksum(srom);
+    wrBe16(stock.data(), 0xC50AU);
+  }
+
+  if (gunkdong_crc32_ieee(stock.data(), (uint32_t)stock.size()) != kBlsRec12764433AdStockCrc32) {
+    outErr = L"Fail-Closed CRC32 Mismatch: Input file is not a genuine 12764433AD BLS REC image!";
+    return false;
+  }
+  if (restoreStock) {
+    outGbf = std::move(stock);
+    return true;
+  }
+
+  outGbf = stock;
+  uint8_t *rom = outGbf.data() + 20U;
+  for (size_t i = rec_78k0::kCaveOptOff; i < rec_78k0::kCaveSpanEndOff; ++i) {
+    if (rom[i] != 0xFFU) {
+      outErr = L"Fail-Closed Cave Check: BLS 05_REC code cave 0xC160..0xC3FF is not clean 0xFF!";
+      return false;
+    }
+  }
+
+  std::vector<uint8_t> c1a;
+  {
+    const uint8_t hdr[] = {
+      0x8EU, 0x73U, 0xF0U, 0x4DU, 0xF7U, 0xADU, 0x06U,
+      0x9AU, 0xACU, 0xAEU, 0x9BU, 0xDEU, 0x38U,
+      0x8EU, 0xB0U, 0xFBU, 0x4DU, 0xA5U, 0xADU, 0x65U
+    };
+    c1a.insert(c1a.end(), hdr, hdr + sizeof(hdr));
+    for (uint16_t i = 0; i < 16U; ++i) rec_78k0::appendMovMemToMem78k0(c1a, (uint16_t)(0xC160U + i), (uint16_t)(0xFBA0U + i));
+    const uint8_t mark[] = {0xA1U, 0xA5U, 0x9EU, 0xB0U, 0xFBU};
+    c1a.insert(c1a.end(), mark, mark + sizeof(mark));
+    for (uint16_t i = 0; i < 16U; ++i) rec_78k0::appendMovMemToMem78k0(c1a, (uint16_t)(0xFBA0U + i), (uint16_t)(0xF074U + i));
+    const uint8_t tail[] = {0x11U, 0x4AU, 0x10U, 0x9BU, 0x04U, 0x3BU};
+    c1a.insert(c1a.end(), tail, tail + sizeof(tail));
+  }
+
+  std::vector<uint8_t> c3b;
+  {
+    const uint8_t hdr[] = {0x8EU, 0x73U, 0xF0U, 0x4DU, 0xF7U, 0xADU, 0x09U};
+    c3b.insert(c3b.end(), hdr, hdr + sizeof(hdr));
+    c3b.insert(c3b.end(), rom + kBlsOff3bHook, rom + kBlsOff3bHook + 6U);
+    c3b.push_back(0x9BU); c3b.push_back(0x6AU); c3b.push_back(0x3EU);
+    for (uint16_t i = 0; i < 16U; ++i) rec_78k0::appendMovMemToMem78k0(c3b, (uint16_t)(0xF074U + i), (uint16_t)(0xFBA0U + i));
+    const uint8_t tail[] = {0xA1U, 0xA5U, 0x9EU, 0xB0U, 0xFBU, 0xA1U, 0x7BU, 0x9EU, 0x72U, 0xF0U, 0x9BU, 0x4BU, 0x41U};
+    c3b.insert(c3b.end(), tail, tail + sizeof(tail));
+  }
+
+  std::vector<uint8_t> cOut;
+  rec_78k0::buildRecChmslCave(rom + kBlsOffOutHook, cOut);
+  if (cOut.size() >= 4U) {
+    cOut[cOut.size() - 2U] = 0x2BU;
+    cOut[cOut.size() - 1U] = 0xB4U;
+  }
+
+  memcpy(rom + rec_78k0::kCaveOptOff, &opt, sizeof(opt));
+  memcpy(rom + rec_78k0::kCave1aOff, c1a.data(), c1a.size());
+  memcpy(rom + rec_78k0::kCave3bOff, c3b.data(), c3b.size());
+  memcpy(rom + rec_78k0::kCaveChmslOff, cOut.data(), cOut.size());
+
+  memcpy(rom + kBlsOff1aHook, rec_78k0::kPatch1a_38DB, 3U);
+  const uint8_t patch3b[6] = {0x9BU, 0x90U, 0xC2U, 0x00U, 0x00U, 0x00U};
+  memcpy(rom + kBlsOff3bHook, patch3b, 6U);
+  memcpy(rom + kBlsOffOutHook, rec_78k0::kPatchOut_B4D2, 5U);
+
+  updateNec78k0InternalRomChecksum(rom);
+  updateGbfDifferentialChecksum(stock.data(), outGbf.data(), outGbf.size());
+  {
+    uint8_t sha[32]{};
+    uint32_t wireCrc = 0U;
+    char stageBErr[160]{};
+    if (!boot_guard::verifyStageBPatchedRam(boot_guard::GUNK_GUARD_ECU_REC,
+                                            stock.data(), stock.size(),
+                                            outGbf.data(), outGbf.size(),
+                                            sha, &wireCrc, stageBErr, sizeof(stageBErr))) {
+      outErr.assign(stageBErr, stageBErr + strlen(stageBErr));
+      return false;
+    }
+  }
+  return true;
+}
+
+inline bool buildPatchedAnyRecGbf(const std::vector<uint8_t> &inGbf,
+                                  bool restoreStock,
+                                  const GunkModOptionBlock &opt,
+                                  std::vector<uint8_t> &outGbf,
+                                  std::wstring &outErr) {
+  if (inGbf.size() >= 12U && rdBe32(&inGbf[5]) == 12764433UL) {
+    return buildPatchedBlsRec12764433Ad(inGbf, restoreStock, opt, outGbf, outErr);
+  }
+  return buildPatchedRec12772126Ae(inGbf, restoreStock, opt, outGbf, outErr);
 }
 
 // =============================================================================

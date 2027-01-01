@@ -165,7 +165,7 @@ bool kw82ProbeModulePin8(DongleSession &session,
   const uint8_t blk[4]  = {0x03U, 0x01U, cmdByte, 0x03U};
   std::vector<uint8_t> rx;
   if (session.transceiveKline(8U, blk, sizeof(blk), false, 350U, rx) && rx.size() >= 4U) {
-    if (outPartNum.empty()) outPartNum = "SAAB-KW82";
+    if (outPartNum.empty()) outPartNum = "DUAL-KW82";
     if (!clearDtcs) {
       for (size_t i = 2U; i + 2U < rx.size(); i += 3U) {
         if (rx[i] == 0x03U) break;
@@ -175,7 +175,7 @@ bool kw82ProbeModulePin8(DongleSession &session,
         item.code        = formatIsoDtc16(w);
         item.status      = rx[i + 2U];
         const char *desc = lookupSaabDtcDesc(item.code.c_str(), 0U);
-        item.description = (desc && desc[0]) ? desc : "Saab Pin-8 KW82 Fault";
+        item.description = (desc && desc[0]) ? desc : "Pin-8 KW82 Fault";
         outDtcs.push_back(std::move(item));
       }
     }
@@ -252,7 +252,7 @@ bool sweepOg95Pin7AndPin8Modules(DongleSession &session,
           dt.code        = formatIsoDtc16(w);
           dt.status      = rx[o + 2U];
           const char *ds = lookupSaabDtcDesc(dt.code.c_str(), 0U);
-          dt.description = (ds && ds[0]) ? ds : "Saab KWP2000 Fault";
+          dt.description = (ds && ds[0]) ? ds : "KWP2000 Fault";
           row.dtcs.push_back(std::move(dt));
         }
       }

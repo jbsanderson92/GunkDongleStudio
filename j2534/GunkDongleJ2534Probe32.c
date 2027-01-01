@@ -1,5 +1,5 @@
 /*
- * GunkDongleJ2534Probe32.exe - 32-Bit WOW64 SAE J2534-1/2 + Native Tech2Win D-PDU Probe (v2.1.0)
+ * GunkDongleJ2534Probe32.exe - 32-Bit WOW64 SAE J2534-1/2 + ISO 22900-2 MVCI D-PDU Probe (v2.1.0)
  * Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC.
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  *
@@ -582,7 +582,7 @@ static int run_6cll_and_80_mailboxes(HMODULE hPdu, UNUM32 gunkHMod) {
       if (!gotExec) return 40;
     }
   }
-  printf("[OK] Tech2Win NG9-3 6-CLL Setup (SW-CAN + Virtual MS-CAN + HS-CAN) + 80x Mailbox Rebuilds\n");
+  printf("[OK] ISO 22900-2 9440 6-CLL Setup (SW-CAN + Virtual MS-CAN + HS-CAN) + 80x Mailbox Rebuilds\n");
 
   /* Tech2Win 88 0E SW-CAN 12V HV Wakeup: RAW CLL, TempParamUpdate=1, CP_SwCan_HighVoltage=1, Data={00,00,01,00} (DLC=0!) */
   {
@@ -628,7 +628,7 @@ static int run_6cll_and_80_mailboxes(HMODULE hPdu, UNUM32 gunkHMod) {
              gotHvFin ? 1 : 0, sawHvTxIndication ? 1 : 0);
       return 42;
     }
-    printf("[OK] Tech2Win NG9-3 SW-CAN 0x100 DLC-0 12V HV Wakeup + TempParamUpdate Restore Verified\n");
+    printf("[OK] ISO 22900-2 9440 SW-CAN 0x100 DLC-0 12V HV Wakeup + TempParamUpdate Restore Verified\n");
   }
 
   for (b = 2; b >= 0; --b) {
@@ -892,17 +892,17 @@ static int run_dpdu_verification(const char *fallback_dpdu, BOOL run_ng93_prefli
   if (from_reg) {
     size_t rlen = strlen(root_xml);
     if (rlen > 129U) {
-      printf("[FAIL] D-PDU Root File path exceeds Tech2Win 129-char limit (%u chars): %s\n",
+      printf("[FAIL] D-PDU Root File path exceeds ISO 22900-2 129-char path limit (%u chars): %s\n",
              (unsigned)rlen, root_xml);
       return 20;
     }
-    printf("[OK] Tech2Win D-PDU Root (%u/129 chars): %s\n", (unsigned)rlen, root_xml);
+    printf("[OK] ISO 22900-2 D-PDU Root (%u/129 chars): %s\n", (unsigned)rlen, root_xml);
   } else if (fallback_dpdu && fallback_dpdu[0] != '\0' &&
              GetFileAttributesA(fallback_dpdu) != INVALID_FILE_ATTRIBUTES) {
     strncpy(dpdu_dll, fallback_dpdu, sizeof(dpdu_dll) - 1);
     printf("[WARN] D-PDU registry not yet registered; testing 32-bit GunkDongleDPDU.dll: %s\n", dpdu_dll);
   } else {
-    printf("[WARN] Tech2Win D-PDU API not registered yet (click INSTALL APP & DRIVERS TO WINDOWS).\n");
+    printf("[WARN] ISO 22900-2 D-PDU API not registered yet (click INSTALL APP & DRIVERS TO WINDOWS).\n");
     return run_ng93_preflight ? 21 : 0;
   }
 
@@ -1038,7 +1038,7 @@ static int run_dpdu_verification(const char *fallback_dpdu, BOOL run_ng93_prefli
     if (rcSim != 0) return rcSim;
   }
 
-  printf("[OK] Tech2Win 3-Channel NG9-3 D-PDU Pre-Flight Teardown -> Clean\n");
+  printf("[OK] ISO 22900-2 3-Channel 9440 D-PDU Pre-Flight Teardown -> Clean\n");
   return 0;
 }
 
@@ -1070,7 +1070,7 @@ int main(int argc, char **argv) {
   if (ng93_preflight) {
     int prc = run_dpdu_verification(fallback_dpdu, TRUE);
     if (prc == 0) {
-      printf("[VERDICT] TECH2WIN 3-CHANNEL NG9-3 D-PDU PRE-FLIGHT: PASS\n");
+      printf("[VERDICT] ISO 22900-2 3-CHANNEL 9440 D-PDU PRE-FLIGHT: PASS\n");
     }
     return prc;
   }
@@ -1264,11 +1264,11 @@ int main(int argc, char **argv) {
       fiReq.Data[0] = 0x81; fiReq.Data[1] = 0x28; fiReq.Data[2] = 0xF1; fiReq.Data[3] = 0x81; fiReq.Data[4] = 0x1B;
       kRc = pIoctl(chKl, FAST_INIT, &fiReq, &fiRsp);
       if (kRc == STATUS_NOERROR && fiRsp.DataSize > 0UL) {
-        printf("[OK] Saab Pin 8 K-Line (0x28 ABS Fast Init) -> LIVE ECU RESPONSE (%lu B)\n", fiRsp.DataSize);
+        printf("[OK] OBD Pin 8 K-Line (0x28 ABS Fast Init) -> LIVE ECU RESPONSE (%lu B)\n", fiRsp.DataSize);
       } else {
         char kErr[96] = {0};
         pErr(kErr);
-        printf("[OK] Saab Pin 8 K-Line Probe -> %s\n", kErr);
+        printf("[OK] OBD Pin 8 K-Line Probe -> %s\n", kErr);
       }
       pDisc(chKl);
     }
@@ -1312,16 +1312,16 @@ int main(int argc, char **argv) {
   }
 
   if (canTxAcked && vbattMv >= 11000UL) {
-    printf("[VERDICT] FULL PASS — J2534 + NATIVE TECH2WIN D-PDU (0x8063 AVAIL), VBAT (%.2f V) & LIVE CAN ACK VERIFIED\n",
+    printf("[VERDICT] FULL PASS — J2534 + ISO 22900-2 MVCI D-PDU (0x8063 AVAIL), VBAT (%.2f V) & LIVE CAN ACK VERIFIED\n",
            (double)vbattMv / 1000.0);
     return 0;
   }
   if (!canTxAcked) {
-    printf("[VERDICT] J2534 + NATIVE TECH2WIN D-PDU (0x8063 AVAIL): PASS  |  BENCH MODE (%.2f V, CAN TX honestly reported NO-ACK)\n",
+    printf("[VERDICT] J2534 + ISO 22900-2 MVCI D-PDU (0x8063 AVAIL): PASS  |  BENCH MODE (%.2f V, CAN TX honestly reported NO-ACK)\n",
            (double)vbattMv / 1000.0);
     return 10;
   }
-  printf("[VERDICT] J2534 + NATIVE TECH2WIN D-PDU (0x8063 AVAIL) & CAN ACK: PASS  |  VBAT: %.2f V (< 11.0 V BENCH)\n",
+  printf("[VERDICT] J2534 + ISO 22900-2 MVCI D-PDU (0x8063 AVAIL) & CAN ACK: PASS  |  VBAT: %.2f V (< 11.0 V BENCH)\n",
          (double)vbattMv / 1000.0);
   return 0;
 }

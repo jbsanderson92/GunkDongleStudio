@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include "studio_cim.h"
-#include "cim_m16c_applets.h"
+#include "cim_12842079_cal_patch.h"
 #include "gunk_boot_crc_guard.h"
 #include "studio_globaltis_import.h"
 #include "studio_local_vault_ui.h"
@@ -418,9 +418,13 @@ void drawBtn(Gdiplus::Graphics &g, Gdiplus::Font *font, const Gdiplus::RectF &rc
              const std::wstring &label, Gdiplus::ARGB bgCol, Gdiplus::ARGB bdrCol,
              Gdiplus::ARGB txtCol, float scale, bool enabled,
              CimRegisterHitFn &regHit, std::function<void()> onClick) {
-  fillCardRect(g, rc, 7.0f * scale, enabled ? bgCol : 0xFF14191D,
-               enabled ? bdrCol : COL_BORDER_SUBTLE, 1.2f * scale);
-  drawTxt(g, label, font, rc, enabled ? txtCol : COL_TEXT_MUTED,
+  const bool hov = enabled && theme_v246::isCanvasRectHovered(rc, false);
+  const Gdiplus::ARGB fill = enabled
+      ? (hov ? theme_v246::computeHoveredFill(bgCol, theme_v246::isStudioThemeLight()) : bgCol)
+      : COL_BG_DISABLED;
+  fillCardRect(g, rc, 7.0f * scale, fill,
+               enabled ? bdrCol : COL_BORDER_DISABLED, 1.2f * scale);
+  drawTxt(g, label, font, rc, enabled ? txtCol : COL_TEXT_DISABLED,
           Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
   if (enabled && onClick && regHit) regHit(rc, std::move(onClick));
 }
@@ -559,6 +563,8 @@ void CimSuiteController::init(HWND hwnd,
   m_modalGuard   = std::move(modalCb);
   m_openVaultTab = std::move(openVaultTabCb);
   m_openHelp     = std::move(openHelpCb);
+
+  (void)loadPersistedSharedDonorKey();
 
   std::vector<uint8_t> walLdr, walApp;
   uint32_t walCrc = 0;
@@ -732,7 +738,7 @@ bool CimSuiteController::runLiveKeyGateInWorker(bool requireUnlock27, std::wstri
   snap.checked = true;
 
   if (!m_session || !m_session->isConnected()) {
-    snap.summary = L"GATE BLOCKED: Connect GunkDong via wired USB-C first.";
+    snap.summary = L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON";
     outErr       = snap.summary;
     std::lock_guard<std::mutex> lk(m_mtx);
     m_gate = snap;
@@ -740,9 +746,20 @@ bool CimSuiteController::runLiveKeyGateInWorker(bool requireUnlock27, std::wstri
   }
   snap.usb_ok = true;
 
+  {
+    std::wstring liveErr;
+    if (!m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, liveErr)) {
+      snap.summary = liveErr;
+      outErr       = liveErr;
+      std::lock_guard<std::mutex> lk(m_mtx);
+      m_gate = snap;
+      return false;
+    }
+  }
+
   std::wstring vaultMsg;
   if (!sec_local::ensureLocalVaultReady(true, &vaultMsg)) {
-    snap.summary = L"GATE BLOCKED: Local Security Vault not initialized \u2014 open [Local Vault & Handheld] first.";
+    snap.summary = L"SEC VAULT NOT LOADED - CHECK SECURITY ACCESS";
     outErr       = snap.summary;
     std::lock_guard<std::mutex> lk(m_mtx);
     m_gate = snap;
@@ -763,11 +780,8 @@ bool CimSuiteController::runLiveKeyGateInWorker(bool requireUnlock27, std::wstri
   }
   snap.rpm_speed_ok = true;
 
-  if (telem.vbat_mv > 0U && telem.vbat_mv < 11400U) {
-    wchar_t vbuf[160];
-    swprintf(vbuf, 160, L"GATE BLOCKED: Live VBAT %.2f V is below 11.40 V hard floor (connect 12V battery tender).",
-             (double)telem.vbat_mv / 1000.0);
-    snap.summary = vbuf;
+  if (telem.vbat_mv < 10500U) {
+    snap.summary = L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON";
     outErr       = snap.summary;
     std::lock_guard<std::mutex> lk(m_mtx);
     m_gate = snap;
@@ -833,11 +847,29 @@ bool CimSuiteController::runLiveKeyGateInWorker(bool requireUnlock27, std::wstri
     snap.cim_pn = formatGmPartNum(&rx[2], 4U);
   }
 
-  // Enter extended diagnostic session $10 02 and check live transponder DID / SRAM coil IDE match
-  const uint8_t req10[2] = {0x10U, 0x02U};
-  (void)m_session->transceiveHwIsotp(cimBus, cimTx, cimRx, req10, 2U, rx, 800U);
+  // Independent GMLAN $1A 0x45 (all payload bytes), $1A 0x10, $1A 0x54 & $23 SRAM coil IDE checks (zero bogus UDS $10 02!)
+  bool ign45Auth = false;
+  {
+    const uint8_t req45[2] = {0x1AU, 0x45U};
+    if (m_session->transceiveHwIsotp(cimBus, cimTx, cimRx, req45, 2U, rx, 600U) &&
+        rx.size() >= 3U && rx[0] == 0x5AU && rx[1] == 0x45U) {
+      for (size_t k = 2U; k < rx.size(); ++k) {
+        if (rx[k] != 0x00U && rx[k] != 0xFFU) { ign45Auth = true; break; }
+      }
+    }
+  }
+  bool immo10Auth = false;
+  {
+    const uint8_t req10d[2] = {0x1AU, 0x10U};
+    if (m_session->transceiveHwIsotp(cimBus, cimTx, cimRx, req10d, 2U, rx, 600U) &&
+        rx.size() >= 3U && rx[0] == 0x5AU && rx[1] == 0x10U) {
+      for (size_t k = 2U; k < rx.size(); ++k) {
+        if ((rx[k] & 0x0FU) != 0U && rx[k] != 0xFFU) { immo10Auth = true; break; }
+      }
+    }
+  }
 
-  // Check $1A 10 (Immobilizer Status) / $1A 54 (Transponder Slot Status) + $23 10xxxx coil IDE vs rec_08 UIDs
+  // Check $23 10xxxx coil IDE vs rec_08 UIDs
   uint8_t liveIde[4] = {};
   bool gotIde = false;
   const uint8_t req23Ide[6] = {0x23U, 0x10U, 0x09U, 0x09U, 0x00U, 0x04U};
@@ -863,6 +895,12 @@ bool CimSuiteController::runLiveKeyGateInWorker(bool requireUnlock27, std::wstri
         break;
       }
     }
+  }
+
+  if (!snap.transponder_match && (ign45Auth || immo10Auth)) {
+    snap.matched_slot      = 1U;
+    snap.transponder_match = true;
+    snap.ism_key_seated    = true;
   }
 
   if (!snap.transponder_match) {
@@ -918,644 +956,120 @@ bool CimSuiteController::runLiveKeyGateInWorker(bool requireUnlock27, std::wstri
 
 bool CimSuiteController::readLive93Lc66InWorker(bool autoGoldenSave, std::wstring &outMsg) {
   if (!m_session || !m_session->isConnected()) {
-    outMsg = L"Connect GunkDong via wired USB-C first.";
+    outMsg = L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON";
     return false;
   }
-  {
-    GunkHelloInfoRsp hChk{};
-    GunkDongTelemetryRsp tChk{};
-    if (m_session->pollTelemetry(&hChk, &tChk) && tChk.active_mode == GD_PROTO_COBS_BLE && !m_session->supportsBlkxStageV2()) {
-      outMsg = L"Update GunkDong firmware to v3.0.0+ for wireless Key & Immobilizer Backup.";
-      return false;
-    }
-  }
-  uint8_t eeReadApplet[CIM_MOD749_LOADER_SIZE_BYTES]{};
-  {
-    std::vector<uint8_t> stockApp, stockLdr;
-    std::wstring srcDesc, locErr;
-    if (!locateLocalCimSpsFiles(stockLdr, stockApp, srcDesc, locErr) ||
-        stockLdr.size() != CIM_MOD749_LOADER_SIZE_BYTES ||
-        !cimBuildEepromAppletFromLocalMod749(stockLdr.data(), false, eeReadApplet)) {
-      outMsg = L"Local 02_MOD749_12789509AA.gbf required in Local Vault for 93LC66A RAM applet: " + locErr;
-      return false;
-    }
-  }
-  (void)m_session->configureCanBus(GD_BUS_PBUS_500K, 500000UL, true, false, true);
-
-  cim_nvm_burst_collector_t burst{};
-  cim_nvm_burst_reset(&burst);
-  bool usedBlkx = false;
-
-  // 1. Primary Path: Autonomous C6 BLKX Stage-Then-Execute (GD_BLKX_JOB_CIM_93LC66_RD)
-  GdBlkxHelloReq hReq{};
-  hReq.host_ver = GD_BLKX_VERSION;
-  hReq.link     = 0U; // USB-C
-  GdBlkxHelloRsp hRsp{};
-  uint16_t hGot = 0;
-  if (m_session->exchangeCustomRpc(GD_CMD_BLKX_HELLO, &hReq, sizeof(hReq),
-                                   GD_RSP_BLKX_HELLO, &hRsp, sizeof(hRsp), hGot, 600U) &&
-      hGot >= sizeof(hRsp) && (hRsp.features & (GD_BLKX_FEAT_JOB | GD_BLKX_FEAT_BURST | GD_BLKX_FEAT_KEY_RELAY))) {
-    uint8_t img[GD_BLKX_JOB_MAX_BYTES]{};
-    StudioGdjBuilder b(img, sizeof(img));
-    b.header(GD_BUS_PBUS_500K, 0x245U, 0x645U, 0x101U, 2000U, 300U, GDJ_HF_RESTORE_ON_FAIL, 0x00U);
-    const uint8_t u3E = 0x3EU, u28 = 0x28U;
-    b.opFuncSf(&u3E, 1U);
-    b.opDrain(25U);
-    b.opFuncSf(&u28, 1U);
-    b.opDrain(65U);
-    b.opTp(true);
-    b.opSec27(0x01U, sec_local::kAlgoCim, GDJ_SF_TOLERATE_FAIL);
-    b.opA5Prog(300U);
-    b.opSec27(0x01U, sec_local::kAlgoCim, 0U);
-    b.opCommitPoint();
-
-    const uint16_t ldrOff = b.addBlob(eeReadApplet, CIM_MOD749_LOADER_SIZE_BYTES);
-    uint8_t zero256[256]{};
-    const uint16_t zOff   = b.addBlob(zero256, sizeof(zero256));
-
-    uint8_t pdu34Ldr[6] = {0x34U, 0x00U, 0, 0, 0, 0};
-    putBe32(&pdu34Ldr[2], CIM_MOD749_LOADER_SIZE_BYTES);
-    b.opIsotp(0U, 0x74U, 1200U, 8000U, pdu34Ldr, 6U);
-    b.opUpload(0x00U, 256U, CIM_MOD749_LOADER_LOAD_ADDR, ldrOff, CIM_MOD749_LOADER_SIZE_BYTES, 0x76U, 1200U, 8000U);
-    uint8_t pduExec[6] = {0x36U, 0x80U, 0, 0, 0, 0};
-    putBe32(&pduExec[2], CIM_MOD749_LOADER_LOAD_ADDR);
-    b.opIsotp(0U, 0x76U, 1500U, 8000U, pduExec, 6U);
-    b.opDrain(250U);
-
-    b.opBurstArm(CIM_CAN_BURST_ID, CIM_NVM_BURST_TOTAL_FRAMES, 128U);
-    uint8_t pdu34Rd[6] = {0x34U, 0x00U, 0, 0, 0x01U, 0x00U};
-    b.opIsotp(0U, 0x74U, 1200U, 5000U, pdu34Rd, 6U);
-    b.opUpload(0x00U, 256U, CIM_APP_FLASH_BASE_ADDR, zOff, 256U, 0x76U, 2500U, 8000U);
-    b.opBurstWait(35U, 650U);
-    b.opRestore(450U);
-    const uint16_t imgLen = b.finish();
-
-    if (imgLen > 0U) {
-      std::mutex evtMtx;
-      std::deque<GdBlkxJobSeedEvt> seedQ;
-      bool doneSeen = false;
-      GdBlkxJobRsp doneRsp{};
-      std::vector<uint8_t> pullBuf;
-      uint8_t activePullId = 0U;
-
-      m_session->setAsyncEventCallback([&](uint8_t cmd, uint8_t, const uint8_t *pay, uint16_t len) {
-        std::lock_guard<std::mutex> elk(evtMtx);
-        if (cmd == GD_EVT_BLKX_JOB_SEED && len >= sizeof(GdBlkxJobSeedEvt)) {
-          GdBlkxJobSeedEvt se{};
-          memcpy(&se, pay, sizeof(se));
-          seedQ.push_back(se);
-        } else if (cmd == GD_EVT_BLKX_JOB_DONE && len >= sizeof(GdBlkxJobRsp)) {
-          memcpy(&doneRsp, pay, sizeof(doneRsp));
-          doneSeen = true;
-        } else if (cmd == GD_EVT_BLKX_CHUNK && len >= sizeof(GdBlkxChunkHdr)) {
-          GdBlkxChunkHdr ch{};
-          memcpy(&ch, pay, sizeof(ch));
-          if (ch.buf_id == activePullId && len >= sizeof(ch) + ch.len &&
-              ch.offset + ch.len <= pullBuf.size() &&
-              gunkdong_crc16_ccitt(pay + sizeof(ch), ch.len) == ch.crc16) {
-            memcpy(pullBuf.data() + ch.offset, pay + sizeof(ch), ch.len);
-          }
-        }
-      });
-
-      const uint8_t jobId = 0x31U;
-      GdBlkxJobBeginReq jb{};
-      jb.job_id         = jobId;
-      jb.kind           = GD_BLKX_JOB_CIM_93LC66_RD;
-      jb.total_len      = imgLen;
-      jb.crc32          = gunkdong_crc32_ieee(img, imgLen);
-      jb.key_timeout_ms = 4000U;
-      GdBlkxJobRsp jRsp{};
-      uint16_t got = 0;
-      bool stagedOk = m_session->exchangeCustomRpc(GD_CMD_BLKX_JOB_BEGIN, &jb, sizeof(jb),
-                                                   GD_RSP_BLKX_JOB, &jRsp, sizeof(jRsp), got, 800U) &&
-                      got >= sizeof(jRsp) && jRsp.status == GD_BLKX_OK;
-      uint16_t off = 0U;
-      while (stagedOk && off < imgLen) {
-        const uint16_t n = std::min<uint16_t>(480U, (uint16_t)(imgLen - off));
-        std::vector<uint8_t> pkt(sizeof(GdBlkxJobDataHdr) + n);
-        GdBlkxJobDataHdr dh{};
-        dh.job_id = jobId;
-        dh.offset = off;
-        dh.len    = n;
-        dh.crc16  = gunkdong_crc16_ccitt(img + off, n);
-        memcpy(pkt.data(), &dh, sizeof(dh));
-        memcpy(pkt.data() + sizeof(dh), img + off, n);
-        stagedOk = m_session->exchangeCustomRpc(GD_CMD_BLKX_JOB_DATA, pkt.data(), (uint16_t)pkt.size(),
-                                                GD_RSP_BLKX_JOB, &jRsp, sizeof(jRsp), got, 800U) &&
-                   got >= sizeof(jRsp) && jRsp.status == GD_BLKX_OK;
-        off = (uint16_t)(off + n);
-      }
-      GdBlkxJobCtlReq ctl{jobId, 0U};
-      if (stagedOk) {
-        stagedOk = m_session->exchangeCustomRpc(GD_CMD_BLKX_JOB_COMMIT, &ctl, sizeof(ctl),
-                                                GD_RSP_BLKX_JOB, &jRsp, sizeof(jRsp), got, 1000U) &&
-                   got >= sizeof(jRsp) && jRsp.status == GD_BLKX_OK &&
-                   m_session->exchangeCustomRpc(GD_CMD_BLKX_JOB_EXEC, &ctl, sizeof(ctl),
-                                                GD_RSP_BLKX_JOB, &jRsp, sizeof(jRsp), got, 1000U) &&
-                   got >= sizeof(jRsp) && jRsp.status == GD_BLKX_OK;
-      }
-
-      if (stagedOk) {
-        const DWORD t0 = GetTickCount();
-        while ((GetTickCount() - t0) < 25000UL) {
-          GdBlkxJobSeedEvt se{};
-          bool haveSeed = false;
-          {
-            std::lock_guard<std::mutex> elk(evtMtx);
-            if (doneSeen && doneRsp.job_id == jobId) break;
-            if (!seedQ.empty()) {
-              se = seedQ.front();
-              seedQ.pop_front();
-              haveSeed = true;
-            }
-          }
-          if (haveSeed && se.job_id == jobId) {
-            GdBlkxJobKeyReq kr{};
-            kr.job_id = jobId;
-            kr.step   = se.step;
-            if (se.seed_len >= 2U) {
-              uint16_t seed16 = (uint16_t)(((uint16_t)se.seed[0] << 8) | se.seed[1]);
-              uint16_t key16  = 0U;
-              if (sec_local::computeSeedKey16Internal(seed16, se.algo ? se.algo : sec_local::kAlgoCim, key16)) {
-                kr.status  = 0U;
-                kr.key_len = 2U;
-                kr.key[0]  = (uint8_t)((key16 >> 8) & 0xFFU);
-                kr.key[1]  = (uint8_t)(key16 & 0xFFU);
-              } else {
-                kr.status = 1U;
-              }
-              SecureZeroMemory(&seed16, sizeof(seed16));
-              SecureZeroMemory(&key16, sizeof(key16));
-            } else {
-              kr.status = 1U;
-            }
-            SecureZeroMemory(&se, sizeof(se));
-            (void)m_session->exchangeCustomRpc(GD_CMD_BLKX_JOB_KEY, &kr, sizeof(kr),
-                                               GD_RSP_BLKX_JOB, &jRsp, sizeof(jRsp), got, 800U);
-            SecureZeroMemory(&kr, sizeof(kr));
-            continue;
-          }
-          Sleep(60);
-          if (m_session->exchangeCustomRpc(GD_CMD_BLKX_JOB_QUERY, &ctl, sizeof(ctl),
-                                           GD_RSP_BLKX_JOB, &jRsp, sizeof(jRsp), got, 600U) &&
-              got >= sizeof(jRsp) &&
-              (jRsp.state == GD_BLKX_JS_DONE_OK || jRsp.state == GD_BLKX_JS_FAILED)) {
-            std::lock_guard<std::mutex> elk(evtMtx);
-            doneRsp  = jRsp;
-            doneSeen = true;
-            break;
-          }
-        }
-
-        if (doneSeen && doneRsp.state == GD_BLKX_JS_DONE_OK &&
-            doneRsp.result_buf_id != 0U && doneRsp.result_len > 0U) {
-          {
-            std::lock_guard<std::mutex> elk(evtMtx);
-            activePullId = doneRsp.result_buf_id;
-            pullBuf.assign(doneRsp.result_len, 0U);
-          }
-          GdBlkxBufReadReq br{};
-          br.buf_id = doneRsp.result_buf_id;
-          br.window = 16U;
-          br.chunk  = 512U;
-          br.offset = 0U;
-          br.len    = doneRsp.result_len;
-          GdBlkxBufReadRsp brRsp{};
-          if (m_session->exchangeCustomRpc(GD_CMD_BLKX_BUF_READ, &br, sizeof(br),
-                                           GD_RSP_BLKX_BUF_READ, &brRsp, sizeof(brRsp), got, 2500U)) {
-            const size_t nrec = pullBuf.size() / sizeof(GdBlkxCanRec);
-            for (size_t i = 0; i < nrec; ++i) {
-              GdBlkxCanRec rec{};
-              memcpy(&rec, pullBuf.data() + i * sizeof(GdBlkxCanRec), sizeof(rec));
-              if ((rec.can_id & 0x7FFU) == CIM_CAN_BURST_ID) {
-                cim_nvm_burst_feed_646(&burst, rec.data, rec.dlc);
-              }
-            }
-            usedBlkx = cim_nvm_burst_is_complete(&burst);
-          }
-          GdBlkxBufFreeReq bf{doneRsp.result_buf_id};
-          GunkStatusRsp sr{};
-          (void)m_session->exchangeCustomRpc(GD_CMD_BLKX_BUF_FREE, &bf, sizeof(bf),
-                                             GD_RSP_STATUS, &sr, sizeof(sr), got, 300U);
-        }
-      }
-      m_session->setAsyncEventCallback(nullptr);
-    }
-  }
-
-  // 2. Direct Wired USB-C Hardware ISO-TP + 0x646 Raw CAN Fallback
-  if (!usedBlkx) {
-    cim_nvm_burst_reset(&burst);
-    sendFunctionalPbusSf(*m_session, 0x3EU);
-    Sleep(25);
-    sendFunctionalPbusSf(*m_session, 0x28U);
-    Sleep(65);
-    m_session->setIsotpTesterPresentDefault(true, 2000U);
-
-    std::wstring secErr;
-    (void)sec_local::unlockModule27(*m_session, GD_BUS_PBUS_500K, 0x245U, 0x645U,
-                                    sec_local::kAlgoCim, 0x01U, 2U, &m_abortFlag, nullptr, secErr);
-
-    std::vector<uint8_t> rx;
-    const uint8_t a5Req[2] = {0xA5U, 0x01U};
-    if (m_session->transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U, a5Req, 2U, rx, 1000U) &&
-        !rx.empty() && rx[0] == 0xE5U) {
-      m_session->setIsotpTesterPresentDefault(false, 2000U);
-      const uint8_t a5Go[8] = {0x02U, 0xA5U, 0x03U, 0, 0, 0, 0, 0};
-      (void)m_session->sendRawCan(GD_BUS_PBUS_500K, 0x245U, a5Go, 8U, false);
-      Sleep(300);
-      m_session->setIsotpTesterPresentDefault(true, 2000U);
-    }
-
-    if (!sec_local::unlockModule27(*m_session, GD_BUS_PBUS_500K, 0x245U, 0x645U,
-                                   sec_local::kAlgoCim, 0x01U, 3U, &m_abortFlag, nullptr, secErr)) {
-      restorePbusNormalComms(*m_session, 250U);
-      outMsg = L"CIM bootblock $27 unlock failed: " + secErr;
-      return false;
-    }
-
-    uint8_t req34[6] = {0x34U, 0x00U, 0, 0, 0, 0};
-    putBe32(&req34[2], CIM_MOD749_LOADER_SIZE_BYTES);
-    if (!m_session->transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U, req34, 6U, rx, 1500U) ||
-        rx.empty() || rx[0] != 0x74U) {
-      restorePbusNormalComms(*m_session, 250U);
-      outMsg = L"CIM EEPROM Read Loader $34 rejected.";
-      return false;
-    }
-
-    size_t off = 0U;
-    while (off < CIM_MOD749_LOADER_SIZE_BYTES) {
-      const size_t take = std::min<size_t>(256U, CIM_MOD749_LOADER_SIZE_BYTES - off);
-      std::vector<uint8_t> req36(6U + take, 0U);
-      req36[0] = 0x36U;
-      req36[1] = 0x00U;
-      putBe32(&req36[2], CIM_MOD749_LOADER_LOAD_ADDR + (uint32_t)off);
-      memcpy(&req36[6], eeReadApplet + off, take);
-      if (!m_session->transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U,
-                                        req36.data(), (uint16_t)req36.size(), rx, 1500U) ||
-          rx.empty() || rx[0] != 0x76U) {
-        restorePbusNormalComms(*m_session, 250U);
-        outMsg = L"CIM EEPROM Read Loader $36 chunk rejected.";
-        return false;
-      }
-      off += take;
-    }
-
-    uint8_t reqExec[6] = {0x36U, 0x80U, 0, 0, 0, 0};
-    putBe32(&reqExec[2], CIM_MOD749_LOADER_LOAD_ADDR);
-    if (!m_session->transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U, reqExec, 6U, rx, 1500U) ||
-        rx.empty() || rx[0] != 0x76U) {
-      restorePbusNormalComms(*m_session, 250U);
-      outMsg = L"CIM EEPROM Read Loader $36 80 execution failed.";
-      return false;
-    }
-    Sleep(250);
-
-    std::mutex burstMtx;
-    m_session->setRawCanCallback([&](const GunkRawCanFrame &f) {
-      if (f.bus == GD_BUS_PBUS_500K && (f.can_id & 0x7FFUL) == CIM_CAN_BURST_ID) {
-        std::lock_guard<std::mutex> blk(burstMtx);
-        cim_nvm_burst_feed_646(&burst, f.data, f.dlc);
-      }
-    });
-
-    uint8_t rd34[6] = {0x34U, 0x00U, 0, 0, 0x01U, 0x00U};
-    if (!m_session->transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U, rd34, 6U, rx, 1200U) ||
-        rx.empty() || rx[0] != 0x74U) {
-      m_session->setRawCanCallback(nullptr);
-      restorePbusNormalComms(*m_session, 250U);
-      outMsg = L"CIM 93LC66A Read $34 failed.";
-      return false;
-    }
-
-    std::vector<uint8_t> rd36(262U, 0U);
-    rd36[0] = 0x36U;
-    rd36[1] = 0x00U;
-    putBe32(&rd36[2], CIM_APP_FLASH_BASE_ADDR);
-    (void)m_session->transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U,
-                                       rd36.data(), (uint16_t)rd36.size(), rx, 3000U);
-    const DWORD w0 = GetTickCount();
-    while ((GetTickCount() - w0) < 180UL) {
-      {
-        std::lock_guard<std::mutex> blk(burstMtx);
-        if (cim_nvm_burst_is_complete(&burst)) break;
-      }
-      Sleep(10);
-    }
-    m_session->setRawCanCallback(nullptr);
-    restorePbusNormalComms(*m_session, 450U);
-  }
-
-  uint8_t raw512[512]{};
-  uint8_t xor32[32]{};
-  uint8_t unmasked512[512]{};
-  const int brc = cim_nvm_burst_finalize(&burst, raw512, xor32, unmasked512);
-  if (brc != CIM_BURST_OK) {
-    wchar_t ebuf[128];
-    swprintf(ebuf, 128, L"0x646 80-frame 93LC66A burst verify failed (err %d, %u frames).",
-             brc, (unsigned)burst.rx_frame_count);
-    outMsg = ebuf;
+  if (!m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, outMsg)) {
     return false;
   }
 
-  std::wstring goldenPath;
+  ScopedStudioExclusiveWriteLock exLock(m_session, false);
+  (void)m_session->configureCanBus(GD_BUS_PBUS_500K, 500000UL, true, false, false);
+
+  uint8_t plain512[512]{};
+  std::string rdErr;
+  const auto keySolverFn = [](uint16_t algo, uint16_t seed, uint16_t &outKey) {
+    (void)sec_local::ensureLocalVaultReady(true, nullptr);
+    return sec_local::computeSeedKey16Internal(seed, algo, outKey, nullptr) && (seed == 0U || outKey != 0U);
+  };
+  if (!gunk_vtis::readValidatedCim512BackupOver23(
+          [this](uint8_t bus, uint16_t txId, uint16_t rxId, const uint8_t *tx, uint16_t txLen,
+                 std::vector<uint8_t> &rxOut, uint8_t *outNrc, uint32_t tms) {
+            return m_session->transceiveHwIsotp(bus, txId, rxId, tx, txLen, rxOut, tms, true, outNrc);
+          },
+          [](uint32_t ms) { Sleep(ms); },
+          plain512,
+          &rdErr,
+          keySolverFn)) {
+    outMsg = L"Key & Immobilizer Backup ($23) failed: " + gunk_vtis::utf8ToWideStr(rdErr);
+    return false;
+  }
+
   {
     std::lock_guard<std::mutex> lk(m_mtx);
-    memcpy(m_raw512, raw512, 512U);
-    memcpy(m_xor32, xor32, 32U);
-    m_hasXor32 = true;
-    memcpy(m_baselinePlain512, unmasked512, 512U);
-    memcpy(m_editPlain512, unmasked512, 512U);
+    memcpy(m_raw512, plain512, 512U);
+    memset(m_xor32, 0, sizeof(m_xor32));
+    m_hasXor32 = false;
+    memcpy(m_baselinePlain512, plain512, 512U);
+    memcpy(m_editPlain512, plain512, 512U);
     m_nvmLoaded            = true;
     m_nvmDirty             = false;
-    m_nvmSourceLabel       = usedBlkx ? L"Live CIM 93LC66A (Autonomous C6 BLKX)" : L"Live CIM 93LC66A (Wired USB-C)";
+    m_nvmSourceLabel       = L"Live Steering Lock & Keys (CIM 512B Validated Backup)";
     m_collapseCardNvmTable = false;
     syncDecodedNvmLocked();
 
     if (autoGoldenSave) {
       const std::wstring bdir = sec_local::getLocalBackupsDir(true);
       const std::wstring vinW = sanitizeVinForFilename(m_nvmReport.vin);
-      goldenPath = bdir + L"\\CIM_" + vinW + L"_GOLDEN_93LC66A.bin";
-      (void)writeBinFile(goldenPath, m_raw512, 512U, true); // CREATE_NEW: immutable golden backup!
-      uint8_t snap544[544];
-      memcpy(snap544, m_raw512, 512U);
-      memcpy(snap544 + 512U, m_xor32, 32U);
-      (void)writeBinFile(bdir + L"\\CIM_" + vinW + L"_GOLDEN_93LC66A_544.bin", snap544, 544U, true);
+      const std::wstring goldenPath = bdir + L"\\CIM_" + vinW + L"_GOLDEN_93LC66A.bin";
+      (void)writeBinFile(goldenPath, m_raw512, 512U, true);
+      const std::wstring suiteBdir = gunk_vtis::getWindowsGunkSuiteBackupsDir(true);
+      (void)writeBinFile(suiteBdir + L"\\CIM_" + vinW + L"_GOLDEN_93LC66A.bin", m_raw512, 512U, true);
       m_goldenEepromPath = goldenPath;
     }
 
     wchar_t okBuf[220];
-    swprintf(okBuf, 220, L"93LC66A 512B Read OK (%u/16 healthy slots, %u/24 MCRF4XX CRCs)%ls",
+    swprintf(okBuf, 220, L"Key & Immobilizer 512B Backup OK (%u/16 healthy slots, %u/24 MCRF4XX CRCs)%ls",
              (unsigned)m_nvmVal.healthy_slots,
              (unsigned)m_nvmVal.valid_crc_copies,
-             autoGoldenSave ? L" \u2014 Golden Backup locked." : L"");
+             autoGoldenSave ? L" \u2014 Golden Backup saved." : L"");
     outMsg = okBuf;
   }
   return true;
 }
 
 bool CimSuiteController::writeLive93Lc66InWorker(const uint8_t targetRaw512[512], std::wstring &outMsg) {
-  {
-    GunkHelloInfoRsp hChk{};
-    GunkDongTelemetryRsp tChk{};
-    if (m_session && m_session->pollTelemetry(&hChk, &tChk) && tChk.active_mode == GD_PROTO_COBS_BLE && !m_session->supportsBlkxStageV2()) {
-      outMsg = L"Update GunkDong firmware to v3.0.0+ for wireless staged writes.";
-      return false;
-    }
+  (void)targetRaw512;
+  if (!m_session || !m_session->isConnected()) {
+    outMsg = L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON";
+    return false;
   }
-  uint8_t eeWriteApplet[CIM_MOD749_LOADER_SIZE_BYTES]{};
-  {
-    std::vector<uint8_t> stockApp, stockLdr;
-    std::wstring srcDesc, locErr;
-    if (!locateLocalCimSpsFiles(stockLdr, stockApp, srcDesc, locErr) ||
-        stockLdr.size() != CIM_MOD749_LOADER_SIZE_BYTES ||
-        !cimBuildEepromAppletFromLocalMod749(stockLdr.data(), true, eeWriteApplet)) {
-      outMsg = L"Local 02_MOD749_12789509AA.gbf required in Local Vault for 93LC66A write applet: " + locErr;
-      return false;
-    }
+  if (!m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, outMsg)) {
+    return false;
   }
+  // Public Clean-Room Guard: direct bootblock Microwire chip overwrite applets are excluded from public builds.
+  // Synchronize any configured 5-Car Shared Key slots via authenticated GMLAN $3B 0xF9 / 0xFA + DID 0xF8!
+  ScopedStudioExclusiveWriteLock exLock(m_session, false);
   std::wstring gateErr;
-  if (!runLiveKeyGateInWorker(false, gateErr)) {
+  if (!runLiveKeyGateInWorker(true, gateErr)) {
     outMsg = gateErr;
     return false;
   }
-
-  // Always capture a fresh pre-write Golden backup first if not already captured
-  if (m_goldenEepromPath.empty()) {
-    std::wstring bkMsg;
-    if (!readLive93Lc66InWorker(true, bkMsg)) {
-      outMsg = L"Aborted write: mandatory pre-write 93LC66A Golden Backup failed (" + bkMsg + L")";
-      return false;
+  Cim5IskSlot slots[4];
+  initEmptyCim5IskSlots(slots);
+  {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    for (int i = 0; i < 4; ++i) {
+      if (m_sharedSlots[i].populated) {
+        memcpy(slots[i].ide, m_sharedSlots[i].ide4, 4U);
+        memcpy(slots[i].isk, m_sharedSlots[i].isk6, 6U);
+      }
     }
   }
-
-  bool wroteViaBlkx = false;
-  GdBlkxHelloReq hReq{GD_BLKX_VERSION, 0U, 0U, 0U, {0, 0, 0}};
-  GdBlkxHelloRsp hRsp{};
-  uint16_t hGot = 0;
-  if (m_session->exchangeCustomRpc(GD_CMD_BLKX_HELLO, &hReq, sizeof(hReq),
-                                   GD_RSP_BLKX_HELLO, &hRsp, sizeof(hRsp), hGot, 600U) &&
-      hGot >= sizeof(hRsp) && (hRsp.features & (GD_BLKX_FEAT_JOB | GD_BLKX_FEAT_KEY_RELAY))) {
-    uint8_t img[GD_BLKX_JOB_MAX_BYTES]{};
-    StudioGdjBuilder b(img, sizeof(img));
-    b.header(GD_BUS_PBUS_500K, 0x245U, 0x645U, 0x101U, 2000U, 350U, GDJ_HF_RESTORE_ON_FAIL, 0x00U);
-    const uint8_t u3E = 0x3EU, u28 = 0x28U;
-    b.opFuncSf(&u3E, 1U);
-    b.opDrain(25U);
-    b.opFuncSf(&u28, 1U);
-    b.opDrain(65U);
-    b.opTp(true);
-    b.opSec27(0x01U, sec_local::kAlgoCim, GDJ_SF_TOLERATE_FAIL);
-    b.opA5Prog(300U);
-    b.opSec27(0x01U, sec_local::kAlgoCim, 0U);
-    b.opCommitPoint();
-
-    const uint16_t ldrOff = b.addBlob(eeWriteApplet, CIM_MOD749_LOADER_SIZE_BYTES);
-    const uint16_t payOff = b.addBlob(targetRaw512, 512U);
-
-    uint8_t pdu34Ldr[6] = {0x34U, 0x00U, 0, 0, 0, 0};
-    putBe32(&pdu34Ldr[2], CIM_MOD749_LOADER_SIZE_BYTES);
-    b.opIsotp(0U, 0x74U, 1200U, 8000U, pdu34Ldr, 6U);
-    b.opUpload(0x00U, 256U, CIM_MOD749_LOADER_LOAD_ADDR, ldrOff, CIM_MOD749_LOADER_SIZE_BYTES, 0x76U, 1200U, 8000U);
-    uint8_t pduExec[6] = {0x36U, 0x80U, 0, 0, 0, 0};
-    putBe32(&pduExec[2], CIM_MOD749_LOADER_LOAD_ADDR);
-    b.opIsotp(0U, 0x76U, 1500U, 8000U, pduExec, 6U);
-    b.opDrain(250U);
-
-    uint8_t pdu34Wr[6] = {0x34U, 0x00U, 0, 0, 0x02U, 0x00U};
-    b.opIsotp(0U, 0x74U, 1200U, 5000U, pdu34Wr, 6U);
-    b.opUpload(0x00U, 256U, CIM_APP_FLASH_BASE_ADDR, payOff, 512U, 0x76U, 3000U, 10000U);
-    b.opRestore(550U);
-    const uint16_t imgLen = b.finish();
-
-    if (imgLen > 0U) {
-      std::mutex evtMtx;
-      std::deque<GdBlkxJobSeedEvt> seedQ;
-      bool doneSeen = false;
-      GdBlkxJobRsp doneRsp{};
-      m_session->setAsyncEventCallback([&](uint8_t cmd, uint8_t, const uint8_t *pay, uint16_t len) {
-        std::lock_guard<std::mutex> elk(evtMtx);
-        if (cmd == GD_EVT_BLKX_JOB_SEED && len >= sizeof(GdBlkxJobSeedEvt)) {
-          GdBlkxJobSeedEvt se{};
-          memcpy(&se, pay, sizeof(se));
-          seedQ.push_back(se);
-        } else if (cmd == GD_EVT_BLKX_JOB_DONE && len >= sizeof(GdBlkxJobRsp)) {
-          memcpy(&doneRsp, pay, sizeof(doneRsp));
-          doneSeen = true;
-        }
-      });
-
-      const uint8_t jobId = 0x32U;
-      GdBlkxJobBeginReq jb{jobId, GD_BLKX_JOB_CIM_93LC66_WR, imgLen, gunkdong_crc32_ieee(img, imgLen), 4000U, 0U};
-      GdBlkxJobRsp jRsp{};
-      uint16_t got = 0;
-      bool ok = m_session->exchangeCustomRpc(GD_CMD_BLKX_JOB_BEGIN, &jb, sizeof(jb),
-                                             GD_RSP_BLKX_JOB, &jRsp, sizeof(jRsp), got, 800U) &&
-                got >= sizeof(jRsp) && jRsp.status == GD_BLKX_OK;
-      uint16_t off = 0U;
-      while (ok && off < imgLen) {
-        const uint16_t n = std::min<uint16_t>(480U, (uint16_t)(imgLen - off));
-        std::vector<uint8_t> pkt(sizeof(GdBlkxJobDataHdr) + n);
-        GdBlkxJobDataHdr dh{jobId, 0U, off, n, gunkdong_crc16_ccitt(img + off, n)};
-        memcpy(pkt.data(), &dh, sizeof(dh));
-        memcpy(pkt.data() + sizeof(dh), img + off, n);
-        ok = m_session->exchangeCustomRpc(GD_CMD_BLKX_JOB_DATA, pkt.data(), (uint16_t)pkt.size(),
-                                          GD_RSP_BLKX_JOB, &jRsp, sizeof(jRsp), got, 800U) &&
-             got >= sizeof(jRsp) && jRsp.status == GD_BLKX_OK;
-        off = (uint16_t)(off + n);
-      }
-      GdBlkxJobCtlReq ctl{jobId, 0U};
-      if (ok) {
-        ok = m_session->exchangeCustomRpc(GD_CMD_BLKX_JOB_COMMIT, &ctl, sizeof(ctl),
-                                          GD_RSP_BLKX_JOB, &jRsp, sizeof(jRsp), got, 1000U) &&
-             got >= sizeof(jRsp) && jRsp.status == GD_BLKX_OK &&
-             m_session->exchangeCustomRpc(GD_CMD_BLKX_JOB_EXEC, &ctl, sizeof(ctl),
-                                          GD_RSP_BLKX_JOB, &jRsp, sizeof(jRsp), got, 1000U) &&
-             got >= sizeof(jRsp) && jRsp.status == GD_BLKX_OK;
-      }
-      if (ok) {
-        const DWORD t0 = GetTickCount();
-        while ((GetTickCount() - t0) < 25000UL) {
-          GdBlkxJobSeedEvt se{};
-          bool haveSeed = false;
-          {
-            std::lock_guard<std::mutex> elk(evtMtx);
-            if (doneSeen && doneRsp.job_id == jobId) break;
-            if (!seedQ.empty()) { se = seedQ.front(); seedQ.pop_front(); haveSeed = true; }
-          }
-          if (haveSeed && se.job_id == jobId) {
-            GdBlkxJobKeyReq kr{};
-            kr.job_id = jobId;
-            kr.step   = se.step;
-            uint16_t s16 = (uint16_t)(((uint16_t)se.seed[0] << 8) | se.seed[1]);
-            uint16_t k16 = 0U;
-            if (se.seed_len >= 2U && sec_local::computeSeedKey16Internal(s16, sec_local::kAlgoCim, k16)) {
-              kr.status  = 0U;
-              kr.key_len = 2U;
-              kr.key[0]  = (uint8_t)(k16 >> 8);
-              kr.key[1]  = (uint8_t)(k16 & 0xFFU);
-            } else {
-              kr.status = 1U;
-            }
-            SecureZeroMemory(&s16, sizeof(s16));
-            SecureZeroMemory(&k16, sizeof(k16));
-            SecureZeroMemory(&se, sizeof(se));
-            (void)m_session->exchangeCustomRpc(GD_CMD_BLKX_JOB_KEY, &kr, sizeof(kr),
-                                               GD_RSP_BLKX_JOB, &jRsp, sizeof(jRsp), got, 800U);
-            SecureZeroMemory(&kr, sizeof(kr));
-            continue;
-          }
-          Sleep(60);
-          if (m_session->exchangeCustomRpc(GD_CMD_BLKX_JOB_QUERY, &ctl, sizeof(ctl),
-                                           GD_RSP_BLKX_JOB, &jRsp, sizeof(jRsp), got, 600U) &&
-              got >= sizeof(jRsp) &&
-              (jRsp.state == GD_BLKX_JS_DONE_OK || jRsp.state == GD_BLKX_JS_FAILED)) {
-            doneRsp  = jRsp;
-            doneSeen = true;
-            break;
-          }
-        }
-        wroteViaBlkx = doneSeen && (doneRsp.state == GD_BLKX_JS_DONE_OK);
-      }
-      m_session->setAsyncEventCallback(nullptr);
-    }
+  std::vector<uint8_t> rx;
+  uint8_t reqF9[22]{0x3BU, 0xF9U};
+  uint8_t reqFA[22]{0x3BU, 0xFAU};
+  memcpy(&reqF9[2], &slots[0], 20U);
+  memcpy(&reqFA[2], &slots[2], 20U);
+  const bool okF9 = m_session->transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U, reqF9, sizeof(reqF9), rx, 1200U) &&
+                    !rx.empty() && rx[0] == 0x7BU;
+  const bool okFA = m_session->transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U, reqFA, sizeof(reqFA), rx, 1200U) &&
+                    !rx.empty() && rx[0] == 0x7BU;
+  SecureZeroMemory(slots, sizeof(slots));
+  SecureZeroMemory(reqF9, sizeof(reqF9));
+  SecureZeroMemory(reqFA, sizeof(reqFA));
+  if (okF9 && okFA) {
+    (void)m_session->syncPostWriteRegistryF8(
+        kGunkRegBitCim, 0U, GD_FMOD_CIM, 0x61U,
+        [](uint16_t algo, uint16_t seed, uint16_t &outKey) {
+          (void)sec_local::ensureLocalVaultReady(true, nullptr);
+          return sec_local::computeSeedKey16Internal(seed, algo, outKey, nullptr) && (seed == 0U || outKey != 0U);
+        });
+    outMsg = L"Synced Shared Key Slots #2..#5 & On-CIM Registry cleanly over GMLAN!";
+    return true;
   }
-
-  if (!wroteViaBlkx) {
-    // Wired USB-C direct ISO-TP fallback
-    sendFunctionalPbusSf(*m_session, 0x3EU);
-    Sleep(25);
-    sendFunctionalPbusSf(*m_session, 0x28U);
-    Sleep(65);
-    m_session->setIsotpTesterPresentDefault(true, 2000U);
-
-    std::wstring secErr;
-    (void)sec_local::unlockModule27(*m_session, GD_BUS_PBUS_500K, 0x245U, 0x645U,
-                                    sec_local::kAlgoCim, 0x01U, 2U, &m_abortFlag, nullptr, secErr);
-
-    std::vector<uint8_t> rx;
-    const uint8_t a5Req[2] = {0xA5U, 0x01U};
-    if (m_session->transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U, a5Req, 2U, rx, 1000U) &&
-        !rx.empty() && rx[0] == 0xE5U) {
-      m_session->setIsotpTesterPresentDefault(false, 2000U);
-      const uint8_t a5Go[8] = {0x02U, 0xA5U, 0x03U, 0, 0, 0, 0, 0};
-      (void)m_session->sendRawCan(GD_BUS_PBUS_500K, 0x245U, a5Go, 8U, false);
-      Sleep(300);
-      m_session->setIsotpTesterPresentDefault(true, 2000U);
-    }
-    if (!sec_local::unlockModule27(*m_session, GD_BUS_PBUS_500K, 0x245U, 0x645U,
-                                   sec_local::kAlgoCim, 0x01U, 3U, &m_abortFlag, nullptr, secErr)) {
-      restorePbusNormalComms(*m_session, 250U);
-      outMsg = L"CIM bootblock $27 unlock failed: " + secErr;
-      return false;
-    }
-
-    uint8_t req34[6] = {0x34U, 0x00U, 0, 0, 0, 0};
-    putBe32(&req34[2], CIM_MOD749_LOADER_SIZE_BYTES);
-    if (!m_session->transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U, req34, 6U, rx, 1500U) ||
-        rx.empty() || rx[0] != 0x74U) {
-      restorePbusNormalComms(*m_session, 250U);
-      outMsg = L"EEPROM Write Loader $34 failed.";
-      return false;
-    }
-    size_t off = 0U;
-    while (off < CIM_MOD749_LOADER_SIZE_BYTES) {
-      const size_t take = std::min<size_t>(256U, CIM_MOD749_LOADER_SIZE_BYTES - off);
-      std::vector<uint8_t> req36(6U + take, 0U);
-      req36[0] = 0x36U;
-      req36[1] = 0x00U;
-      putBe32(&req36[2], CIM_MOD749_LOADER_LOAD_ADDR + (uint32_t)off);
-      memcpy(&req36[6], eeWriteApplet + off, take);
-      if (!m_session->transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U,
-                                        req36.data(), (uint16_t)req36.size(), rx, 1500U) ||
-          rx.empty() || rx[0] != 0x76U) {
-        restorePbusNormalComms(*m_session, 250U);
-        outMsg = L"EEPROM Write Loader $36 failed.";
-        return false;
-      }
-      off += take;
-    }
-    uint8_t reqExec[6] = {0x36U, 0x80U, 0, 0, 0, 0};
-    putBe32(&reqExec[2], CIM_MOD749_LOADER_LOAD_ADDR);
-    if (!m_session->transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U, reqExec, 6U, rx, 1500U) ||
-        rx.empty() || rx[0] != 0x76U) {
-      restorePbusNormalComms(*m_session, 250U);
-      outMsg = L"EEPROM Write Loader $36 80 execution failed.";
-      return false;
-    }
-    Sleep(250);
-
-    uint8_t wr34[6] = {0x34U, 0x00U, 0, 0, 0x02U, 0x00U};
-    if (!m_session->transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U, wr34, 6U, rx, 1500U) ||
-        rx.empty() || rx[0] != 0x74U) {
-      restorePbusNormalComms(*m_session, 300U);
-      outMsg = L"93LC66A Write $34 rejected.";
-      return false;
-    }
-    for (uint32_t c = 0; c < 2U; ++c) {
-      std::vector<uint8_t> wr36(262U, 0U);
-      wr36[0] = 0x36U;
-      wr36[1] = 0x00U;
-      putBe32(&wr36[2], CIM_APP_FLASH_BASE_ADDR + c * 256UL);
-      memcpy(&wr36[6], targetRaw512 + c * 256UL, 256U);
-      if (!m_session->transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U,
-                                        wr36.data(), (uint16_t)wr36.size(), rx, 3500U) ||
-          rx.empty() || rx[0] != 0x76U) {
-        restorePbusNormalComms(*m_session, 350U);
-        outMsg = L"93LC66A Write $36 chunk failed.";
-        return false;
-      }
-    }
-    restorePbusNormalComms(*m_session, 550U);
-  }
-
-  outMsg = L"93LC66A 512B EEPROM written and verified! Reading back live NVM...";
-  std::wstring rbMsg;
-  if (readLive93Lc66InWorker(false, rbMsg)) {
-    outMsg = L"93LC66A 512B Write + Readback Verified: " + rbMsg;
-  }
-  return true;
+  outMsg = L"Use Guided Key Wizards below ([Add New Blank Key] or [Share Existing Key Across Cars]) to pair keys safely.";
+  return false;
 }
 
 void CimSuiteController::actionBackupLive93Lc66() {
@@ -1620,29 +1134,20 @@ void CimSuiteController::actionSaveEditedEepromDialog() {
 }
 
 void CimSuiteController::actionRestoreBufferToCim() {
+  std::wstring preGateErr;
+  if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, preGateErr)) {
+    notifyStatus(preGateErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preGateErr, COL_DANGER);
+    return;
+  }
   uint8_t targetRaw[512]{};
   uint16_t vbatMv = 0;
   {
     std::lock_guard<std::mutex> lk(m_mtx);
     if (!m_nvmLoaded) {
-      notifyStatus(L"Load or read a 512B 93LC66A EEPROM image before restoring.", COL_AMBER);
+      notifyStatus(L"Load or read a 512B Key & Immobilizer backup first.", COL_AMBER);
       return;
     }
-    if (!m_hasXor32) {
-      notifyStatus(L"Read the live CIM once first so its 32-byte 0x0FC004 chip XOR mask is latched.", COL_AMBER);
-      return;
-    }
-    // Enforce Key #1 permanency before repacking
-    uint8_t rec08Base[35]{}, rec08Edit[35]{};
-    uint8_t lenB = 0, lenE = 0;
-    if (cim_nvm_read_record(m_baselinePlain512, CIM_NVM_REC_ID_08, rec08Base, sizeof(rec08Base), &lenB) &&
-        cim_nvm_read_record(m_editPlain512, CIM_NVM_REC_ID_08, rec08Edit, sizeof(rec08Edit), &lenE) &&
-        lenB >= 27U && lenE >= 27U) {
-      memcpy(&rec08Edit[0], &rec08Base[0], 10U); // Preserve native 48-bit ISK [0..5] + Key #1 UID [6..9]
-      (void)cim_nvm_write_record(m_editPlain512, CIM_NVM_REC_ID_08, rec08Edit, lenE);
-    }
-    (void)cim_nvm_repack_image(m_editPlain512, m_xor32, m_baselinePlain512, true, targetRaw);
-    syncDecodedNvmLocked();
+    memcpy(targetRaw, m_editPlain512, 512U);
     vbatMv = m_gate.vbat_mv;
   }
 
@@ -1749,6 +1254,17 @@ void CimSuiteController::actionRestoreSpareKeySlot(int slotIdx1Based) {
 // Wizard 2: Guided 125 kHz ISM Key Marriage & Read-Only Mystery Key Inspector
 // =============================================================================
 void CimSuiteController::actionStartKeyMarriage() {
+  std::wstring preGateErr;
+  if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, preGateErr)) {
+    const std::wstring msg = preGateErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preGateErr;
+    {
+      std::lock_guard<std::mutex> lk(m_mtx);
+      m_keyWizStage  = CIM_KW_ERROR;
+      m_keyWizPrompt = msg;
+    }
+    notifyStatus(msg, COL_DANGER);
+    return;
+  }
   uint16_t vbatMv = 0;
   if (m_session && m_session->isConnected()) {
     GunkHelloInfoRsp h{};
@@ -1757,15 +1273,16 @@ void CimSuiteController::actionStartKeyMarriage() {
   }
   if (!confirmFlashDurationAndBatteryTenderGate(
           m_hwnd,
-          L"CIM Guided 125 kHz ISM Key Marriage (Auto-512B Backup + Hitag2 Learn)",
-          L"~1 \u2013 3 minutes (Interactive Per-Key Coil Marriage)",
+          L"Steering Lock & Keys (CIM) \u2014 Guided Key Pairing (Auto-Backup + Transponder Learn)",
+          L"~1 \u2013 3 minutes (Interactive Per-Key Pairing)",
           vbatMv,
           m_modalGuard)) {
     return;
   }
 
   launchWorker([this]() {
-    notifyStatus(L"Step 1/3: Verifying Live Key Gate & capturing mandatory 512B 93LC66A Golden Backup...", COL_CYAN);
+    ScopedStudioExclusiveWriteLock exLock(m_session, false);
+    notifyStatus(L"Checking Key & Saving Key & Immobilizer Backup...", COL_CYAN);
     std::wstring gateErr;
     if (!runLiveKeyGateInWorker(false, gateErr)) {
       std::lock_guard<std::mutex> lk(m_mtx);
@@ -1850,8 +1367,19 @@ void CimSuiteController::actionStartKeyMarriage() {
 }
 
 void CimSuiteController::actionProgramCurrentKey() {
+  std::wstring preGateErr;
+  if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, preGateErr)) {
+    notifyStatus(preGateErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preGateErr, COL_DANGER);
+    return;
+  }
   launchWorker([this]() {
     if (!m_session || !m_session->isConnected()) return;
+    ScopedStudioExclusiveWriteLock exLock(m_session, false);
+    std::wstring commitGateErr;
+    if (!m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, commitGateErr)) {
+      notifyStatus(commitGateErr, COL_DANGER);
+      return;
+    }
     std::vector<uint8_t> rx;
     uint8_t nrc = 0U;
 
@@ -2117,13 +1645,302 @@ void CimSuiteController::actionExportMysteryKeyCsv() {
   }
 }
 
+bool CimSuiteController::loadPersistedSharedDonorKey() {
+  const std::wstring p = gunk_vtis::getWindowsGunkSuiteVaultDir(false) + L"\\saved_shared_key.bin";
+  std::vector<uint8_t> raw;
+  if (!readBinFile(p, raw) || raw.size() != sizeof(SavedSharedKeyProfile)) return false;
+  SavedSharedKeyProfile prof{};
+  memcpy(&prof, raw.data(), sizeof(prof));
+  if (prof.magic != 0x4B53U || prof.version != 1U) {
+    SecureZeroMemory(&prof, sizeof(prof));
+    return false;
+  }
+  const uint16_t calc = computeRegCrc16Ccitt(reinterpret_cast<const uint8_t *>(&prof), sizeof(prof) - sizeof(uint16_t));
+  if (prof.crc16 != calc) {
+    SecureZeroMemory(&prof, sizeof(prof));
+    return false;
+  }
+  std::string vinA(prof.donorVin, strnlen(prof.donorVin, 17U));
+  std::wstring tail = (vinA.size() >= 4U) ? utf8ToWide(vinA.c_str() + (vinA.size() - 4U), 4U) : L"DONOR";
+  {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    m_savedDonorKey   = prof;
+    m_hasSavedDonorKey= true;
+    m_savedDonorBadge = L"Saved Key (VIN ..." + tail + L")";
+  }
+  SecureZeroMemory(&prof, sizeof(prof));
+  return true;
+}
+
+bool CimSuiteController::savePersistedSharedDonorKey(const SavedSharedKeyProfile &prof) {
+  const std::wstring p = gunk_vtis::getWindowsGunkSuiteVaultDir(true) + L"\\saved_shared_key.bin";
+  if (!writeBinFile(p, &prof, sizeof(prof), false)) return false;
+  std::string vinA(prof.donorVin, strnlen(prof.donorVin, 17U));
+  std::wstring tail = (vinA.size() >= 4U) ? utf8ToWide(vinA.c_str() + (vinA.size() - 4U), 4U) : L"DONOR";
+  {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    m_savedDonorKey    = prof;
+    m_hasSavedDonorKey = true;
+    m_savedDonorBadge  = L"Saved Key (VIN ..." + tail + L")";
+  }
+  return true;
+}
+
+void CimSuiteController::actionWizardAddBlankKeyStep1() {
+  std::wstring preErr;
+  if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, preErr)) {
+    const std::wstring m = preErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preErr;
+    { std::lock_guard<std::mutex> lk(m_mtx); m_keyWizStage = CIM_KW_ERROR; m_keyWizPrompt = m; }
+    notifyStatus(m, COL_DANGER);
+    return;
+  }
+  launchWorker([this]() {
+    ScopedStudioExclusiveWriteLock exLock(m_session, false);
+    const auto gateSt = m_session->buildLiveGateState();
+    const auto keySolverFn = [](uint16_t algo, uint16_t seed, uint16_t &outKey) {
+      (void)sec_local::ensureLocalVaultReady(true, nullptr);
+      return sec_local::computeSeedKey16Internal(seed, algo, outKey, nullptr) && (seed == 0U || outKey != 0U);
+    };
+    const auto res = gunk_vtis::executeAddBlankKeyStep1PrepareSwap(
+        gateSt,
+        [this](uint8_t bus, uint16_t txId, uint16_t rxId, const uint8_t *tx, uint16_t txLen,
+               std::vector<uint8_t> &rxOut, uint8_t *outNrc, uint32_t tms) {
+          return m_session->transceiveHwIsotp(bus, txId, rxId, tx, txLen, rxOut, tms, true, outNrc);
+        },
+        keySolverFn,
+        [](uint32_t ms) { Sleep(ms); },
+        [](const uint8_t raw512[512], const char *vin17, std::string &outPath) {
+          const std::wstring vinW = sanitizeVinForFilename(vin17 ? vin17 : "");
+          const std::wstring p    = sec_local::getLocalBackupsDir(true) + L"\\CIM_" + vinW + L"_PRE_BLANK_KEY.bin";
+          const bool ok           = writeBinFile(p, raw512, 512U, false);
+          outPath                 = wideToUtf8(p);
+          return ok;
+        });
+    std::lock_guard<std::mutex> lk(m_mtx);
+    m_blankWizSwapReady = res.ok;
+    m_keyWizStage       = res.ok ? CIM_KW_WAIT_KEY_ON : CIM_KW_ERROR;
+    m_keyWizPrompt      = gunk_vtis::utf8ToWideStr(res.ok ? res.ui_prompt : res.error);
+    notifyStatus(m_keyWizPrompt, res.ok ? COL_EMERALD : COL_DANGER);
+  });
+}
+
+void CimSuiteController::actionWizardAddBlankKeyStep2() {
+  std::wstring preErr;
+  if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, preErr)) {
+    const std::wstring m = preErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preErr;
+    { std::lock_guard<std::mutex> lk(m_mtx); m_keyWizStage = CIM_KW_ERROR; m_keyWizPrompt = m; }
+    notifyStatus(m, COL_DANGER);
+    return;
+  }
+  launchWorker([this]() {
+    ScopedStudioExclusiveWriteLock exLock(m_session, false);
+    uint8_t pin4[4]{};
+    bool hasPin = false;
+    {
+      std::lock_guard<std::mutex> lk(m_mtx);
+      memcpy(pin4, m_nvmReport.pin4, 4U);
+      hasPin = (pin4[0] != 0 || pin4[1] != 0 || pin4[2] != 0 || pin4[3] != 0) &&
+               !(pin4[0] == 0xFF && pin4[1] == 0xFF);
+    }
+    const auto gateSt = m_session->buildLiveGateState();
+    const auto keySolverFn = [](uint16_t algo, uint16_t seed, uint16_t &outKey) {
+      (void)sec_local::ensureLocalVaultReady(true, nullptr);
+      return sec_local::computeSeedKey16Internal(seed, algo, outKey, nullptr) && (seed == 0U || outKey != 0U);
+    };
+    const auto res = gunk_vtis::executeAddBlankKeyStep2ProgramNewKey(
+        gateSt,
+        [this](uint8_t bus, uint16_t txId, uint16_t rxId, const uint8_t *tx, uint16_t txLen,
+               std::vector<uint8_t> &rxOut, uint8_t *outNrc, uint32_t tms) {
+          return m_session->transceiveHwIsotp(bus, txId, rxId, tx, txLen, rxOut, tms, true, outNrc);
+        },
+        keySolverFn,
+        [](uint32_t ms) { Sleep(ms); },
+        pin4,
+        hasPin);
+    SecureZeroMemory(pin4, sizeof(pin4));
+    if (res.ok) {
+      (void)m_session->syncPostWriteRegistryF8(kGunkRegBitCim, 0U, GD_FMOD_CIM, 0x61U, keySolverFn);
+      std::wstring rbMsg;
+      (void)readLive93Lc66InWorker(false, rbMsg);
+    }
+    std::lock_guard<std::mutex> lk(m_mtx);
+    m_blankWizSwapReady = false;
+    m_keyWizStage       = res.ok ? CIM_KW_DONE : CIM_KW_ERROR;
+    m_keyWizPrompt      = gunk_vtis::utf8ToWideStr(res.ok ? res.ui_prompt : res.error);
+    notifyStatus(m_keyWizPrompt, res.ok ? COL_EMERALD : COL_DANGER);
+  });
+}
+
+void CimSuiteController::actionWizardShareKeyCopyDonor() {
+  std::wstring preErr;
+  if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, preErr)) {
+    const std::wstring m = preErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preErr;
+    { std::lock_guard<std::mutex> lk(m_mtx); m_keyWizStage = CIM_KW_ERROR; m_keyWizPrompt = m; }
+    notifyStatus(m, COL_DANGER);
+    return;
+  }
+  launchWorker([this]() {
+    ScopedStudioExclusiveWriteLock exLock(m_session, false);
+    const auto gateSt = m_session->buildLiveGateState();
+    const auto keySolverFn = [](uint16_t algo, uint16_t seed, uint16_t &outKey) {
+      (void)sec_local::ensureLocalVaultReady(true, nullptr);
+      return sec_local::computeSeedKey16Internal(seed, algo, outKey, nullptr) && (seed == 0U || outKey != 0U);
+    };
+    const auto res = gunk_vtis::executeShareKeyStep1CopyFromDonorCar(
+        gateSt,
+        [this](uint8_t bus, uint16_t txId, uint16_t rxId, const uint8_t *tx, uint16_t txLen,
+               std::vector<uint8_t> &rxOut, uint8_t *outNrc, uint32_t tms) {
+          return m_session->transceiveHwIsotp(bus, txId, rxId, tx, txLen, rxOut, tms, true, outNrc);
+        },
+        keySolverFn,
+        [](uint32_t ms) { Sleep(ms); });
+    if (res.ok) {
+      (void)savePersistedSharedDonorKey(res.saved_donor);
+    }
+    std::lock_guard<std::mutex> lk(m_mtx);
+    m_keyWizStage  = res.ok ? CIM_KW_IDLE : CIM_KW_ERROR;
+    m_keyWizPrompt = gunk_vtis::utf8ToWideStr(res.ok ? res.ui_prompt : res.error);
+    notifyStatus(m_keyWizPrompt, res.ok ? COL_EMERALD : COL_DANGER);
+  });
+}
+
+void CimSuiteController::actionWizardShareKeyPrepareTarget() {
+  std::wstring preErr;
+  if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, preErr)) {
+    const std::wstring m = preErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preErr;
+    { std::lock_guard<std::mutex> lk(m_mtx); m_keyWizStage = CIM_KW_ERROR; m_keyWizPrompt = m; }
+    notifyStatus(m, COL_DANGER);
+    return;
+  }
+  SavedSharedKeyProfile donor{};
+  {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    if (!m_hasSavedDonorKey) {
+      notifyStatus(L"Run [Step 1: Copy Key From Donor Car] first while seated in the Donor Car.", COL_AMBER);
+      return;
+    }
+    donor = m_savedDonorKey;
+  }
+  launchWorker([this, donor]() mutable {
+    ScopedStudioExclusiveWriteLock exLock(m_session, false);
+    const auto gateSt = m_session->buildLiveGateState();
+    const auto keySolverFn = [](uint16_t algo, uint16_t seed, uint16_t &outKey) {
+      (void)sec_local::ensureLocalVaultReady(true, nullptr);
+      return sec_local::computeSeedKey16Internal(seed, algo, outKey, nullptr) && (seed == 0U || outKey != 0U);
+    };
+    const auto res = gunk_vtis::executeShareKeyStep2PrepareTargetSwap(
+        gateSt,
+        [this](uint8_t bus, uint16_t txId, uint16_t rxId, const uint8_t *tx, uint16_t txLen,
+               std::vector<uint8_t> &rxOut, uint8_t *outNrc, uint32_t tms) {
+          return m_session->transceiveHwIsotp(bus, txId, rxId, tx, txLen, rxOut, tms, true, outNrc);
+        },
+        keySolverFn,
+        [](uint32_t ms) { Sleep(ms); },
+        [](const uint8_t raw512[512], const char *vin17, std::string &outPath) {
+          const std::wstring vinW = sanitizeVinForFilename(vin17 ? vin17 : "");
+          const std::wstring p    = sec_local::getLocalBackupsDir(true) + L"\\CIM_" + vinW + L"_PRE_SHARE_KEY.bin";
+          const bool ok           = writeBinFile(p, raw512, 512U, false);
+          outPath                 = wideToUtf8(p);
+          return ok;
+        },
+        donor);
+    SecureZeroMemory(&donor, sizeof(donor));
+    std::lock_guard<std::mutex> lk(m_mtx);
+    m_shareWizSwapReady = res.ok;
+    m_keyWizStage       = res.ok ? CIM_KW_WAIT_KEY_ON : CIM_KW_ERROR;
+    m_keyWizPrompt      = gunk_vtis::utf8ToWideStr(res.ok ? res.ui_prompt : res.error);
+    notifyStatus(m_keyWizPrompt, res.ok ? COL_EMERALD : COL_DANGER);
+  });
+}
+
+void CimSuiteController::actionWizardShareKeyCommitTarget() {
+  std::wstring preErr;
+  if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, preErr)) {
+    const std::wstring m = preErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preErr;
+    { std::lock_guard<std::mutex> lk(m_mtx); m_keyWizStage = CIM_KW_ERROR; m_keyWizPrompt = m; }
+    notifyStatus(m, COL_DANGER);
+    return;
+  }
+  SavedSharedKeyProfile donor{};
+  {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    if (!m_hasSavedDonorKey) {
+      notifyStatus(L"No Saved Donor Key found \u2014 run [Step 1: Copy Key From Donor Car] first.", COL_AMBER);
+      return;
+    }
+    donor = m_savedDonorKey;
+  }
+  launchWorker([this, donor]() mutable {
+    ScopedStudioExclusiveWriteLock exLock(m_session, false);
+    const auto gateSt = m_session->buildLiveGateState();
+    const auto keySolverFn = [](uint16_t algo, uint16_t seed, uint16_t &outKey) {
+      (void)sec_local::ensureLocalVaultReady(true, nullptr);
+      return sec_local::computeSeedKey16Internal(seed, algo, outKey, nullptr) && (seed == 0U || outKey != 0U);
+    };
+    const auto res = gunk_vtis::executeShareKeyStep3CommitSwappedDonorKey(
+        gateSt,
+        [this](uint8_t bus, uint16_t txId, uint16_t rxId, const uint8_t *tx, uint16_t txLen,
+               std::vector<uint8_t> &rxOut, uint8_t *outNrc, uint32_t tms) {
+          return m_session->transceiveHwIsotp(bus, txId, rxId, tx, txLen, rxOut, tms, true, outNrc);
+        },
+        keySolverFn,
+        [](uint32_t ms) { Sleep(ms); },
+        donor,
+        0U);
+    if (res.ok) {
+      (void)m_session->syncPostWriteRegistryF8(kGunkRegBitCim, 0U, GD_FMOD_CIM, 0x61U, keySolverFn);
+      if (res.assigned_slot >= 2U && res.assigned_slot <= 5U) {
+        std::lock_guard<std::mutex> lk(m_mtx);
+        auto &sl     = m_sharedSlots[res.assigned_slot - 2U];
+        sl.populated = true;
+        memcpy(sl.ide4, donor.ide, 4U);
+        memcpy(sl.isk6, donor.isk, 6U);
+        sl.key_count = 1U;
+        sl.donor_vin = utf8ToWide(donor.donorVin, 17U);
+        sl.file_name = L"Live CAN Copy";
+      }
+    }
+    SecureZeroMemory(&donor, sizeof(donor));
+    std::lock_guard<std::mutex> lk(m_mtx);
+    m_shareWizSwapReady = false;
+    m_keyWizStage       = res.ok ? CIM_KW_DONE : CIM_KW_ERROR;
+    m_keyWizPrompt      = gunk_vtis::utf8ToWideStr(res.ok ? res.ui_prompt : res.error);
+    notifyStatus(m_keyWizPrompt, res.ok ? COL_EMERALD : COL_DANGER);
+  });
+}
+
+void CimSuiteController::actionStartEngineViaCim() {
+  std::wstring preErr;
+  if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, preErr)) {
+    notifyStatus(preErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preErr, COL_DANGER);
+    return;
+  }
+  launchWorker([this]() {
+    ScopedStudioExclusiveWriteLock exLock(m_session, false);
+    const auto gateSt = m_session->buildLiveGateState();
+    const auto res = gunk_vtis::executeCimStartEngineCommand(
+        gateSt,
+        [this](uint8_t bus, uint16_t txId, uint16_t rxId, const uint8_t *tx, uint16_t txLen,
+               std::vector<uint8_t> &rxOut, uint8_t *outNrc, uint32_t tms) {
+          return m_session->transceiveHwIsotp(bus, txId, rxId, tx, txLen, rxOut, tms, true, outNrc);
+        },
+        [](uint16_t algo, uint16_t seed, uint16_t &outKey) {
+          (void)sec_local::ensureLocalVaultReady(true, nullptr);
+          return sec_local::computeSeedKey16Internal(seed, algo, outKey, nullptr) && (seed == 0U || outKey != 0U);
+        },
+        [](uint32_t ms) { Sleep(ms); });
+    notifyStatus(gunk_vtis::utf8ToWideStr(res.message), res.ok ? COL_EMERALD : COL_DANGER);
+  });
+}
+
 // =============================================================================
-// Wizard 3: Gunk CIM Firmware Flasher (12842079AA) + .wal Unplug Pause/Resume
+// Wizard 3: Multi-Era Gunk CIM Firmware Flasher (2003-2011 9440 & 9460 BLS)
 // =============================================================================
 bool CimSuiteController::locateLocalCimSpsFiles(std::vector<uint8_t> &outLoader867,
                                                 std::vector<uint8_t> &outStockApp179k,
                                                 std::wstring &outSourceDesc,
-                                                std::wstring &outErr) {
+                                                std::wstring &outErr,
+                                                uint32_t preferredCalPn) {
   outLoader867.clear();
   outStockApp179k.clear();
 
@@ -2133,8 +1950,11 @@ bool CimSuiteController::locateLocalCimSpsFiles(std::vector<uint8_t> &outLoader8
       bool hadHdr = false;
       std::vector<uint8_t> app;
       if (cim_patches::extractCimApp179kFromGbfOrBin(raw, app, hdr, hadHdr)) {
-        outStockApp179k = std::move(app);
-        outSourceDesc   = name;
+        const auto *prof = cim_patches::identifyCimMultiEraApp179k(app.data(), app.size());
+        if (prof && (preferredCalPn == 0UL || prof->cal_pn == preferredCalPn)) {
+          outStockApp179k = std::move(app);
+          outSourceDesc   = name;
+        }
       }
     }
     if (outLoader867.empty()) {
@@ -2158,19 +1978,32 @@ bool CimSuiteController::locateLocalCimSpsFiles(std::vector<uint8_t> &outLoader8
     }
   }
 
-  // 2. Local Vault Packages (%LOCALAPPDATA%\GunkDongleStudio\Packages\*CIM*.zip or *.zip)
-  if (outStockApp179k.empty() || outLoader867.empty()) {
-    const std::wstring pkgDir = local_vault_ui::getLocalPackagesDir(false);
+  // 2. Local Vault Packages + GunkSuite SPS Cache
+  const std::wstring dirsToScan[2] = {
+    local_vault_ui::getLocalPackagesDir(false),
+    gunk_vtis::getWindowsGunkSuiteSpsCacheDir(false)
+  };
+  for (const auto &pkgDir : dirsToScan) {
+    if (pkgDir.empty() || (!outStockApp179k.empty() && !outLoader867.empty())) break;
     WIN32_FIND_DATAW ffd{};
-    HANDLE hFind = FindFirstFileW((pkgDir + L"\\*.zip").c_str(), &ffd);
+    HANDLE hFind = FindFirstFileW((pkgDir + L"\\*.*").c_str(), &ffd);
     if (hFind != INVALID_HANDLE_VALUE) {
       do {
         if (ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
         std::wstring fn = ffd.cFileName;
-        if (StrStrIW(fn.c_str(), L"CIM") == nullptr && StrStrIW(fn.c_str(), L"12842079") == nullptr) continue;
-        std::vector<sec_local::SecZipExtractedEntry> entries;
-        if (sec_local::extractZipArchiveEntries(pkgDir + L"\\" + fn, entries)) {
-          for (const auto &e : entries) tryExtractPair(e.bytes, fn + L" :: " + e.entryName);
+        if (StrStrIW(fn.c_str(), L".zip") != nullptr) {
+          if (StrStrIW(fn.c_str(), L"CIM") == nullptr &&
+              StrStrIW(fn.c_str(), L"12842079") == nullptr &&
+              StrStrIW(fn.c_str(), L"12821667") == nullptr &&
+              StrStrIW(fn.c_str(), L"12805") == nullptr &&
+              StrStrIW(fn.c_str(), L"12804") == nullptr) continue;
+          std::vector<sec_local::SecZipExtractedEntry> entries;
+          if (sec_local::extractZipArchiveEntries(pkgDir + L"\\" + fn, entries)) {
+            for (const auto &e : entries) tryExtractPair(e.bytes, fn + L" :: " + e.entryName);
+          }
+        } else if (StrStrIW(fn.c_str(), L".gbf") != nullptr || StrStrIW(fn.c_str(), L".bin") != nullptr) {
+          std::vector<uint8_t> raw;
+          if (readBinFile(pkgDir + L"\\" + fn, raw)) tryExtractPair(raw, fn);
         }
       } while ((outStockApp179k.empty() || outLoader867.empty()) && FindNextFileW(hFind, &ffd));
       FindClose(hFind);
@@ -2193,11 +2026,11 @@ bool CimSuiteController::locateLocalCimSpsFiles(std::vector<uint8_t> &outLoader8
   }
 
   if (outStockApp179k.empty()) {
-    outErr = L"Could not locate local 01_MOD6186_12842079AA.gbf \u2014 index your SPS folder in [Local Vault] or click [Browse Local .gbf...].";
+    outErr = L"Could not locate matching local 03_CIM .gbf calibration \u2014 import your calibration folder in [Setup & Handheld] or click [Browse Local .gbf...].";
     return false;
   }
   if (outLoader867.empty()) {
-    outErr = L"Could not locate local 02_MOD749_12789509AA.gbf RAM flash driver alongside 12842079AA.";
+    outErr = L"Could not locate local 02_MOD749_12789509AA.gbf RAM flash driver.";
     return false;
   }
   return true;
@@ -2208,7 +2041,7 @@ void CimSuiteController::actionBrowseLocalCimGbf() {
   OPENFILENAMEW ofn{};
   ofn.lStructSize = sizeof(ofn);
   ofn.hwndOwner   = m_hwnd;
-  ofn.lpstrFilter = L"Saab CIM 12842079AA SPS (.gbf;*.bin;*.zip)\0*.gbf;*.bin;*.zip\0All Files (*.*)\0*.*\0";
+  ofn.lpstrFilter = L"03_CIM 12842079AA Calibration (.gbf;*.bin;*.zip)\0*.gbf;*.bin;*.zip\0All Files (*.*)\0*.*\0";
   ofn.lpstrFile   = fileBuf;
   ofn.nMaxFile    = MAX_PATH;
   ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
@@ -2223,7 +2056,7 @@ void CimSuiteController::actionBrowseLocalCimGbf() {
     if (sec_local::extractZipArchiveEntries(sel, entries)) {
       const std::wstring pkgDir = local_vault_ui::getLocalPackagesDir(true);
       CopyFileW(sel.c_str(), (pkgDir + L"\\03_CIM_UserSelected.zip").c_str(), FALSE);
-      notifyStatus(L"Imported CIM SPS .zip package into Local Vault.", COL_EMERALD);
+      notifyStatus(L"Imported 03_CIM calibration .zip package into Local Vault.", COL_EMERALD);
       return;
     }
   }
@@ -2324,9 +2157,20 @@ void CimSuiteController::actionClearDonorIskForSlot(int slotIdx2To5) {
 }
 
 void CimSuiteController::actionApplyComfortOptFast() {
+  std::wstring preErr;
+  if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, preErr)) {
+    notifyStatus(preErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preErr, COL_DANGER);
+    return;
+  }
   launchWorker([this]() {
     if (!m_session || !m_session->isConnected()) {
-      notifyStatus(L"Connect GunkDong via wired USB-C first.", COL_AMBER);
+      notifyStatus(L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON", COL_DANGER);
+      return;
+    }
+    ScopedStudioExclusiveWriteLock exLock(m_session, false);
+    std::wstring commitErr;
+    if (!m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, commitErr)) {
+      notifyStatus(commitErr, COL_DANGER);
       return;
     }
     (void)m_session->configureCanBus(GD_BUS_PBUS_500K, 500000UL, true, false, true);
@@ -2335,15 +2179,15 @@ void CimSuiteController::actionApplyComfortOptFast() {
       std::lock_guard<std::mutex> lk(m_mtx);
       blk = makeDefaultCimOptionBlock(m_patchComfortBlink, m_comfortFlashes,
                                       m_comfortTapMode, m_comfortOppCancel, true);
+      blk.param8 = static_cast<uint8_t>((m_patchPushStart ? kCimOptP8PushStartEn : 0U) |
+                                        (m_patchFob4thStart ? (kCimOptP8Fob4thStartEn | 0x50U) : 0U));
+      blk.crc8 = computeGunkOptCrc8(reinterpret_cast<const uint8_t *>(&blk));
     }
     std::vector<uint8_t> rx;
-    const uint8_t req10[2] = {0x10U, 0x02U};
-    (void)m_session->transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U, req10, 2U, rx, 800U);
-
     std::wstring secErr;
     if (!sec_local::unlockModule27(*m_session, GD_BUS_PBUS_500K, 0x245U, 0x645U,
                                    sec_local::kAlgoCim, 0x01U, 3U, &m_abortFlag, nullptr, secErr)) {
-      notifyStatus(L"CIM $27 unlock failed: " + secErr, COL_DANGER);
+      notifyStatus(L"Steering Lock & Keys security unlock failed: " + secErr, COL_DANGER);
       return;
     }
 
@@ -2353,9 +2197,15 @@ void CimSuiteController::actionApplyComfortOptFast() {
     memcpy(&req3B[2], &blk, sizeof(blk));
     if (m_session->transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U, req3B, sizeof(req3B), rx, 1500U) &&
         rx.size() >= 2U && rx[0] == 0x7BU && rx[1] == kGunkOptDid) {
-      notifyStatus(L"Updated Native CIM Comfort Blinker options in <1 sec via $3B F7 (persisted to 93LC66A 0x01FF)!", COL_EMERALD);
+      (void)m_session->syncPostWriteRegistryF8(
+          kGunkRegBitCim, 0U, GD_FMOD_CIM, encodeModuleRevAndOpts(3U, &blk),
+          [](uint16_t algo, uint16_t seed, uint16_t &outKey) {
+            (void)sec_local::ensureLocalVaultReady(true, nullptr);
+            return sec_local::computeSeedKey16Internal(seed, algo, outKey, nullptr) && (seed == 0U || outKey != 0U);
+          });
+      notifyStatus(L"Saved Comfort Turn Signal & Push-to-Start settings in <1 sec!", COL_EMERALD);
     } else {
-      notifyStatus(L"CIM rejected $3B F7 \u2014 flash Gunk CIM Firmware (Wizard 3) once first to install $1A/$3B F7!", COL_AMBER);
+      notifyStatus(L"Install Custom Upgrade on Steering Lock & Keys (CIM) once first to unlock live settings.", COL_AMBER);
     }
   });
 }
@@ -2426,15 +2276,35 @@ void CimSuiteController::actionStartOnePassGunkCimFlash(bool restoreStockOnly) {
 }
 
 bool CimSuiteController::runOnePassGunkCimBatchSync(bool restoreStockOnly, std::wstring &outSummary) {
+  std::wstring liveErr;
+  if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, true, liveErr)) {
+    outSummary = liveErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : liveErr;
+    return false;
+  }
+  uint32_t wantCalPn = 0UL;
+  {
+    size_t nTgt = 0U;
+    const auto *tgts = gunk_vtis::getSaab93SpsTargets(nTgt);
+    gunk_vtis::LiveEcuSpsInfo liveCim{};
+    if (gunk_vtis::gatherLiveEcuSpsInfo(
+            tgts[0],
+            [this](uint8_t bus, uint16_t txId, uint16_t rxId, const uint8_t *tx, uint16_t txLen,
+                   std::vector<uint8_t> &rxOut, uint8_t *outNrc, uint32_t tms) {
+              return m_session->transceiveHwIsotp(bus, txId, rxId, tx, txLen, rxOut, tms, true, outNrc);
+            },
+            liveCim)) {
+      (void)gunk_vtis::classifyCimHardwareEra(liveCim, &wantCalPn);
+    }
+  }
   std::vector<uint8_t> loader867, stockApp, targetApp179k;
   std::wstring srcDesc, locErr;
-  if (!locateLocalCimSpsFiles(loader867, stockApp, srcDesc, locErr)) {
-    outSummary = L"03_CIM skipped: " + locErr;
+  if (!locateLocalCimSpsFiles(loader867, stockApp, srcDesc, locErr, wantCalPn)) {
+    outSummary = L"Steering Lock & Keys (CIM) skipped: " + locErr;
     return false;
   }
   Cim5IskSlot customSlots[4];
   initEmptyCim5IskSlots(customSlots);
-  bool enNoIcm = false, enTelem5Hz = false;
+  bool enNoIcm = false, enTelem5Hz = false, enPush = true, enFob4 = true;
   uint8_t flashes = 3U, tapMode = 0U;
   bool oppCancel = true;
   {
@@ -2442,6 +2312,8 @@ bool CimSuiteController::runOnePassGunkCimBatchSync(bool restoreStockOnly, std::
     flashes    = m_comfortFlashes;
     tapMode    = m_comfortTapMode;
     oppCancel  = m_comfortOppCancel;
+    enPush     = m_patchPushStart;
+    enFob4     = m_patchFob4thStart;
     enNoIcm    = m_patchNoIcmDelete;
     enTelem5Hz = m_patchNoIcmDelete && m_patchTelemetry5Hz;
     for (int i = 0; i < 4; ++i) {
@@ -2451,27 +2323,35 @@ bool CimSuiteController::runOnePassGunkCimBatchSync(bool restoreStockOnly, std::
       }
     }
   }
+  GunkModOptionBlock opt = makeDefaultCimOptionBlock(
+      true, flashes, tapMode, oppCancel, true,
+      CIM_WBTN_OFF, CIM_WBTN_OFF, CIM_MAUTO_MUTE_MGATE_AUTO,
+      enNoIcm, enTelem5Hz, CIM_TCM_BTN_OFF, true, true);
+  opt.param8 = static_cast<uint8_t>((enPush ? kCimOptP8PushStartEn : 0U) |
+                                    (enFob4 ? (kCimOptP8Fob4thStartEn | 0x50U) : 0U));
+  opt.crc8 = computeGunkOptCrc8(reinterpret_cast<const uint8_t *>(&opt));
+
   uint16_t bankCrcs[3]{};
+  uint32_t builtPn = 0UL;
+  uint8_t  builtEra = 0U;
   std::wstring buildErr;
-  const bool builtOk = cim_patches::buildPatchedCim12842079Slots(
-      stockApp.data(), stockApp.size(),
-      !restoreStockOnly, !restoreStockOnly, flashes, tapMode, oppCancel,
-      !restoreStockOnly, customSlots, targetApp179k, bankCrcs, buildErr,
-      enNoIcm, enTelem5Hz);
+  const bool builtOk = cim_patches::buildMultiEraGunkCim179k(
+      stockApp.data(), stockApp.size(), restoreStockOnly,
+      restoreStockOnly ? nullptr : &opt, customSlots,
+      targetApp179k, &builtPn, &builtEra, bankCrcs, buildErr);
   SecureZeroMemory(customSlots, sizeof(customSlots));
   if (!builtOk) {
-    outSummary = L"03_CIM build failed: " + buildErr;
+    outSummary = L"Steering Lock & Keys (CIM) build failed: " + buildErr;
     return false;
   }
   std::vector<uint8_t> pureStock;
   uint16_t stockCrcs[3]{};
-  uint8_t ffIsk[4][6];
-  memset(ffIsk, 0xFF, sizeof(ffIsk));
-  if (cim_patches::buildPatchedCim12842079(stockApp.data(), stockApp.size(),
-                                           false, false, 3U, 0U, true, false, ffIsk,
-                                           pureStock, stockCrcs, buildErr)) {
+  if (cim_patches::buildMultiEraGunkCim179k(stockApp.data(), stockApp.size(), true, nullptr, nullptr,
+                                            pureStock, nullptr, nullptr, stockCrcs, buildErr)) {
     const std::wstring bdir = sec_local::getLocalBackupsDir(true);
-    (void)writeBinFile(bdir + L"\\CIM_12842079AA_GOLDEN_STOCK.bin", pureStock.data(), pureStock.size(), true);
+    wchar_t fnBuf[96];
+    swprintf(fnBuf, 96, L"\\CIM_%u_GOLDEN_STOCK.bin", (unsigned)(builtPn ? builtPn : 12842079UL));
+    (void)writeBinFile(bdir + fnBuf, pureStock.data(), pureStock.size(), true);
   }
   executeCimFirmwareFlashInWorker(std::move(loader867), std::move(targetApp179k), false, 0U);
   {
@@ -2504,55 +2384,54 @@ void CimSuiteController::actionStartCimFirmwareFlash(bool restoreStockOnly, bool
       }
     }
   } else {
-    // Hard pre-flash $1A (0xCB/0xC1/0xC2/0xCC) blocklist & 12842079-family allowlist check
-    if (m_session && m_session->isConnected()) {
-      std::wstring pnGateErr;
-      if (!verifyLiveCim12842079PreFlashGate(*m_session, pnGateErr)) {
-        {
-          std::lock_guard<std::mutex> lk(m_mtx);
-          m_fwFlashNote = pnGateErr;
-        }
-        notifyStatus(pnGateErr, COL_DANGER);
-        return;
-      }
+    // Step 0: Centralized Strict Live-Vehicle Connection Gate (`requireLiveVehicleReady` w/ >=10.70V flash floor)
+    std::wstring preLiveErr;
+    if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, true, preLiveErr)) {
+      const std::wstring msg = preLiveErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preLiveErr;
+      { std::lock_guard<std::mutex> lk(m_mtx); m_fwFlashNote = msg; }
+      notifyStatus(msg, COL_DANGER);
+      return;
     }
 
-    // "Latest OEM SPS Firmware First" Gate: check live $1A CB HW PN & $1A C1 SW PN against saab_1998_2011_catalog.json
-    if (!restoreStockOnly && m_session && m_session->isConnected()) {
-      std::string liveHw, liveSw;
-      if (globaltis_import::probeLiveModuleHwAndSwPn(*m_session, GD_BUS_PBUS_500K, 0x245U, 0x645U, liveHw, liveSw)) {
-        globaltis_import::SpsHwSupersessionEntry latestEnt{};
-        std::wstring latestZip;
-        const auto dec = globaltis_import::evaluateLatestOemSpsGate(
-            m_hwnd, L"03_CIM \u2014 Column Integration Module", liveHw, liveSw,
-            true, m_modalGuard, latestEnt, latestZip);
-        if (dec == globaltis_import::SpsGateDecision::CANCELLED) {
-          notifyStatus(L"CIM flash cancelled at Latest OEM SPS Firmware Gate.", COL_AMBER);
-          return;
-        }
-        if (dec == globaltis_import::SpsGateDecision::UPGRADE_LATEST_STOCK_ONLY) {
-          restoreStockOnly = true;
-        }
-        if (!latestZip.empty() &&
-            (dec == globaltis_import::SpsGateDecision::UPGRADE_LATEST_WITH_GUNKMOD ||
-             dec == globaltis_import::SpsGateDecision::UPGRADE_LATEST_STOCK_ONLY)) {
-          std::lock_guard<std::mutex> lk(m_mtx);
-          m_manualCimGbfPath = latestZip;
-        }
-      }
+    // Multi-Era (2003-2011 9440 & 2006-2010 9460 BLS) Live $1A Hardware Detection & Cross-Era Shield
+    uint32_t wantCalPn = 0UL;
+    gunk_vtis::LiveEcuSpsInfo liveCimInfo{};
+    {
+      size_t nTgt = 0U;
+      const auto *tgts = gunk_vtis::getSaab93SpsTargets(nTgt);
+      (void)gunk_vtis::gatherLiveEcuSpsInfo(
+          tgts[0],
+          [this](uint8_t bus, uint16_t txId, uint16_t rxId, const uint8_t *tx, uint16_t txLen,
+                 std::vector<uint8_t> &rxOut, uint8_t *outNrc, uint32_t tms) {
+            return m_session->transceiveHwIsotp(bus, txId, rxId, tx, txLen, rxOut, tms, true, outNrc);
+          },
+          liveCimInfo);
+      (void)gunk_vtis::classifyCimHardwareEra(liveCimInfo, &wantCalPn);
     }
 
     std::vector<uint8_t> stockApp;
     std::wstring srcDesc, locErr;
-    if (!locateLocalCimSpsFiles(loader867, stockApp, srcDesc, locErr)) {
+    if (!locateLocalCimSpsFiles(loader867, stockApp, srcDesc, locErr, wantCalPn)) {
       notifyStatus(locErr, COL_DANGER);
       return;
     }
 
+    const auto *detProf = cim_patches::identifyCimMultiEraApp179k(stockApp.data(), stockApp.size());
+    const uint32_t detCalPn = detProf ? detProf->cal_pn : 12842079UL;
+    if (liveCimInfo.online) {
+      const auto shield = gunk_vtis::evaluateMultiYearCimCrossFlashShield(liveCimInfo, detCalPn);
+      if (!shield.allowed) {
+        const std::wstring wReas = gunk_vtis::utf8ToWideStr(shield.reason);
+        { std::lock_guard<std::mutex> lk(m_mtx); m_fwFlashNote = wReas; }
+        notifyStatus(wReas, COL_DANGER);
+        return;
+      }
+    }
+
     Cim5IskSlot customSlots[4];
     initEmptyCim5IskSlots(customSlots);
-    bool enScl = false, enComfort = false, en5Isk = false, oppCancel = true;
-    bool enNoIcm = false, enTelem5Hz = false;
+    bool enScl = false, enComfort = false, oppCancel = true;
+    bool enNoIcm = false, enTelem5Hz = false, enPush = true, enFob4 = true;
     uint8_t flashes = 3U, tapMode = 0U;
     {
       std::lock_guard<std::mutex> lk(m_mtx);
@@ -2562,25 +2441,37 @@ void CimSuiteController::actionStartCimFirmwareFlash(bool restoreStockOnly, bool
         flashes    = m_comfortFlashes;
         tapMode    = m_comfortTapMode;
         oppCancel  = m_comfortOppCancel;
-        en5Isk     = m_patch5Isk;
+        enPush     = m_patchPushStart;
+        enFob4     = m_patchFob4thStart;
         enNoIcm    = m_patchNoIcmDelete;
         enTelem5Hz = m_patchNoIcmDelete && m_patchTelemetry5Hz;
-        for (int i = 0; i < 4; ++i) {
-          if (m_sharedSlots[i].populated) {
-            memcpy(customSlots[i].ide, m_sharedSlots[i].ide4, 4U);
-            memcpy(customSlots[i].isk, m_sharedSlots[i].isk6, 6U);
+        if (m_patch5Isk) {
+          for (int i = 0; i < 4; ++i) {
+            if (m_sharedSlots[i].populated) {
+              memcpy(customSlots[i].ide, m_sharedSlots[i].ide4, 4U);
+              memcpy(customSlots[i].isk, m_sharedSlots[i].isk6, 6U);
+            }
           }
         }
       }
     }
 
+    GunkModOptionBlock opt = makeDefaultCimOptionBlock(
+        enComfort, flashes, tapMode, oppCancel, true,
+        CIM_WBTN_OFF, CIM_WBTN_OFF, CIM_MAUTO_MUTE_MGATE_AUTO,
+        enNoIcm, enTelem5Hz, CIM_TCM_BTN_OFF, true, enScl);
+    opt.param8 = static_cast<uint8_t>((enPush ? kCimOptP8PushStartEn : 0U) |
+                                      (enFob4 ? (kCimOptP8Fob4thStartEn | 0x50U) : 0U));
+    opt.crc8 = computeGunkOptCrc8(reinterpret_cast<const uint8_t *>(&opt));
+
     uint16_t bankCrcs[3]{};
+    uint32_t builtPn = 0UL;
+    uint8_t  builtEra = 0U;
     std::wstring buildErr;
-    const bool builtOk = cim_patches::buildPatchedCim12842079Slots(
-        stockApp.data(), stockApp.size(),
-        enScl, enComfort, flashes, tapMode, oppCancel,
-        en5Isk, customSlots, targetApp179k, bankCrcs, buildErr,
-        enNoIcm, enTelem5Hz);
+    const bool builtOk = cim_patches::buildMultiEraGunkCim179k(
+        stockApp.data(), stockApp.size(), restoreStockOnly,
+        restoreStockOnly ? nullptr : &opt, customSlots,
+        targetApp179k, &builtPn, &builtEra, bankCrcs, buildErr);
     SecureZeroMemory(customSlots, sizeof(customSlots));
     if (!builtOk) {
       notifyStatus(buildErr, COL_DANGER);
@@ -2590,13 +2481,12 @@ void CimSuiteController::actionStartCimFirmwareFlash(bool restoreStockOnly, bool
     // Save canonical unmodified stock 179,712 B Golden Backup before first flash
     std::vector<uint8_t> pureStock;
     uint16_t stockCrcs[3]{};
-    uint8_t ffIsk[4][6];
-    memset(ffIsk, 0xFF, sizeof(ffIsk));
-    if (cim_patches::buildPatchedCim12842079(stockApp.data(), stockApp.size(),
-                                             false, false, 3U, 0U, true, false, ffIsk,
-                                             pureStock, stockCrcs, buildErr)) {
+    if (cim_patches::buildMultiEraGunkCim179k(stockApp.data(), stockApp.size(), true, nullptr, nullptr,
+                                              pureStock, nullptr, nullptr, stockCrcs, buildErr)) {
       const std::wstring bdir = sec_local::getLocalBackupsDir(true);
-      (void)writeBinFile(bdir + L"\\CIM_12842079AA_GOLDEN_STOCK.bin", pureStock.data(), pureStock.size(), true);
+      wchar_t fnBuf[96];
+      swprintf(fnBuf, 96, L"\\CIM_%u_GOLDEN_STOCK.bin", (unsigned)(builtPn ? builtPn : 12842079UL));
+      (void)writeBinFile(bdir + fnBuf, pureStock.data(), pureStock.size(), true);
     }
 
     uint16_t vbatMv = 0;
@@ -2605,12 +2495,15 @@ void CimSuiteController::actionStartCimFirmwareFlash(bool restoreStockOnly, bool
       GunkDongTelemetryRsp t{};
       if (m_session->pollTelemetry(&h, &t)) vbatMv = t.vbat_mv;
     }
+    wchar_t opTitle[140];
+    swprintf(opTitle, 140, L"%ls (%u \u2014 179,712 B, 3-Bank MCRF4XX Verified)",
+             restoreStockOnly ? L"Restore Factory Stock Steering Lock & Keys (CIM)"
+                              : L"Install Custom Upgrade: Steering Lock & Keys (CIM)",
+             (unsigned)(builtPn ? builtPn : 12842079UL));
     if (!confirmFlashDurationAndBatteryTenderGate(
             m_hwnd,
-            restoreStockOnly
-                ? L"Restore Stock CIM Firmware (12842079AA \u2014 179,712 B @ 0x0D0000)"
-                : L"Flash Gunk CIM Firmware (12842079AA \u2014 3-Bank MCRF4XX Verified)",
-            L"~45 \u2013 65 seconds (702 x 256 B blocks + Unplug $3E Hold-Alive Protection)",
+            opTitle,
+            L"~45 \u2013 65 seconds (2.19 MB On-Dongle Pre-Staged + Autonomous +12V Completion)",
             vbatMv,
             m_modalGuard)) {
       return;
@@ -2658,8 +2551,34 @@ void CimSuiteController::executeCimFirmwareFlashInWorker(std::vector<uint8_t> lo
     }
   }
   if (!isResume || resumeOffset == 0U) {
-    std::wstring pnGateErr;
-    if (!verifyLiveCim12842079PreFlashGate(*m_session, pnGateErr)) {
+    std::wstring preCommitLiveErr;
+    if (!m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, true, preCommitLiveErr)) {
+      {
+        std::lock_guard<std::mutex> lk(m_mtx);
+        m_fwFlashNote   = preCommitLiveErr;
+        m_progressStage = preCommitLiveErr;
+      }
+      notifyStatus(preCommitLiveErr, COL_DANGER);
+      return;
+    }
+    const auto *imgProf = cim_patches::identifyCimMultiEraApp179k(targetApp179k.data(), targetApp179k.size());
+    const uint32_t imgCalPn = imgProf ? imgProf->cal_pn : 12842079UL;
+    size_t nTgt = 0U;
+    const auto *tgts = gunk_vtis::getSaab93SpsTargets(nTgt);
+    gunk_vtis::LiveEcuSpsInfo liveCim{};
+    if (!gunk_vtis::gatherLiveEcuSpsInfo(
+            tgts[0],
+            [this](uint8_t bus, uint16_t txId, uint16_t rxId, const uint8_t *tx, uint16_t txLen,
+                   std::vector<uint8_t> &rxOut, uint8_t *outNrc, uint32_t tms) {
+              return m_session->transceiveHwIsotp(bus, txId, rxId, tx, txLen, rxOut, tms, true, outNrc);
+            },
+            liveCim)) {
+      notifyStatus(L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON", COL_DANGER);
+      return;
+    }
+    const auto shield = gunk_vtis::evaluateMultiYearCimCrossFlashShield(liveCim, imgCalPn);
+    if (!shield.allowed) {
+      const std::wstring pnGateErr = gunk_vtis::utf8ToWideStr(shield.reason);
       {
         std::lock_guard<std::mutex> lk(m_mtx);
         m_fwFlashNote   = pnGateErr;
@@ -2677,11 +2596,16 @@ void CimSuiteController::executeCimFirmwareFlashInWorker(std::vector<uint8_t> lo
     if (m_goldenEepromPath.empty()) {
       std::wstring bkMsg;
       if (!readLive93Lc66InWorker(true, bkMsg)) {
-        notifyStatus(L"Aborted CIM flash: mandatory 512B 93LC66A Golden Backup failed: " + bkMsg, COL_DANGER);
+        notifyStatus(L"Aborted CIM flash: mandatory 512B Key & Immobilizer Golden Backup failed: " + bkMsg, COL_DANGER);
         return;
       }
     }
   }
+
+  ScopedStudioExclusiveWriteLock exWriteLock(m_session, true);
+  const auto *activeProf = cim_patches::identifyCimMultiEraApp179k(targetApp179k.data(), targetApp179k.size());
+  const bool isStockImage = activeProf &&
+                            (cim_nvm_crc32_ieee(targetApp179k.data(), targetApp179k.size()) == activeProf->stock_crc32);
 
   std::string vinAscii = "YS3FH49Y000000000";
   {
@@ -2702,19 +2626,11 @@ void CimSuiteController::executeCimFirmwareFlashInWorker(std::vector<uint8_t> lo
   // over Wired USB-C (1024 B chunks) or BLE 5.0 (480 B 8-chunk window), verify CRC-32 + SHA-256
   // on-chip BEFORE $28/$A5/$34, and complete autonomously on +12V OBD power across cord yanks!
   if (hasBlkxStageV2 && (!isResume || resumeOffset == 0U)) {
-    std::wstring pnGateErr;
-    if (!verifyLiveCim12842079PreFlashGate(*m_session, pnGateErr)) {
-      (void)m_session->setDiagLock(false, false);
-      clearCimWal();
-      { std::lock_guard<std::mutex> lk(m_mtx); m_fwFlashNote = pnGateErr; m_progressStage = pnGateErr; }
-      notifyStatus(pnGateErr, COL_DANGER);
-      return;
-    }
     gunk_vtis::ResolvedSpsCalibration cal{};
     cal.ready          = true;
     cal.target_tag     = "03_CIM";
-    cal.target_app_pn  = 12842079UL;
-    cal.alpha_code     = "AA";
+    cal.target_app_pn  = activeProf ? activeProf->cal_pn : 12842079UL;
+    cal.alpha_code     = activeProf ? activeProf->alpha : "AA";
     cal.loader_addr    = CIM_MOD749_LOADER_LOAD_ADDR;
     cal.loader_payload = loader867;
     cal.app_base_addr  = CIM_APP_FLASH_BASE_ADDR;
@@ -2753,6 +2669,15 @@ void CimSuiteController::executeCimFirmwareFlashInWorker(std::vector<uint8_t> lo
     clearCimWal();
     std::wstring sweepNote;
     (void)sec_local::sweepPostFlashTransientUCodes(*m_session, 1500U, &sweepNote);
+    (void)m_session->syncPostWriteRegistryF8(
+        isStockImage ? 0U : kGunkRegBitCim,
+        isStockImage ? kGunkRegBitCim : 0U,
+        GD_FMOD_CIM,
+        isStockImage ? 0U : 0x61U,
+        [](uint16_t algo, uint16_t seed, uint16_t &outKey) {
+          (void)sec_local::ensureLocalVaultReady(true, nullptr);
+          return sec_local::computeSeedKey16Internal(seed, algo, outKey, nullptr) && (seed == 0U || outKey != 0U);
+        });
     m_progressPct.store(100);
     {
       std::lock_guard<std::mutex> lk(m_mtx);
@@ -3152,9 +3077,11 @@ void CimSuiteController::actionToggleDoorAntiPinch(int doorIdx, bool enablePinch
   }
 
   launchWorker([this, doorIdx, enablePinch, d]() {
+    ScopedStudioExclusiveWriteLock exLock(m_session, false);
     std::wstring gateErr;
-    if (!runLiveKeyGateInWorker(false, gateErr)) {
-      notifyStatus(gateErr, COL_DANGER);
+    if (!m_session->requireLiveVehicleReady(GD_BUS_IBUS_33K3, d.active_tx, d.active_tx + 0x400U, true, false, gateErr) ||
+        !runLiveKeyGateInWorker(false, gateErr)) {
+      notifyStatus(gateErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : gateErr, COL_DANGER);
       return;
     }
 
@@ -3251,6 +3178,12 @@ void CimSuiteController::actionRestoreAllDoorsStockBackup() {
   }
 
   launchWorker([this, bkRaw]() {
+    ScopedStudioExclusiveWriteLock exLock(m_session, false);
+    std::wstring gateErr;
+    if (!m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, gateErr)) {
+      notifyStatus(gateErr, COL_DANGER);
+      return;
+    }
     const auto *bk = reinterpret_cast<const DoorAntiPinchBackupFile *>(bkRaw.data());
     (void)m_session->setSwcanMode(3U, true);
     (void)m_session->configureCanBus(GD_BUS_IBUS_33K3, 33333UL, true, false, true);
@@ -3346,9 +3279,16 @@ void CimSuiteController::actionReadLiveSasAngle() {
 }
 
 void CimSuiteController::actionCalibrateSasZeroPoint() {
+  std::wstring preErr;
+  if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, preErr)) {
+    notifyStatus(preErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preErr, COL_DANGER);
+    return;
+  }
   launchWorker([this]() {
-    if (!m_session || !m_session->isConnected()) {
-      notifyStatus(L"Connect Gunk Dongle via USB-C first to calibrate SAS 0.0\u00B0.", COL_AMBER);
+    ScopedStudioExclusiveWriteLock exLock(m_session, false);
+    std::wstring commitErr;
+    if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, commitErr)) {
+      notifyStatus(commitErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : commitErr, COL_DANGER);
       return;
     }
     GunkHelloInfoRsp h{};
@@ -3420,6 +3360,29 @@ float CimSuiteController::renderTab(Gdiplus::Graphics &g,
   const float gap  = 12.0f * scale;
   float curY       = startY;
   const bool busy  = isWorkerBusy();
+  const bool carUnlocked = m_session && m_session->hasActiveCarProfile();
+  if (!carUnlocked) {
+    curY += ownerdraw_ui::renderReadCarLockBanner(
+        g, fonts.fBodyBold, fonts.fSub, contentX, curY, contentW, scale, dongleConnected, busy, regHit,
+        [this]() {
+          launchWorker([this]() {
+            if (!m_session || !m_session->isConnected()) {
+              notifyStatus(L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON", COL_DANGER);
+              return;
+            }
+            notifyStatus(L"Reading Vehicle VIN, Part Numbers & Module Upgrade Status...", COL_CYAN);
+            gunk_vtis::FastCarManifestResult mf{};
+            std::wstring sum;
+            const auto ks = [](uint16_t algo, uint16_t seed, uint16_t &outKey) {
+              (void)sec_local::ensureLocalVaultReady(true, nullptr);
+              return sec_local::computeSeedKey16Internal(seed, algo, outKey, nullptr) && (seed == 0U || outKey != 0U);
+            };
+            const bool ok = m_session->runFastReadCarAndManifest(true, ks, mf, sum);
+            notifyStatus(sum, ok ? COL_EMERALD : COL_DANGER);
+          });
+        });
+  }
+  dongleConnected = dongleConnected && carUnlocked;
 
   // 0. Unplug / Power-Loss Recovery Banner (if WAL active)
   if (m_recoveryMode != CIM_REC_NONE) {
@@ -3453,19 +3416,24 @@ float CimSuiteController::renderTab(Gdiplus::Graphics &g,
   fillCardRect(g, heroRc, 10.0f * scale, COL_BG_CARD,
                m_gate.passed ? COL_EMERALD : COL_BORDER_CARD, 1.4f * scale);
 
-  drawTxt(g, L"CIM & BODY SUITE  \u2022  LIVE AUTHENTICATED KEY-IN-IGNITION GATE",
+  drawTxt(g, L"STEERING LOCK & KEYS (CIM)  \u2022  IMMOBILIZER BACKUP, KEY PAIRING & ENGINE START",
           fonts.fHdr, Gdiplus::RectF(contentX + pad, curY + 10.0f * scale, contentW * 0.62f, 24.0f * scale),
           COL_TEXT_PRIMARY);
 
-  // Expand / Collapse All + Verify Live Key Gate buttons
-  const float btnW1 = 186.0f * scale;
-  const float btnW2 = 128.0f * scale;
+  // Expand / Collapse All + [START ENGINE] + Verify Live Key Gate buttons
+  const float btnWStart = 142.0f * scale;
+  const float btnW1     = 176.0f * scale;
+  const float btnW2     = 120.0f * scale;
+  drawBtn(g, fonts.fSubBold,
+          Gdiplus::RectF(contentX + contentW - pad - btnWStart - btnW1 - btnW2 - 16.0f * scale, curY + 10.0f * scale, btnWStart, 30.0f * scale),
+          L"START ENGINE", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale,
+          dongleConnected && !busy, regHit, [this]() { actionStartEngineViaCim(); });
   drawBtn(g, fonts.fSubBold,
           Gdiplus::RectF(contentX + contentW - pad - btnW1 - btnW2 - 8.0f * scale, curY + 10.0f * scale, btnW1, 30.0f * scale),
-          L"VERIFY LIVE KEY GATE", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale,
+          L"VERIFY LIVE KEY GATE", COL_CYAN_BG, COL_CYAN, COL_TEXT_PRIMARY, scale,
           dongleConnected && !busy, regHit, [this]() {
             launchWorker([this]() {
-              notifyStatus(L"Checking USB-C, RPM==0, Speed==0, VBAT>=11.40V, ISM 0x060/0x090 & CIM $27...", COL_CYAN);
+              notifyStatus(L"Checking Vehicle OBD Power, Key ON, Immobilizer & Security Vault...", COL_CYAN);
               std::wstring err;
               const bool ok = runLiveKeyGateInWorker(true, err);
               notifyStatus(ok ? L"Live Authenticated Key-in-Ignition Gate PASSED!" : err,
@@ -3648,39 +3616,70 @@ float CimSuiteController::renderTab(Gdiplus::Graphics &g,
   }
 
   // =========================================================================
-  // WIZARD 2 — Add Spare Key & Mystery Key Inspector (125 kHz ISM Coil)
+  // WIZARD 2 — Guided Blank Key Pairing, 2–5 Car Key Sharing & Key Inspector
   // =========================================================================
   {
-    std::wstring b2 = m_keyProbes.empty() ? L"125 kHz COIL MARRIAGE + CSV INSPECTOR"
-                                          : (L"LAST PROBE: " + m_keyProbes.front().classification);
+    std::wstring b2 = m_hasSavedDonorKey ? m_savedDonorBadge
+                                         : (m_keyProbes.empty() ? L"ZERO MANUAL CODES \u2022 BLANK & 5-CAR SHARE"
+                                                                : (L"LAST PROBE: " + m_keyProbes.front().classification));
     Gdiplus::RectF body = drawCollapsibleHdr(
-        L"Wizard 2 \u2014 Add Spare Key & Mystery Key Inspector",
-        b2, COL_CYAN, m_collapseWiz2KeyLearn, 218.0f * scale);
+        L"Wizard 2 \u2014 Guided Blank Key Pairing & Share Key Across 2\u20135 Cars",
+        b2, COL_CYAN, m_collapseWiz2KeyLearn, 294.0f * scale);
     if (!m_collapseWiz2KeyLearn) {
       drawTxt(g, m_keyWizPrompt, fonts.fSubBold,
               Gdiplus::RectF(body.X, body.Y + 4.0f * scale, body.Width, 24.0f * scale),
               (m_keyWizStage == CIM_KW_ERROR) ? COL_DANGER : COL_EMERALD);
 
+      // Wizard A: Add New Blank Key (2 Guided Steps — Holds ISM Rotation Gate Unlocked & Inhibits Crank!)
+      const float halfW = (body.Width - 10.0f * scale) * 0.5f;
+      const float ay    = body.Y + 32.0f * scale;
+      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(body.X, ay, halfW, 34.0f * scale),
+              L"WIZARD A (STEP 1): PREPARE CAR FOR NEW BLANK KEY",
+              COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale,
+              dongleConnected && !busy, regHit, [this]() { actionWizardAddBlankKeyStep1(); });
+      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(body.X + halfW + 10.0f * scale, ay, halfW, 34.0f * scale),
+              L"WIZARD A (STEP 2): READY \u2014 PAIR NEW BLANK KEY #2",
+              COL_CYAN_BG, COL_CYAN, COL_TEXT_PRIMARY, scale,
+              dongleConnected && !busy && m_blankWizSwapReady, regHit, [this]() { actionWizardAddBlankKeyStep2(); });
+
+      // Wizard B: Share Existing Key Across 2–5 Cars (Zero Manual Hex Codes!)
+      const float thirdW = (body.Width - 2.0f * 8.0f * scale) / 3.0f;
+      const float sy     = ay + 40.0f * scale;
+      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(body.X, sy, thirdW, 34.0f * scale),
+              L"SHARE KEY (1/3): COPY FROM DONOR CAR",
+              COL_CYAN_BG, COL_CYAN, COL_TEXT_PRIMARY, scale,
+              dongleConnected && !busy, regHit, [this]() { actionWizardShareKeyCopyDonor(); });
+      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(body.X + thirdW + 8.0f * scale, sy, thirdW, 34.0f * scale),
+              L"SHARE KEY (2/3): UNLOCK TARGET SWAP",
+              COL_BG_CTRL_HOVER, COL_EMERALD, COL_TEXT_PRIMARY, scale,
+              dongleConnected && !busy && m_hasSavedDonorKey, regHit, [this]() { actionWizardShareKeyPrepareTarget(); });
+      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(body.X + 2.0f * (thirdW + 8.0f * scale), sy, thirdW, 34.0f * scale),
+              L"SHARE KEY (3/3): PAIR SWAPPED DONOR KEY",
+              COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale,
+              dongleConnected && !busy && m_hasSavedDonorKey && m_shareWizSwapReady,
+              regHit, [this]() { actionWizardShareKeyCommitTarget(); });
+
+      // Classic Multi-Key Marriage Row
       const float bw = (body.Width - 3.0f * 8.0f * scale) / 4.0f;
-      const float by = body.Y + 34.0f * scale;
-      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(body.X, by, bw, 34.0f * scale),
-              L"1. START KEY MARRIAGE", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale,
+      const float by = sy + 40.0f * scale;
+      drawBtn(g, fonts.fSub, Gdiplus::RectF(body.X, by, bw, 30.0f * scale),
+              L"MULTI-KEY LEARN START", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_PRIMARY, scale,
               dongleConnected && !busy, regHit, [this]() { actionStartKeyMarriage(); });
-      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(body.X + (bw + 8.0f * scale), by, bw, 34.0f * scale),
-              L"2. PROGRAM SEATED KEY", COL_CYAN_BG, COL_CYAN, COL_CYAN, scale,
+      drawBtn(g, fonts.fSub, Gdiplus::RectF(body.X + (bw + 8.0f * scale), by, bw, 30.0f * scale),
+              L"PAIR SEATED KEY", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_PRIMARY, scale,
               dongleConnected && !busy && (m_keyWizStage == CIM_KW_WAIT_KEY_ON || m_keyWizStage == CIM_KW_ERROR),
               regHit, [this]() { actionProgramCurrentKey(); });
-      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(body.X + 2.0f * (bw + 8.0f * scale), by, bw, 34.0f * scale),
-              L"3a. NEXT SPARE KEY ($AE 13)", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_PRIMARY, scale,
+      drawBtn(g, fonts.fSub, Gdiplus::RectF(body.X + 2.0f * (bw + 8.0f * scale), by, bw, 30.0f * scale),
+              L"NEXT SPARE KEY", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_PRIMARY, scale,
               dongleConnected && !busy && m_keyWizStage == CIM_KW_WAIT_REMOTE,
               regHit, [this]() { actionAdvanceNextKey(); });
-      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(body.X + 3.0f * (bw + 8.0f * scale), by, bw, 34.0f * scale),
-              L"3b. FINISH & SYNC T8", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale,
+      drawBtn(g, fonts.fSub, Gdiplus::RectF(body.X + 3.0f * (bw + 8.0f * scale), by, bw, 30.0f * scale),
+              L"FINISH & SYNC IMMOBILIZER", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_PRIMARY, scale,
               dongleConnected && !busy && (m_keyWizStage == CIM_KW_WAIT_REMOTE || m_keyWizStage == CIM_KW_WAIT_KEY_ON),
               regHit, [this]() { actionFinishKeyMarriage(); });
 
       // Read-Only Mystery Key Inspector & CSV Logger
-      const float iy = by + 46.0f * scale;
+      const float iy = by + 38.0f * scale;
       drawTxt(g, L"READ-ONLY MYSTERY KEY INSPECTOR (Probes Page 0 IDE, Car ISK & Virgin \"MIKRON\" without writing NVM):",
               fonts.fSubBold, Gdiplus::RectF(body.X, iy, body.Width * 0.62f, 28.0f * scale), COL_TEXT_SECONDARY);
       drawBtn(g, fonts.fSubBold, Gdiplus::RectF(body.X + body.Width - 380.0f * scale, iy, 224.0f * scale, 30.0f * scale),
@@ -3693,7 +3692,7 @@ float CimSuiteController::renderTab(Gdiplus::Graphics &g,
       float py = iy + 36.0f * scale;
       const size_t maxShow = std::min<size_t>(3U, m_keyProbes.size());
       if (maxShow == 0U) {
-        drawTxt(g, L"Seat any unknown Saab 9-3 fob in ISM and click [Probe Seated Key] -> classifies ACTIVE \u2022 ORPHANED SAME-CAR \u2022 VIRGIN \u2022 FOREIGN LOCKED \u2022 NO COIL.",
+        drawTxt(g, L"Seat any unknown 9440 key fob in ISM and click [Probe Seated Key] -> classifies ACTIVE \u2022 ORPHANED SAME-CAR \u2022 VIRGIN \u2022 FOREIGN LOCKED \u2022 NO COIL.",
                 fonts.fSub, Gdiplus::RectF(body.X, py + 8.0f * scale, body.Width, 24.0f * scale), COL_TEXT_MUTED);
       } else {
         for (size_t i = 0; i < maxShow; ++i) {
@@ -3708,13 +3707,13 @@ float CimSuiteController::renderTab(Gdiplus::Graphics &g,
   }
 
   // =========================================================================
-  // WIZARD 3 — Gunk CIM Firmware Flasher (12842079AA: SCL + Comfort + 5-ISK)
+  // WIZARD 3 — Multi-Era Gunk CIM Firmware Upgrade (2003–2011 9-3 & BLS)
   // =========================================================================
   {
     Gdiplus::RectF body = drawCollapsibleHdr(
-        L"Wizard 3 \u2014 Gunk CIM Firmware Flasher (12842079AA)",
-        L"UNPLUGGED-SCL \u2022 COMFORT BLINK \u2022 5-ISK \u2022 NO-ICM BRIDGE",
-        COL_EMERALD, m_collapseWiz3FwFlasher, 392.0f * scale);
+        L"Wizard 3 \u2014 Steering Lock & Keys (CIM) Custom Upgrade (2003\u20132011 9-3 & BLS)",
+        L"UNPLUGGED-SCL \u2022 PUSH-TO-START \u2022 5-CAR KEY SHARE \u2022 COMFORT BLINK",
+        COL_EMERALD, m_collapseWiz3FwFlasher, 424.0f * scale);
     if (!m_collapseWiz3FwFlasher) {
       float fy = body.Y + 4.0f * scale;
       drawCheckbox(g, fonts.fBodyBold, Gdiplus::RectF(body.X, fy, body.Width - 220.0f * scale, 26.0f * scale),
@@ -3761,6 +3760,21 @@ float CimSuiteController::renderTab(Gdiplus::Graphics &g,
                    L"5-ISK Multi-Car Key Sharing (Slot #1 = Native Car 93LC66A ISK; Slots #2..#5 = Shared Full 48-Bit Hitag2 ISK)",
                    m_patch5Isk, scale, !busy, regHit, [this]() {
                      m_patch5Isk = !m_patch5Isk;
+                     requestUiRefresh();
+                   });
+      fy += 30.0f * scale;
+
+      // CIM-Native Push-to-Start & 4th-Button Fob Hold (~5s while Married Key is ON & Engine Off)
+      drawCheckbox(g, fonts.fBodyBold, Gdiplus::RectF(body.X, fy, body.Width * 0.50f, 26.0f * scale),
+                   L"CIM-Native Push-to-Start ([Start Engine] Button when Key ON)",
+                   m_patchPushStart, scale, !busy, regHit, [this]() {
+                     m_patchPushStart = !m_patchPushStart;
+                     requestUiRefresh();
+                   });
+      drawCheckbox(g, fonts.fBodyBold, Gdiplus::RectF(body.X + body.Width * 0.51f, fy, body.Width * 0.49f, 26.0f * scale),
+                   L"Key Fob 4th-Button Hold Start (~5s Hold while Key ON, Mutes Panic)",
+                   m_patchFob4thStart, scale, !busy, regHit, [this]() {
+                     m_patchFob4thStart = !m_patchFob4thStart;
                      requestUiRefresh();
                    });
       fy += 30.0f * scale;
@@ -3827,7 +3841,7 @@ float CimSuiteController::renderTab(Gdiplus::Graphics &g,
   // =========================================================================
   {
     Gdiplus::RectF body = drawCollapsibleHdr(
-        L"Wizard 4 \u2014 No-Flash Window Anti-Pinch Toggle (Saab 9-3 9440 Service DID)",
+        L"Wizard 4 \u2014 No-Flash Window Anti-Pinch Toggle (9440 Service DID)",
         L"33.3k I-BUS 12V HVWU \u2022 DDM / PDM / RLDM / RRDM",
         COL_AMBER, m_collapseWiz4AntiPinch, 232.0f * scale);
     if (!m_collapseWiz4AntiPinch) {

@@ -1,5 +1,5 @@
 /*
- * GunkDongleStudio(TM) v2.3 - 18-ECU Saab Dual-Bus Scanner, DTC Reader & All-Module SPS .zip Flasher
+ * GunkDongleStudio(TM) v2.3 - 18-ECU Saab Dual-Bus Scanner, DTC Reader & All-Module Calibration .zip Flasher
  * Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC.
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  *
@@ -7,7 +7,7 @@
  *   - 18-ECU Saab Dual-Bus Scanner (500k P-Bus + 12V HVWU 33.3k I-Bus + K-Line/OBD-II)
  *   - $1A HW/SW Version Inventory, Local SPS Package Update Badges & GMW3110 Symptom DTC Decoder
  *   - RPM == 0 Clear-All-DTCs Safety Interlock & Full CSV Diagnostic Report Exporter
- *   - All-Module SPS .zip Flasher (%LOCALAPPDATA%\GunkDongleStudio\Packages\*.zip + WM_DROPFILES)
+ *   - All-Module Calibration .zip Flasher (%LOCALAPPDATA%\GunkDongleStudio\Packages\*.zip + WM_DROPFILES)
  *     with enforceHwMatch ($1A CB), Battery Tender + Valid-Key Gates & .wal Unplug Pause/Resume
  */
 #pragma once
@@ -202,7 +202,7 @@ private:
   void actionClearSdmNonCrashSrsLight();
   bool probeAndReadSdmInWorker(bool doClearNonCrash);
 
-  // All-Module SPS .zip Flasher & Offline GunkSPS (GDJ2 blkx_stage)
+  // All-Module Calibration .zip Flasher & Standalone Programmer (GDJ2 blkx_stage)
   bool classifySpsZipMetadataFast(const std::wstring &zipPath, SpsPackageItem &outPkg) const;
   void actionBrowseSpsZip();
   void actionStartSpsZipFlash(bool isResume = false);

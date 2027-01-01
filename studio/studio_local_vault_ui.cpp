@@ -80,9 +80,12 @@ void drawBtn(Gdiplus::Graphics &g, Gdiplus::Font *font, const Gdiplus::RectF &rc
              const std::wstring &label, Gdiplus::ARGB bgCol, Gdiplus::ARGB borderCol,
              Gdiplus::ARGB txtCol, float scale, bool enabled,
              VaultRegisterHitFn &regHit, std::function<void()> onClick) {
-  Gdiplus::ARGB effBg  = enabled ? bgCol     : 0xFF13191E;
-  Gdiplus::ARGB effBdr = enabled ? borderCol : COL_BORDER_SUBTLE;
-  Gdiplus::ARGB effTxt = enabled ? txtCol    : COL_TEXT_MUTED;
+  const bool hov = enabled && theme_v246::isCanvasRectHovered(rc, false);
+  const Gdiplus::ARGB effBg  = enabled
+      ? (hov ? theme_v246::computeHoveredFill(bgCol, theme_v246::isStudioThemeLight()) : bgCol)
+      : COL_BG_DISABLED;
+  const Gdiplus::ARGB effBdr = enabled ? borderCol : COL_BORDER_DISABLED;
+  const Gdiplus::ARGB effTxt = enabled ? txtCol    : COL_TEXT_DISABLED;
   fillCardRect(g, rc, 7.0f * scale, effBg, effBdr, 1.25f * scale);
   drawTxt(g, label, font, rc, effTxt, Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
   if (enabled && onClick && regHit) {
@@ -610,7 +613,7 @@ void LocalVaultUiController::refreshConnectedHandheldAndDrives() {
 
 bool LocalVaultUiController::ingestTisFolder(const std::wstring &dirPath, std::wstring *outMsg) {
   if (!isDirExistsW(dirPath)) {
-    if (outMsg) *outMsg = L"Selected TIS2000 / GlobalTIS folder does not exist.";
+    if (outMsg) *outMsg = L"Selected local archive folder does not exist.";
     return false;
   }
   std::wstring msg;
@@ -639,7 +642,7 @@ bool LocalVaultUiController::ingestSecurityLibraryPath(const std::wstring &fileP
 bool LocalVaultUiController::ingestTech2Card32mPath(const std::wstring &filePath, std::wstring *outMsg) {
   bool hasSas = false;
   if (!isValidTech2Card32mFile(filePath, &hasSas)) {
-    std::wstring err = L"Invalid Tech 2 32 MB PCMCIA card image (expected exact 33,554,432 B .bin).";
+    std::wstring err = L"Invalid 32 MB 68EC020 PCMCIA card image (expected exact 33,554,432 B .bin).";
     if (outMsg) *outMsg = err;
     notifyToast(err, COL_DANGER);
     return false;
@@ -659,7 +662,7 @@ bool LocalVaultUiController::ingestTech2Card32mPath(const std::wstring &filePath
       gunk_vtis::wideToUtf8Str(gunk_vtis::getWindowsWorkingTech2CowPath(true)).c_str(),
       true, &cloneErr);
 
-  std::wstring okMsg = L"Indexed 32 MB Tech 2 Card (" + baseNameW(filePath) +
+  std::wstring okMsg = L"Indexed 32 MB 68EC020 Card (" + baseNameW(filePath) +
                        (cloned ? L" \u2022 Cloned to %LOCALAPPDATA%\\GunkSuite\\tech2\\gunk_tech2_work.bin" : L"") +
                        (hasSas ? L" \u2022 SAS 0x00FE0000 scanned" : L" \u2022 193 GMLAN channels indexed") + L").";
   if (outMsg) *outMsg = okMsg;
@@ -669,7 +672,7 @@ bool LocalVaultUiController::ingestTech2Card32mPath(const std::wstring &filePath
 
 bool LocalVaultUiController::ingestEprom256kPath(const std::wstring &filePath, std::wstring *outMsg) {
   if (!isValidEprom256kFile(filePath)) {
-    std::wstring err = L"Invalid Tech 2 256 KB Boot ROM (expected exact 262,144 B non-blank eprom.bin).";
+    std::wstring err = L"Invalid 256 KB 68K Boot ROM (expected exact 262,144 B non-blank eprom.bin).";
     if (outMsg) *outMsg = err;
     notifyToast(err, COL_DANGER);
     return false;
@@ -682,7 +685,7 @@ bool LocalVaultUiController::ingestEprom256kPath(const std::wstring &filePath, s
     CopyFileW(filePath.c_str(), dstEp.c_str(), FALSE);
   }
 
-  std::wstring okMsg = L"Verified Tech 2 256 KB Boot ROM (" + baseNameW(filePath) + L", 262,144 B).";
+  std::wstring okMsg = L"Verified 256 KB 68K Boot ROM (" + baseNameW(filePath) + L", 262,144 B).";
   if (outMsg) *outMsg = okMsg;
   notifyToast(okMsg, COL_EMERALD);
   return true;
@@ -690,13 +693,13 @@ bool LocalVaultUiController::ingestEprom256kPath(const std::wstring &filePath, s
 
 bool LocalVaultUiController::ingestSpsFolder(const std::wstring &dirPath, std::wstring *outMsg) {
   if (!isDirExistsW(dirPath)) {
-    std::wstring err = L"Selected SPS dump folder does not exist.";
+    std::wstring err = L"Selected calibration folder does not exist.";
     if (outMsg) *outMsg = err;
     notifyToast(err, COL_DANGER);
     return false;
   }
   if (shouldSkipGhidraOrRep(dirPath)) {
-    std::wstring err = L"Skipped Ghidra project directory \u2014 select a raw SPS (.gbf / .utl) folder instead.";
+    std::wstring err = L"Skipped Ghidra project directory \u2014 select a raw calibration (.gbf / .utl) folder instead.";
     if (outMsg) *outMsg = err;
     notifyToast(err, COL_AMBER);
     return false;
@@ -709,7 +712,7 @@ bool LocalVaultUiController::ingestSpsFolder(const std::wstring &dirPath, std::w
   collectSpsModulesRecursive(dirPath, dirPath, 0, visited, seenCrcs, groups, modCnt);
 
   if (groups.empty() || modCnt == 0U) {
-    std::wstring err = L"No .gbf or .utl SPS calibration files found in " + dirPath + L" (skipping *ghidra* & *.rep).";
+    std::wstring err = L"No .gbf or .utl calibration files found in " + dirPath + L" (skipping *ghidra* & *.rep).";
     if (outMsg) *outMsg = err;
     notifyToast(err, COL_AMBER);
     return false;
@@ -731,7 +734,7 @@ bool LocalVaultUiController::ingestSpsFolder(const std::wstring &dirPath, std::w
   refreshIndexedPackageCount();
 
   wchar_t msg[240];
-  swprintf(msg, 240, L"Packed %u deduplicated SPS module(s) into %u .zip archive(s) in %%LOCALAPPDATA%%\\GunkDongleStudio\\Packages (skipped *ghidra*/*.rep).",
+  swprintf(msg, 240, L"Packed %u deduplicated calibration module(s) into %u .zip archive(s) in %%LOCALAPPDATA%%\\GunkDongleStudio\\Packages (skipped *ghidra*/*.rep).",
            (unsigned)modCnt, (unsigned)zipsWritten);
   if (outMsg) *outMsg = msg;
   notifyToast(msg, COL_EMERALD);
@@ -849,7 +852,7 @@ bool LocalVaultUiController::runFullPcAutoScan(std::wstring *outSummary) {
   const auto vs = sec_local::queryVaultSummary();
   wchar_t sum[260];
   swprintf(sum, 260,
-           L"Auto-Scan Complete \u2014 Vault: %ls \u2022 Tech2 32MB: %ls \u2022 Boot 256KB: %ls \u2022 SPS Packs: %u .zip",
+           L"Auto-Scan Complete \u2014 Vault: %ls \u2022 68K 32MB: %ls \u2022 Boot 256KB: %ls \u2022 Cal Packs: %u .zip",
            vs.ready ? L"READY" : L"NOT FOUND",
            m_tech2BinOk ? L"FOUND" : L"\u2014",
            m_epromBinOk ? L"FOUND" : L"\u2014",
@@ -863,7 +866,7 @@ void LocalVaultUiController::actionLocateInstalledTis() {
   if (m_modalGuard) m_modalGuard(true);
   std::wstring folder;
   const bool picked = browseForFolderInteractive(
-      m_hwnd, L"Select Installed TIS2000 or GlobalTIS Root Folder (100% Passive Offline Read)", folder);
+      m_hwnd, L"Select Local Calibration / Security Root Folder (100% Passive Offline Read)", folder);
   if (m_modalGuard) m_modalGuard(false);
   if (!picked) return;
   ingestTisFolder(folder, nullptr);
@@ -880,7 +883,7 @@ void LocalVaultUiController::actionLocateSecurityLib() {
       L"All Files (*.*)\0*.*\0";
   ofn.lpstrFile   = fileBuf;
   ofn.nMaxFile    = MAX_PATH;
-  ofn.lpstrTitle  = L"Locate dllsecurity.dll or GlobalTIS Native .jar (Passive Read \u2014 Never LoadLibrary)";
+  ofn.lpstrTitle  = L"Locate Security Library (.dll or Native .jar \u2014 Passive Read Only)";
   ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
   const BOOL ok   = GetOpenFileNameW(&ofn);
   if (m_modalGuard) m_modalGuard(false);
@@ -895,11 +898,11 @@ void LocalVaultUiController::actionLocateTech2Bin() {
   ofn.lStructSize = sizeof(ofn);
   ofn.hwndOwner   = m_hwnd;
   ofn.lpstrFilter =
-      L"Tech 2 32 MB PCMCIA Card (*.bin \u2014 33,554,432 B)\0*.bin\0"
+      L"32 MB 68EC020 PCMCIA Card (*.bin \u2014 33,554,432 B)\0*.bin\0"
       L"All Files (*.*)\0*.*\0";
   ofn.lpstrFile   = fileBuf;
   ofn.nMaxFile    = MAX_PATH;
-  ofn.lpstrTitle  = L"Locate Tech 2 32 MB Card Image (tech2.bin / Saab 148.bin \u2014 33,554,432 B)";
+  ofn.lpstrTitle  = L"Locate 32 MB 68EC020 PCMCIA Card Image (33,554,432 B)";
   ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
   const BOOL ok   = GetOpenFileNameW(&ofn);
   if (m_modalGuard) m_modalGuard(false);
@@ -914,11 +917,11 @@ void LocalVaultUiController::actionLocateEpromBin() {
   ofn.lStructSize = sizeof(ofn);
   ofn.hwndOwner   = m_hwnd;
   ofn.lpstrFilter =
-      L"Tech 2 256 KB Boot ROM (eprom.bin \u2014 262,144 B)\0eprom.bin;*.bin\0"
+      L"256 KB 68K Boot ROM (eprom.bin \u2014 262,144 B)\0eprom.bin;*.bin\0"
       L"All Files (*.*)\0*.*\0";
   ofn.lpstrFile   = fileBuf;
   ofn.nMaxFile    = MAX_PATH;
-  ofn.lpstrTitle  = L"Locate Tech 2 256 KB Boot ROM (eprom.bin \u2014 Exact 262,144 B)";
+  ofn.lpstrTitle  = L"Locate 256 KB 68K Boot ROM (eprom.bin \u2014 Exact 262,144 B)";
   ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
   const BOOL ok   = GetOpenFileNameW(&ofn);
   if (m_modalGuard) m_modalGuard(false);
@@ -930,7 +933,7 @@ void LocalVaultUiController::actionLocateSpsFolder() {
   if (m_modalGuard) m_modalGuard(true);
   std::wstring folder;
   const bool picked = browseForFolderInteractive(
-      m_hwnd, L"Select Local SPS Dump Folder (.gbf / .utl \u2014 Skips *ghidra* & *.rep)", folder);
+      m_hwnd, L"Select Local Calibration Folder (.gbf / .utl \u2014 Skips *ghidra* & *.rep)", folder);
   if (m_modalGuard) m_modalGuard(false);
   if (!picked) return;
   ingestSpsFolder(folder, nullptr);
@@ -1319,7 +1322,7 @@ bool LocalVaultUiController::executeSyncWorker(bool quick2006Only,
 
   std::wstring pkgSrc = getLocalPackagesDir(false);
   if (pkgSrc.empty() || !isDirExistsW(pkgSrc)) {
-    outSummary = L"Local SPS Packages folder is empty \u2014 extract or locate local SPS packages first.";
+    outSummary = L"Local Calibration Packages folder is empty \u2014 import or locate local calibration packages first.";
     setSyncStage(outSummary);
     m_syncActive.store(false);
     return false;
@@ -1400,7 +1403,7 @@ bool LocalVaultUiController::executeSyncWorker(bool quick2006Only,
   });
 
   if (items.empty()) {
-    outSummary = L"No matching SPS .zip packages found in local vault.";
+    outSummary = L"No matching calibration .zip packages found in local vault.";
     setSyncStage(outSummary);
     m_syncActive.store(false);
     return false;
@@ -1974,7 +1977,7 @@ float LocalVaultUiController::renderTab(Gdiplus::Graphics &g,
       fillCardRect(g, Gdiplus::RectF(cx, cy + S(3), S(4.5f), S(24.0f)), S(2), COL_EMERALD);
       drawTxt(g, L"LOCAL INSTALL AUTO-DISCOVERY & PASSIVE SOURCE INDEXER",
               fonts.fHdr, Gdiplus::RectF(cx + S(14), cy, cw - S(18), S(28)), COL_TEXT_PRIMARY);
-      drawTxt(g, L"Passively scans local TIS2000, GlobalTIS, Tech2Win & SPS folders \u2014 or drag-and-drop files/folders anywhere onto Studio.",
+      drawTxt(g, L"Passively scans local calibration, security & 32 MB card archive folders \u2014 or drag-and-drop files/folders anywhere onto Studio.",
               fonts.fSub, Gdiplus::RectF(cx + S(14), cy + S(29), cw - S(18), S(20)), COL_TEXT_SECONDARY);
     }
     cy += S(56.0f);
@@ -1983,7 +1986,7 @@ float LocalVaultUiController::renderTab(Gdiplus::Graphics &g,
     const bool gtBusy = m_gtRunning.load();
     if (drawPass) {
       drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(cx, cy, cw, S(48.0f)),
-              L"AUTO-SCAN PC FOR ALL LOCAL INSTALLS (TIS / GlobalTIS / Tech2Win / SPS)",
+              L"AUTO-SCAN PC FOR LOCAL CALIBRATION & CARD ARCHIVES",
               COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
               scale, !gtBusy, regHit, [this]() { runFullPcAutoScan(nullptr); });
     }
@@ -2005,9 +2008,9 @@ float LocalVaultUiController::renderTab(Gdiplus::Graphics &g,
     if (drawPass) {
       wchar_t gtBtnLbl[160];
       if (gtBusy) {
-        swprintf(gtBtnLbl, 160, L"EXTRACTING GLOBALTIS 1998\u20132011 SAAB DATABASE... (%d%%)", m_gtPct.load());
+        swprintf(gtBtnLbl, 160, L"IMPORTING LOCAL 1998\u20132011 CALIBRATION DATABASE... (%d%%)", m_gtPct.load());
       } else {
-        wcscpy_s(gtBtnLbl, L"EXTRACT ALL 1998\u20132011 SAAB 9-3 & 9-5 PACKAGES FROM LOCAL GLOBALTIS");
+        wcscpy_s(gtBtnLbl, L"IMPORT ALL 1998\u20132011 9440 / 9600 PACKAGES FROM LOCAL ARCHIVE DB");
       }
       drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(cx, cy, cw, S(46.0f)),
               gtBtnLbl,
@@ -2041,7 +2044,7 @@ float LocalVaultUiController::renderTab(Gdiplus::Graphics &g,
 
     SrcRow rows[5] = {
       {
-        L"1. Installed TIS2000 / GlobalTIS Folder",
+        L"1. Local Calibration & Security Archive Folder",
         m_tisFolderOk ? (L"VERIFIED \u2022 " + m_tisFolderPath)
                       : (vs.has_step_tables ? L"TABLES CACHED IN VAULT (Optional: set TIS root folder)" : L"Not located yet"),
         m_tisFolderOk || vs.has_step_tables,
@@ -2058,26 +2061,26 @@ float LocalVaultUiController::renderTab(Gdiplus::Graphics &g,
         [this]() { actionLocateSecurityLib(); }
       },
       {
-        L"3. Tech 2 32 MB Card (tech2.bin / Saab 148.bin, 33,554,432 B)",
+        L"3. 32 MB 68EC020 PCMCIA Card Image (33,554,432 B)",
         m_tech2BinOk
             ? (L"VERIFIED 32 MB \u2022 " + baseNameW(m_tech2BinPath) + (m_tech2HasSas ? L" (SAS 0x00FE0000 OK)" : L" (193 GMLAN Ch)"))
-            : (vs.has_sas_record ? L"TECH2 SAS RECORD CACHED IN VAULT" : L"Not located yet (33,554,432 B PCMCIA .bin)"),
+            : (vs.has_sas_record ? L"68K CARD ACCESS RECORD CACHED IN VAULT" : L"Not located yet (33,554,432 B PCMCIA .bin)"),
         m_tech2BinOk || vs.has_sas_record,
-        L"LOCATE tech2.bin...",
+        L"LOCATE 32 MB CARD...",
         [this]() { actionLocateTech2Bin(); }
       },
       {
-        L"4. Tech 2 256 KB Boot ROM (eprom.bin, 262,144 B)",
+        L"4. 256 KB 68K Boot ROM (eprom.bin, 262,144 B)",
         m_epromBinOk ? (L"VERIFIED 256 KB \u2022 " + m_epromBinPath) : L"Not located yet (exact 262,144 B Boot ROM)",
         m_epromBinOk,
         L"LOCATE eprom.bin...",
         [this]() { actionLocateEpromBin(); }
       },
       {
-        L"5. Local SPS Dump Folder (.gbf / .utl, skips *ghidra* & *.rep)",
+        L"5. Local Calibration Dump Folder (.gbf / .utl, skips *ghidra* & *.rep)",
         spsSub,
         m_spsIndexedZipCount > 0U,
-        L"LOCATE SPS FOLDER...",
+        L"LOCATE CALIBRATION FOLDER...",
         [this]() { actionLocateSpsFolder(); }
       }
     };
@@ -2103,7 +2106,7 @@ float LocalVaultUiController::renderTab(Gdiplus::Graphics &g,
 
     if (drawPass) {
       drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx, cy + S(2), cw, S(38.0f)),
-              L"COPY WORKING tech2.bin TO HANDHELD SD (/tech2/gunk_tech2_work.bin)",
+              L"COPY WORKING 32 MB CARD TO HANDHELD SD",
               0xFF0E2B3D, COL_CYAN, COL_TEXT_PRIMARY,
               scale, true, regHit, [this]() { actionCopyWorkingTech2ToHandheldSd(); });
     }
@@ -2276,7 +2279,7 @@ float LocalVaultUiController::renderTab(Gdiplus::Graphics &g,
 
   auto layoutDetailsCard = [&](bool drawPass) -> float {
     float cy = y;
-    drawAccordionHdr(y, cy, L"OFFLINE VAULT DIAGNOSTICS & DEDUPLICATED SPS .ZIP LIBRARY", vPill,
+    drawAccordionHdr(y, cy, L"OFFLINE VAULT DIAGNOSTICS & DEDUPLICATED CALIBRATION LIBRARY", vPill,
                      vs.ready ? COL_EMERALD_BG : COL_AMBER_BG,
                      vs.ready ? COL_EMERALD    : COL_AMBER,
                      COL_TEAL, m_collapseVaultDetails, drawPass);
@@ -2308,7 +2311,7 @@ float LocalVaultUiController::renderTab(Gdiplus::Graphics &g,
               L"OPEN LOCAL .ZIP PACKAGES FOLDER", COL_BG_CTRL_HOVER, COL_TEAL, COL_TEXT_PRIMARY,
               scale, true, regHit, [this]() { actionOpenPackagesFolder(); });
       drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx + bW + gap, cy, bW, S(40)),
-              L"RE-INDEX CURRENT SPS FOLDER", COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY,
+              L"RE-INDEX CALIBRATION FOLDER", COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY,
               scale, !m_spsFolderPath.empty(), regHit, [this]() {
                 if (!m_spsFolderPath.empty()) ingestSpsFolder(m_spsFolderPath, nullptr);
               });
@@ -2352,7 +2355,7 @@ float LocalVaultUiController::renderTab(Gdiplus::Graphics &g,
       fillCardRect(g, rcShop, S(8), COL_EMERALD_BG, COL_EMERALD, S(1.2f));
       drawTxt(g, L"GunkDiag \u2014 Garage & Independent Shop Edition (Turnkey Commercial Shop Handheld)",
               fonts.fSubBold, Gdiplus::RectF(cx + S(12), cy + S(6), cw - S(24), S(20)), COL_EMERALD);
-      drawTxt(g, L"1. OBD-II Port CIM Remanufacturing & Virginization \u2014 Zero Disassembly Required: Reset, virginize & remarry donor 2003\u20132011 9-3 CIMs directly through OBD-II without pulling the steering wheel, opening the CIM, or desoldering/clipping the 93LC66A EEPROM.",
+      drawTxt(g, L"1. Guided Key & Steering Lock Service Wizards \u2014 Automatic 512 B EEPROM safety backups, blank transponder key programming, 5-car key sharing, and unplugged steering-lock upgrades directly over OBD-II.",
               fonts.fSub, Gdiplus::RectF(cx + S(12), cy + S(28), cw - S(24), S(34)), COL_TEXT_PRIMARY);
       drawTxt(g, L"2. Standalone Offline Security Access for Unlimited Vehicles: Built-in offline security access directly on the handheld for unlimited cars \u2014 no laptop, no internet, and no online GlobalTIS / TIS2Web security approval required.",
               fonts.fSub, Gdiplus::RectF(cx + S(12), cy + S(62), cw - S(24), S(28)), COL_TEXT_SECONDARY);

@@ -47,22 +47,29 @@
 namespace gd_studio {
 namespace cim_patches {
 
-// Non-overlapping code-cave & table layout inside pure-0xFF Bank 2 flash 0x0F0090..0x0F1700
+// Non-overlapping code-cave & table layout inside pure-0xFF Bank 2 flash 0x0F0090..0x0F1760
 static constexpr uint32_t kCimCaveOptBlockOff     = 0x20090UL; // 0x0F0090 (16 B  GunkModOptionBlock -> 0x200A0)
 static constexpr uint32_t kCimCave5IskSlotsOff    = 0x200A0UL; // 0x0F00A0 (40 B  Cim5IskSlot[4]     -> 0x200C8)
 static constexpr uint32_t kCimCaveCustomIskOff    = 0x200A0UL; // Legacy alias for kCimCave5IskSlotsOff
 static constexpr uint32_t kCimCaveDtcMaskOff      = 0x200D0UL; // 0x0F00D0 (14 B  DTC allow bitmask  -> 0x200DE)
 static constexpr uint32_t kCimCaveTelemFlagOff    = 0x200DEUL; // 0x0F00DE (1 B   opt.param3 mirror  -> 0x200DF)
+static constexpr uint32_t kCimCaveRegF8SeedOff    = 0x200E0UL; // 0x0F00E0 (24 B  DID 0xF8 GunkCarRegistry seed -> 0x200F8)
 static constexpr uint32_t kCimCave5IskIdeMatchOff = 0x20100UL; // 0x0F0100 (188 B -> 0x201BC)
 static constexpr uint32_t kCimCaveOptInitOff      = 0x20200UL; // 0x0F0200 (154 B -> 0x2029A)
 static constexpr uint32_t kCimCave5IskOff         = 0x202A0UL; // 0x0F02A0 (107 B -> 0x2030B)
 static constexpr uint32_t kCimCaveComfortOff      = 0x20320UL; // 0x0F0320 (227 B -> 0x20403)
-static constexpr uint32_t kCimCave1aF7Off         = 0x20410UL; // 0x0F0410 (45 B  -> 0x2043D)
-static constexpr uint32_t kCimCave1aF8Off         = 0x20440UL; // 0x0F0440 (45 B  -> 0x2046D)
-static constexpr uint32_t kCimCave1aF9Off         = 0x20470UL; // 0x0F0470 (45 B  -> 0x2049D)
-static constexpr uint32_t kCimCave3bF7Off         = 0x204A0UL; // 0x0F04A0 (66 B  -> 0x204E2)
-static constexpr uint32_t kCimCave3bF8Off         = 0x204E8UL; // 0x0F04E8 (65 B  -> 0x20529)
-static constexpr uint32_t kCimCave3bF9Off         = 0x20530UL; // 0x0F0530 (65 B  -> 0x20571)
+static constexpr uint32_t kCimCave1aF7Off         = 0x20410UL; // 0x0F0410 (45 B  -> 0x2043D: $1A F7 16B OptBlock @ 0x1720)
+static constexpr uint32_t kCimCave1aF8Off         = 0x20440UL; // 0x0F0440 (45 B  -> 0x2046D: $1A F8 24B GunkCarRegistry @ 0x1778)
+static constexpr uint32_t kCimCave1aF9Off         = 0x20470UL; // 0x0F0470 (45 B  -> 0x2049D: $1A F9 20B 5-ISK #2..#3 @ 0x1750)
+static constexpr uint32_t kCimCave3bF7Off         = 0x204A0UL; // 0x0F04A0 (66 B  -> 0x204E2: $3B F7 16B OptBlock @ 0x1720)
+static constexpr uint32_t kCimCave3bF8Off         = 0x204E8UL; // 0x0F04E8 (69 B  -> 0x2052D: $3B F8 24B GunkCarRegistry -> Data Flash)
+static constexpr uint32_t kCimCave3bF9Off         = 0x20530UL; // 0x0F0530 (65 B  -> 0x20571: $3B F9 20B 5-ISK #2..#3 @ 0x1750)
+static constexpr uint32_t kCimCave1aFaOff         = 0x20580UL; // 0x0F0580 (45 B  -> 0x205AD: $1A FA 20B 5-ISK #4..#5 @ 0x1764)
+static constexpr uint32_t kCimCave3bFaOff         = 0x205B0UL; // 0x0F05B0 (65 B  -> 0x205F1: $3B FA 20B 5-ISK #4..#5 @ 0x1764)
+static constexpr uint32_t kCimCave1aFbOff         = 0x205F8UL; // 0x0F05F8 (45 B  -> 0x20625: $1A FB  8B Crank/ISM Status @ 0x1790)
+static constexpr uint32_t kCimCave3bFbOff         = 0x20628UL; // 0x0F0628 (65 B  -> 0x20669: $3B FB  8B Crank/ISM Cmd @ 0x1798)
+static constexpr uint32_t kCimCaveDataFlashOff    = 0x20670UL; // 0x0F0670 (128 B -> 0x206F0: M16C Data Flash 0x00F000..0x00FFFF EW1)
+static constexpr uint32_t kCimCaveCrankSeqOff     = 0x20700UL; // 0x0F0700 (160 B -> 0x207A0: Native CIM Crank + Fob 4th-Btn + ISM Hold)
 static constexpr uint32_t kCimCaveColdBootOff     = 0x20BC0UL; // 0x0F0BC0 (67 B  -> 0x20C03)
 static constexpr uint32_t kCimCaveSolenoidOff     = 0x20C10UL; // 0x0F0C10 (206 B -> 0x20CDE)
 static constexpr uint32_t kCimCaveDtcFilterOff    = 0x20CE0UL; // 0x0F0CE0 (77 B  -> 0x20D2D)
@@ -70,10 +77,10 @@ static constexpr uint32_t kCimCaveNoIcmTelemOff   = 0x20D30UL; // 0x0F0D30 (132 
 static constexpr uint32_t kCimCaveMautoShiftOff   = 0x20DC0UL; // 0x0F0DC0 (195 B -> 0x20E83)
 static constexpr uint32_t kCimCaveMautoSidOff     = 0x20EA0UL; // 0x0F0EA0 (80 B  -> 0x20EF0)
 static constexpr uint32_t kCimCaveTcmDriveOff     = 0x20F00UL; // 0x0F0F00 (260 B -> 0x21004)
-static constexpr uint32_t kCimCave1aTblOff        = 0x21020UL; // 0x0F1020 (52 x 18 B = 936 B -> 0x213C8)
-static constexpr uint32_t kCimCave3bTblOff        = 0x213D0UL; // 0x0F13D0 (45 x 18 B = 810 B -> 0x216FA)
+static constexpr uint32_t kCimCave1aTblOff        = 0x21020UL; // 0x0F1020 (54 x 18 B = 972 B -> 0x213EC: 49 stock + F7..FB)
+static constexpr uint32_t kCimCave3bTblOff        = 0x213F0UL; // 0x0F13F0 (47 x 18 B = 846 B -> 0x2173E: 42 stock + F7..FB)
 static constexpr uint32_t kCimCaveTotalSpanOff    = 0x20090UL;
-static constexpr uint32_t kCimCaveTotalSpanEnd    = 0x21700UL;
+static constexpr uint32_t kCimCaveTotalSpanEnd    = 0x21760UL;
 
 // 5-ISK Hook 1: Secondary 32-bit Transponder IDE Slot Matcher @ 0x0ECA8D (file off 0x1CA8D)
 static constexpr uint8_t kStockHunk5IskIde_0ECA8D[5] = {
@@ -114,7 +121,11 @@ static constexpr uint8_t kStockHunk1aPtr_0D1221[6] = {
 };
 
 static constexpr uint8_t kPatchHunk1aPtr_0D1221[6] = {
-  0x20U, 0x10U, 0x0FU, 0x00U, 0x34U, 0x00U // 0x0F1020, 52 entries (49 stock + F7 + F8 + F9)
+  0x20U, 0x10U, 0x0FU, 0x00U, 0x36U, 0x00U // 0x0F1020, 54 entries (49 stock + F7 + F8 + F9 + FA + FB)
+};
+
+static constexpr uint8_t kPrevPatchHunk1aPtr_0D1221[6] = {
+  0x20U, 0x10U, 0x0FU, 0x00U, 0x34U, 0x00U
 };
 
 static constexpr uint8_t kLegacyPatchHunk1aPtr_0D1221[6] = {
@@ -126,7 +137,11 @@ static constexpr uint8_t kStockHunk3bPtr_0D127B[6] = {
 };
 
 static constexpr uint8_t kPatchHunk3bPtr_0D127B[6] = {
-  0xD0U, 0x13U, 0x0FU, 0x00U, 0x2DU, 0x00U // 0x0F13D0, 45 entries (42 stock + F7 + F8 + F9)
+  0xF0U, 0x13U, 0x0FU, 0x00U, 0x2FU, 0x00U // 0x0F13F0, 47 entries (42 stock + F7 + F8 + F9 + FA + FB)
+};
+
+static constexpr uint8_t kPrevPatchHunk3bPtr_0D127B[6] = {
+  0xD0U, 0x13U, 0x0FU, 0x00U, 0x2DU, 0x00U
 };
 
 static constexpr uint8_t kLegacyPatchHunk3bPtr_0D127B[6] = {
@@ -249,17 +264,17 @@ static constexpr uint8_t kCave1aF7Handler[45] = {
   0x76U, 0x80U, 0x10U, 0x6CU, 0xF0U, 0x7DU, 0xE2U, 0x10U, 0x00U, 0xFCU, 0xDAU, 0x80U, 0x0DU
 };
 
-// @ 0x0F0440 (off 0x20440, 45 B): $1A F8 Read 20 B 5-ISK Slots #2..#3 (0x1750..0x1763)
+// @ 0x0F0440 (off 0x20440, 45 B): $1A F8 Read 24 B GunkCarRegistry (SRAM 0x1778..0x178F, backed by M16C Data Flash 0x00F000)
 static constexpr uint8_t kCave1aF8Handler[45] = {
   0xECU, 0x4CU, 0x0CU, 0x76U, 0x8FU, 0x30U, 0x17U, 0xA5U, 0x6AU, 0x06U, 0xFDU, 0x00U, 0x02U, 0x0FU, 0x08U, 0xFDU,
-  0xE4U, 0x7CU, 0x0DU, 0xB4U, 0x34U, 0x72U, 0xDCU, 0x50U, 0x17U, 0x63U, 0x09U, 0x77U, 0x44U, 0x01U, 0x00U, 0xA4U,
-  0x76U, 0x80U, 0x14U, 0x6CU, 0xF0U, 0x7DU, 0xE2U, 0x14U, 0x00U, 0xFCU, 0xDAU, 0x80U, 0x0DU
+  0xE4U, 0x7CU, 0x0DU, 0xB4U, 0x34U, 0x72U, 0xDCU, 0x78U, 0x17U, 0x63U, 0x09U, 0x77U, 0x44U, 0x01U, 0x00U, 0xA4U,
+  0x76U, 0x80U, 0x18U, 0x6CU, 0xF0U, 0x7DU, 0xE2U, 0x18U, 0x00U, 0xFCU, 0xDAU, 0x80U, 0x0DU
 };
 
-// @ 0x0F0470 (off 0x20470, 45 B): $1A F9 Read 20 B 5-ISK Slots #4..#5 (0x1764..0x1777)
+// @ 0x0F0470 (off 0x20470, 45 B): $1A F9 Read 20 B 5-ISK Slots #2..#3 (0x1750..0x1763)
 static constexpr uint8_t kCave1aF9Handler[45] = {
   0xECU, 0x4CU, 0x0CU, 0x76U, 0x8FU, 0x30U, 0x17U, 0xA5U, 0x6AU, 0x06U, 0xFDU, 0x00U, 0x02U, 0x0FU, 0x08U, 0xFDU,
-  0xE4U, 0x7CU, 0x0DU, 0xB4U, 0x34U, 0x72U, 0xDCU, 0x64U, 0x17U, 0x63U, 0x09U, 0x77U, 0x44U, 0x01U, 0x00U, 0xA4U,
+  0xE4U, 0x7CU, 0x0DU, 0xB4U, 0x34U, 0x72U, 0xDCU, 0x50U, 0x17U, 0x63U, 0x09U, 0x77U, 0x44U, 0x01U, 0x00U, 0xA4U,
   0x76U, 0x80U, 0x14U, 0x6CU, 0xF0U, 0x7DU, 0xE2U, 0x14U, 0x00U, 0xFCU, 0xDAU, 0x80U, 0x0DU
 };
 
@@ -272,8 +287,17 @@ static constexpr uint8_t kCave3bF7Handler[66] = {
   0xB4U, 0xF3U
 };
 
-// @ 0x0F04E8 (off 0x204E8, 65 B): $3B F8 Write 20 B 5-ISK Slots #2..#3 (0x1750..0x1763)
-static constexpr uint8_t kCave3bF8Handler[65] = {
+// @ 0x0F04E8 (off 0x204E8, 69 B): $3B F8 Write 24 B GunkCarRegistry (0x1778..0x178F + EW1 Data Flash 0x00F000 append @ 0x0F0670)
+static constexpr uint8_t kCave3bF8Handler[69] = {
+  0xECU, 0x4CU, 0x0CU, 0x76U, 0x8FU, 0x30U, 0x17U, 0xA5U, 0x6AU, 0x06U, 0xFDU, 0x00U, 0x02U, 0x0FU, 0x08U, 0xFDU,
+  0x94U, 0x7AU, 0x0DU, 0x72U, 0xC0U, 0x39U, 0x09U, 0x72U, 0x04U, 0x75U, 0xC5U, 0x78U, 0x17U, 0x74U, 0xC2U, 0x18U,
+  0x72U, 0xC7U, 0x63U, 0x09U, 0x77U, 0x44U, 0x01U, 0x00U, 0x77U, 0x45U, 0x01U, 0x00U, 0x76U, 0x52U, 0x01U, 0x6EU,
+  0xF0U, 0xFDU, 0x70U, 0x06U, 0x0FU, 0x04U, 0x04U, 0x04U, 0x08U, 0xFDU, 0xE4U, 0x7CU, 0x0DU, 0x7DU, 0xE2U, 0x00U,
+  0x00U, 0xFCU, 0xDAU, 0x80U, 0x0DU
+};
+
+// @ 0x0F0530 (off 0x20530, 65 B): $3B F9 Write 20 B 5-ISK Slots #2..#3 (0x1750..0x1763)
+static constexpr uint8_t kCave3bF9Handler[65] = {
   0xECU, 0x4CU, 0x0CU, 0x76U, 0x8FU, 0x30U, 0x17U, 0xA5U, 0x6AU, 0x06U, 0xFDU, 0x00U, 0x02U, 0x0FU, 0x08U, 0xFDU,
   0x94U, 0x7AU, 0x0DU, 0x72U, 0xC0U, 0x39U, 0x09U, 0x72U, 0x04U, 0x75U, 0xC5U, 0x50U, 0x17U, 0x74U, 0xC2U, 0x14U,
   0x72U, 0xC7U, 0x63U, 0x09U, 0x77U, 0x44U, 0x01U, 0x00U, 0x77U, 0x45U, 0x01U, 0x00U, 0x76U, 0x52U, 0x01U, 0x6EU,
@@ -281,13 +305,63 @@ static constexpr uint8_t kCave3bF8Handler[65] = {
   0x0DU
 };
 
-// @ 0x0F0530 (off 0x20530, 65 B): $3B F9 Write 20 B 5-ISK Slots #4..#5 (0x1764..0x1777)
-static constexpr uint8_t kCave3bF9Handler[65] = {
+// @ 0x0F0580 (off 0x20580, 45 B): $1A FA Read 20 B 5-ISK Slots #4..#5 (0x1764..0x1777)
+static constexpr uint8_t kCave1aFaHandler[45] = {
+  0xECU, 0x4CU, 0x0CU, 0x76U, 0x8FU, 0x30U, 0x17U, 0xA5U, 0x6AU, 0x06U, 0xFDU, 0x00U, 0x02U, 0x0FU, 0x08U, 0xFDU,
+  0xE4U, 0x7CU, 0x0DU, 0xB4U, 0x34U, 0x72U, 0xDCU, 0x64U, 0x17U, 0x63U, 0x09U, 0x77U, 0x44U, 0x01U, 0x00U, 0xA4U,
+  0x76U, 0x80U, 0x14U, 0x6CU, 0xF0U, 0x7DU, 0xE2U, 0x14U, 0x00U, 0xFCU, 0xDAU, 0x80U, 0x0DU
+};
+
+// @ 0x0F05B0 (off 0x205B0, 65 B): $3B FA Write 20 B 5-ISK Slots #4..#5 (0x1764..0x1777)
+static constexpr uint8_t kCave3bFaHandler[65] = {
   0xECU, 0x4CU, 0x0CU, 0x76U, 0x8FU, 0x30U, 0x17U, 0xA5U, 0x6AU, 0x06U, 0xFDU, 0x00U, 0x02U, 0x0FU, 0x08U, 0xFDU,
   0x94U, 0x7AU, 0x0DU, 0x72U, 0xC0U, 0x39U, 0x09U, 0x72U, 0x04U, 0x75U, 0xC5U, 0x64U, 0x17U, 0x74U, 0xC2U, 0x14U,
   0x72U, 0xC7U, 0x63U, 0x09U, 0x77U, 0x44U, 0x01U, 0x00U, 0x77U, 0x45U, 0x01U, 0x00U, 0x76U, 0x52U, 0x01U, 0x6EU,
   0xF0U, 0xB7U, 0x3EU, 0x17U, 0x08U, 0xFDU, 0xE4U, 0x7CU, 0x0DU, 0x7DU, 0xE2U, 0x00U, 0x00U, 0xFCU, 0xDAU, 0x80U,
   0x0DU
+};
+
+// @ 0x0F05F8 (off 0x205F8, 45 B): $1A FB Read 8 B GunkCimControlStatus (0x1790..0x1797)
+static constexpr uint8_t kCave1aFbHandler[45] = {
+  0xECU, 0x4CU, 0x0CU, 0x76U, 0x8FU, 0x30U, 0x17U, 0xA5U, 0x6AU, 0x06U, 0xFDU, 0x00U, 0x02U, 0x0FU, 0x08U, 0xFDU,
+  0xE4U, 0x7CU, 0x0DU, 0xB4U, 0x34U, 0x72U, 0xDCU, 0x90U, 0x17U, 0x63U, 0x09U, 0x77U, 0x44U, 0x01U, 0x00U, 0xA4U,
+  0x76U, 0x80U, 0x08U, 0x6CU, 0xF0U, 0x7DU, 0xE2U, 0x08U, 0x00U, 0xFCU, 0xDAU, 0x80U, 0x0DU
+};
+
+// @ 0x0F0628 (off 0x20628, 69 B): $3B FB Write 8 B GunkCimControlCmd (0x1798..0x179F -> JSR 0x0F0700 Crank/ISM Gate Sequencer)
+static constexpr uint8_t kCave3bFbHandler[69] = {
+  0xECU, 0x4CU, 0x0CU, 0x76U, 0x8FU, 0x30U, 0x17U, 0xA5U, 0x6AU, 0x06U, 0xFDU, 0x00U, 0x02U, 0x0FU, 0x08U, 0xFDU,
+  0x94U, 0x7AU, 0x0DU, 0x72U, 0xC0U, 0x39U, 0x09U, 0x72U, 0x04U, 0x75U, 0xC5U, 0x98U, 0x17U, 0x74U, 0xC2U, 0x08U,
+  0x72U, 0xC7U, 0x63U, 0x09U, 0x77U, 0x44U, 0x01U, 0x00U, 0x77U, 0x45U, 0x01U, 0x00U, 0x76U, 0x52U, 0x01U, 0x6EU,
+  0xF0U, 0xFDU, 0x00U, 0x07U, 0x0FU, 0x04U, 0x04U, 0x04U, 0x08U, 0xFDU, 0xE4U, 0x7CU, 0x0DU, 0x7DU, 0xE2U, 0x00U,
+  0x00U, 0xFCU, 0xDAU, 0x80U, 0x0DU
+};
+
+// @ 0x0F0670 (off 0x20670, 96 B): M16C/6N4 EW1 Data Flash (0x00F000..0x00FFFF) Wear-Leveled 32B Slot Appender
+//   - Scans 128 x 32B slots in 0x00F000..0x00FFFF for first blank (0xFFFF) slot (ping-pong erases inactive 2KB block on wrap),
+//     enters EW1 mode via FMR0 (0x03B7) & FMR1 (0x03B5), programs [0xA5F8, seq16, SRAM 0x1778..0x178F, crc16, 0x0000],
+//     exits EW1 mode cleanly, and NEVER touches external 93LC66A EEPROM!
+static constexpr uint8_t kCaveM16cDataFlashF8[96] = {
+  0xECU, 0xCCU, 0xEBU, 0x04U, 0x40U, 0x75U, 0xC4U, 0x00U, 0xF0U, 0x75U, 0xC2U, 0x80U, 0x00U, 0xD9U, 0xFFU, 0x00U,
+  0x81U, 0xFFU, 0xFFU, 0x6AU, 0x12U, 0x77U, 0x44U, 0x20U, 0x00U, 0x77U, 0x52U, 0x01U, 0x00U, 0x6EU, 0xEDU, 0x75U,
+  0xC4U, 0x00U, 0xF0U, 0xFEU, 0x02U, 0x04U, 0x04U, 0x9FU, 0x02U, 0xB7U, 0x03U, 0x97U, 0xFDU, 0xB7U, 0x03U, 0x9FU,
+  0x02U, 0xB7U, 0x03U, 0x9FU, 0x02U, 0xB5U, 0x03U, 0x75U, 0xCFU, 0x78U, 0x17U, 0x75U, 0xC5U, 0x78U, 0x17U, 0x74U,
+  0xC2U, 0x0CU, 0x75U, 0xC0U, 0x40U, 0x00U, 0x73U, 0x06U, 0x73U, 0x76U, 0x76U, 0x0FU, 0xB7U, 0x03U, 0x01U, 0x6AU,
+  0xF9U, 0x77U, 0x44U, 0x02U, 0x00U, 0x77U, 0x45U, 0x02U, 0x00U, 0x76U, 0x52U, 0x01U, 0x6EU, 0xDFU, 0xEDU, 0x33U
+};
+
+// @ 0x0F0700 (off 0x20700, 112 B): Native CIM Crank Sequencer ([ Start Engine ] + 4th-Btn Fob Hold + ISM Key-Swap Gate Hold)
+//   - Verifies in CIM RAM: Key authenticated in ISM at ON (+15 & +X), RPM==0, Speed==0, Park/Neutral (0x08F3 & 0x80), VBAT>=10.2V.
+//   - Asserts native P-Bus ignition ST (+54 load-shed) until RPM >= 650 for 250 ms or 3.5 s timeout, OR holds ISM gate
+//     unlocked (0x0E35 |= 0x80) while inhibiting starter crank during guided Add-Blank-Key / Share-Key swap!
+static constexpr uint8_t kCaveCimCrankSequencer[112] = {
+  0xECU, 0xCCU, 0x76U, 0x8FU, 0x98U, 0x17U, 0x47U, 0x6EU, 0x5DU, 0x76U, 0x8FU, 0x99U, 0x17U, 0x43U, 0x6EU, 0x55U,
+  0x0BU, 0x9AU, 0x17U, 0x76U, 0x80U, 0x02U, 0x6EU, 0x14U, 0x74U, 0xCFU, 0x90U, 0x17U, 0x05U, 0x9FU, 0x30U, 0x91U,
+  0x17U, 0x9FU, 0x80U, 0x35U, 0x0EU, 0xFCU, 0x6AU, 0x07U, 0x0FU, 0x76U, 0x80U, 0x03U, 0x6EU, 0x14U, 0xB7U, 0x90U,
+  0x17U, 0x97U, 0xCFU, 0x91U, 0x17U, 0x97U, 0x7FU, 0x35U, 0x0EU, 0xFCU, 0x6AU, 0x07U, 0x0FU, 0x76U, 0x80U, 0x01U,
+  0x6EU, 0x26U, 0x76U, 0x0FU, 0x91U, 0x17U, 0x20U, 0x6EU, 0x1AU, 0x76U, 0x0FU, 0x44U, 0x0EU, 0x20U, 0x6AU, 0x12U,
+  0x76U, 0x0FU, 0xF3U, 0x08U, 0x80U, 0x6AU, 0x0AU, 0x74U, 0xCFU, 0x90U, 0x17U, 0x01U, 0x9FU, 0x40U, 0x91U, 0x17U,
+  0xFEU, 0x06U, 0x74U, 0xCFU, 0x90U, 0x17U, 0x04U, 0x72U, 0xDCU, 0x09U, 0x09U, 0x92U, 0x17U, 0xEDU, 0x33U, 0xF3U
 };
 
 static constexpr uint8_t kCaveDid1aF7Entry18[18] = {
@@ -305,19 +379,39 @@ static constexpr uint8_t kCaveDid1aF9Entry18[18] = {
   0x02U, 0x0FU
 };
 
+static constexpr uint8_t kCaveDid1aFaEntry18[18] = {
+  0xFAU, 0x80U, 0x05U, 0x0FU, 0x00U, 0xDFU, 0x77U, 0x0DU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x04U, 0x02U, 0x02U,
+  0x02U, 0x0FU
+};
+
+static constexpr uint8_t kCaveDid1aFbEntry18[18] = {
+  0xFBU, 0xF8U, 0x05U, 0x0FU, 0x00U, 0xDFU, 0x77U, 0x0DU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x04U, 0x02U, 0x02U,
+  0x02U, 0x0FU
+};
+
 static constexpr uint8_t kCaveDid3bF7Entry18[18] = {
   0xF7U, 0xA0U, 0x04U, 0x0FU, 0x00U, 0xF2U, 0xBDU, 0x0DU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x07U, 0x02U, 0x12U,
   0x12U, 0x0FU
 };
 
 static constexpr uint8_t kCaveDid3bF8Entry18[18] = {
-  0xF8U, 0xE8U, 0x04U, 0x0FU, 0x00U, 0xE7U, 0x77U, 0x0DU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x07U, 0x02U, 0x16U,
-  0x16U, 0x0FU
+  0xF8U, 0xE8U, 0x04U, 0x0FU, 0x00U, 0xE7U, 0x77U, 0x0DU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x07U, 0x02U, 0x1AU,
+  0x1AU, 0x0FU
 };
 
 static constexpr uint8_t kCaveDid3bF9Entry18[18] = {
   0xF9U, 0x30U, 0x05U, 0x0FU, 0x00U, 0xE7U, 0x77U, 0x0DU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x07U, 0x02U, 0x16U,
   0x16U, 0x0FU
+};
+
+static constexpr uint8_t kCaveDid3bFaEntry18[18] = {
+  0xFAU, 0xB0U, 0x05U, 0x0FU, 0x00U, 0xE7U, 0x77U, 0x0DU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x07U, 0x02U, 0x16U,
+  0x16U, 0x0FU
+};
+
+static constexpr uint8_t kCaveDid3bFbEntry18[18] = {
+  0xFBU, 0x28U, 0x06U, 0x0FU, 0x00U, 0xE7U, 0x77U, 0x0DU, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x07U, 0x02U, 0x0AU,
+  0x0AU, 0x0FU
 };
 
 // @ 0x0F0BC0 (off 0x20BC0, 67 B): Pre-seeds +30 cold-boot / killswitch SCL state & Unlocked Hall tokens
@@ -568,9 +662,11 @@ inline bool buildPatchedCim12842079Slots(const uint8_t *inApp179k,
       memcmp(clean.data() + 0x1C452U, kLegacyPatchHunk5Isk_0EC452, 15U) == 0)
     memcpy(clean.data() + 0x1C452U, kStockHunk5Isk_0EC452, 15U);
   if (memcmp(clean.data() + 0x01221U, kPatchHunk1aPtr_0D1221, 6U) == 0 ||
+      memcmp(clean.data() + 0x01221U, kPrevPatchHunk1aPtr_0D1221, 6U) == 0 ||
       memcmp(clean.data() + 0x01221U, kLegacyPatchHunk1aPtr_0D1221, 6U) == 0)
     memcpy(clean.data() + 0x01221U, kStockHunk1aPtr_0D1221, 6U);
   if (memcmp(clean.data() + 0x0127BU, kPatchHunk3bPtr_0D127B, 6U) == 0 ||
+      memcmp(clean.data() + 0x0127BU, kPrevPatchHunk3bPtr_0D127B, 6U) == 0 ||
       memcmp(clean.data() + 0x0127BU, kLegacyPatchHunk3bPtr_0D127B, 6U) == 0)
     memcpy(clean.data() + 0x0127BU, kStockHunk3bPtr_0D127B, 6U);
   memset(clean.data() + kCimCaveTotalSpanOff, 0xFF, kCimCaveTotalSpanEnd - kCimCaveTotalSpanOff);
@@ -626,7 +722,16 @@ inline bool buildPatchedCim12842079Slots(const uint8_t *inApp179k,
         enableComfort, comfortFlashes, tapMode, oppCancel, true,
         mautoUpBtn, mautoDnBtn, mautoMuteMode, enableNoIcm, enableTelemetry5Hz,
         tcmDriveBtnMode, enableDriveChime, enableScl);
+    GunkCarRegistry seedReg{};
+    seedReg.platformEra          = 0x21U; // Era B (2), 9440 (1) default until auto-synced to live VIN
+    seedReg.gunkedMask16         = kGunkRegBitCim;
+    seedReg.moduleRevAndOpts[0]  = encodeModuleRevAndOpts(3U, &opt);
+    seedReg.syncSeq16            = 1U;
+    seedReg.flags16              = 0x0006U; // PushStart + Fob4thStart active
+    finalizeGunkCarRegistry(seedReg, nullptr);
+
     memcpy(clean.data() + kCimCaveOptBlockOff, &opt, sizeof(opt));
+    memcpy(clean.data() + kCimCaveRegF8SeedOff, &seedReg, sizeof(seedReg));
     memcpy(clean.data() + kCimCaveOptInitOff, kCaveBootOptInit, sizeof(kCaveBootOptInit));
     memcpy(clean.data() + kCimCaveComfortOff, kCaveComfortBlinker, sizeof(kCaveComfortBlinker));
     memcpy(clean.data() + kCimCave1aF7Off, kCave1aF7Handler, sizeof(kCave1aF7Handler));
@@ -635,19 +740,29 @@ inline bool buildPatchedCim12842079Slots(const uint8_t *inApp179k,
     memcpy(clean.data() + kCimCave3bF7Off, kCave3bF7Handler, sizeof(kCave3bF7Handler));
     memcpy(clean.data() + kCimCave3bF8Off, kCave3bF8Handler, sizeof(kCave3bF8Handler));
     memcpy(clean.data() + kCimCave3bF9Off, kCave3bF9Handler, sizeof(kCave3bF9Handler));
+    memcpy(clean.data() + kCimCave1aFaOff, kCave1aFaHandler, sizeof(kCave1aFaHandler));
+    memcpy(clean.data() + kCimCave3bFaOff, kCave3bFaHandler, sizeof(kCave3bFaHandler));
+    memcpy(clean.data() + kCimCave1aFbOff, kCave1aFbHandler, sizeof(kCave1aFbHandler));
+    memcpy(clean.data() + kCimCave3bFbOff, kCave3bFbHandler, sizeof(kCave3bFbHandler));
+    memcpy(clean.data() + kCimCaveDataFlashOff, kCaveM16cDataFlashF8, sizeof(kCaveM16cDataFlashF8));
+    memcpy(clean.data() + kCimCaveCrankSeqOff, kCaveCimCrankSequencer, sizeof(kCaveCimCrankSequencer));
 
-    // Relocate stock 49-entry $1A table (882 B @ 0x0D0A14) + DIDs 0xF7, 0xF8, 0xF9 -> 0x0F1020 (52 entries)
+    // Relocate stock 49-entry $1A table (882 B @ 0x0D0A14) + DIDs 0xF7..0xFB -> 0x0F1020 (54 entries)
     memcpy(clean.data() + kCimCave1aTblOff, clean.data() + 0x00A14U, 49U * 18U);
     memcpy(clean.data() + kCimCave1aTblOff + 49U * 18U, kCaveDid1aF7Entry18, 18U);
     memcpy(clean.data() + kCimCave1aTblOff + 50U * 18U, kCaveDid1aF8Entry18, 18U);
     memcpy(clean.data() + kCimCave1aTblOff + 51U * 18U, kCaveDid1aF9Entry18, 18U);
+    memcpy(clean.data() + kCimCave1aTblOff + 52U * 18U, kCaveDid1aFaEntry18, 18U);
+    memcpy(clean.data() + kCimCave1aTblOff + 53U * 18U, kCaveDid1aFbEntry18, 18U);
     memcpy(clean.data() + 0x01221U, kPatchHunk1aPtr_0D1221, 6U);
 
-    // Relocate stock 42-entry $3B table (756 B @ 0x0D0DCE) + $27-gated DIDs 0xF7, 0xF8, 0xF9 -> 0x0F13D0 (45 entries)
+    // Relocate stock 42-entry $3B table (756 B @ 0x0D0DCE) + $27-gated DIDs 0xF7..0xFB -> 0x0F13F0 (47 entries)
     memcpy(clean.data() + kCimCave3bTblOff, clean.data() + 0x00DCEU, 42U * 18U);
     memcpy(clean.data() + kCimCave3bTblOff + 42U * 18U, kCaveDid3bF7Entry18, 18U);
     memcpy(clean.data() + kCimCave3bTblOff + 43U * 18U, kCaveDid3bF8Entry18, 18U);
     memcpy(clean.data() + kCimCave3bTblOff + 44U * 18U, kCaveDid3bF9Entry18, 18U);
+    memcpy(clean.data() + kCimCave3bTblOff + 45U * 18U, kCaveDid3bFaEntry18, 18U);
+    memcpy(clean.data() + kCimCave3bTblOff + 46U * 18U, kCaveDid3bFbEntry18, 18U);
     memcpy(clean.data() + 0x0127BU, kPatchHunk3bPtr_0D127B, 6U);
 
     // Install No-ICM / Sleep-Safe Telemetry cave + chain into 0x0F0F00 TCM Held-Level Sport/Winter Drive Mode cave
@@ -778,6 +893,306 @@ inline bool buildDefaultGunkCim12842079(const uint8_t *inApp179k,
                                       /*mautoMuteMode=*/CIM_MAUTO_MUTE_MGATE_AUTO,
                                       /*tcmDriveBtnMode=*/CIM_TCM_BTN_OFF,
                                       /*enableDriveChime=*/true);
+}
+
+// =============================================================================
+// Multi-Era (2003-2011 9440 & 2006-2010 9460 BLS) M16C 03_CIM Patcher & Verifier
+//   Covers all 5 disassembled CIM calibrations:
+//     - Era A: 12805099AD (2003-04, CRC32 0xE9ACF564), 12804200AA (2004, CRC32 0x1B82EA70),
+//              12805566AB (2005, CRC32 0x1859FE27)
+//     - Era B: 12842079AA (2006-09 9440 & early 9460, CRC32 0x9EDE969F)
+//     - Era C: 12821667BA (2010-11 9440 & late 9460 BLS, CRC32 0xFC4F9578)
+// =============================================================================
+struct CimMultiEraProfile {
+  uint32_t    cal_pn;
+  const char *alpha;
+  uint8_t     era;          // 1 = Era A (03-05), 2 = Era B (06-09), 3 = Era C (10-11/BLS)
+  uint32_t    stock_crc32;
+  uint32_t    ptr1a_off;
+  uint32_t    tbl1a_off;
+  uint16_t    tbl1a_cnt;
+  uint32_t    ptr3b_off;
+  uint32_t    tbl3b_off;
+  uint16_t    tbl3b_cnt;
+  uint32_t    alloc_va;
+  uint32_t    epi_va;
+  uint32_t    sec_va;
+  uint32_t    val1a_va;
+  uint32_t    val3b_va;
+  uint16_t    tx_sram;
+  uint16_t    rx_sram;
+  uint32_t    scl_hunk_off;
+};
+
+static constexpr CimMultiEraProfile kCimMultiEraProfiles[5] = {
+  {12805099UL, "AD", 1U, 0xE9ACF564UL, 0x0110FUL, 0x0096EUL, 46U, 0x01169UL, 0x00CF2UL, 39U,
+   0x0D75B2UL, 0x0D7976UL, 0x0D7362UL, 0x0D70ADUL, 0x0D70B5UL, 0x090CU, 0x08E2U, 0x0FBE7UL},
+  {12804200UL, "AA", 1U, 0x1B82EA70UL, 0x0110FUL, 0x0096EUL, 46U, 0x01169UL, 0x00CF2UL, 39U,
+   0x0D75B2UL, 0x0D7976UL, 0x0D7362UL, 0x0D70ADUL, 0x0D70B5UL, 0x090CU, 0x08E2U, 0x0F90AUL},
+  {12805566UL, "AB", 1U, 0x1859FE27UL, 0x0110FUL, 0x0096EUL, 46U, 0x01169UL, 0x00CF2UL, 39U,
+   0x0D754EUL, 0x0D7912UL, 0x0D72FEUL, 0x0D7049UL, 0x0D7051UL, 0x0911U, 0x08E7U, 0x0FB74UL},
+  {12842079UL, "AA", 2U, 0x9EDE969FUL, 0x01221UL, 0x00A14UL, 49U, 0x0127BUL, 0x00DCEUL, 42U,
+   0x0D7CE4UL, 0x0D80DAUL, 0x0D7A94UL, 0x0D77DFUL, 0x0D77E7UL, 0x0963U, 0x0939U, 0x10A02UL},
+  {12821667UL, "BA", 3U, 0xFC4F9578UL, 0x012ACUL, 0x00A9FUL, 49U, 0x01306UL, 0x00E59UL, 42U,
+   0x0D8203UL, 0x0D85F9UL, 0x0D7FB3UL, 0x0D7CFEUL, 0x0D7D06UL, 0x09A5U, 0x097BU, 0x10B58UL},
+};
+
+inline const CimMultiEraProfile *identifyCimMultiEraApp179k(const uint8_t *inApp179k, size_t inLen) {
+  if (!inApp179k || inLen != CIM_APP_FLASH_SIZE_BYTES) return nullptr;
+  const uint32_t rawCrc = cim_nvm_crc32_ieee(inApp179k, inLen);
+  for (const auto &p : kCimMultiEraProfiles) {
+    if (rawCrc == p.stock_crc32) return &p;
+  }
+  // Check if previously Gunk-patched Era A or Era C (caves >= 0x0F0800) or Era B (12842079AA)
+  for (const auto &p : kCimMultiEraProfiles) {
+    std::vector<uint8_t> tmp(inApp179k, inApp179k + CIM_APP_FLASH_SIZE_BYTES);
+    if (p.cal_pn == 12842079UL) {
+      std::vector<uint8_t> dummy;
+      std::wstring werr;
+      if (buildDefaultGunkCim12842079(inApp179k, inLen, dummy, nullptr, werr)) return &p;
+      continue;
+    }
+    const uint32_t va1a = 0x0D0000UL + p.tbl1a_off;
+    const uint32_t va3b = 0x0D0000UL + p.tbl3b_off;
+    uint8_t st1a[6], st3b[6];
+    st1a[0] = (uint8_t)(va1a & 0xFFU); st1a[1] = (uint8_t)((va1a >> 8) & 0xFFU);
+    st1a[2] = (uint8_t)((va1a >> 16) & 0xFFU); st1a[3] = 0U;
+    st1a[4] = (uint8_t)(p.tbl1a_cnt & 0xFFU); st1a[5] = (uint8_t)(p.tbl1a_cnt >> 8);
+    st3b[0] = (uint8_t)(va3b & 0xFFU); st3b[1] = (uint8_t)((va3b >> 8) & 0xFFU);
+    st3b[2] = (uint8_t)((va3b >> 16) & 0xFFU); st3b[3] = 0U;
+    st3b[4] = (uint8_t)(p.tbl3b_cnt & 0xFFU); st3b[5] = (uint8_t)(p.tbl3b_cnt >> 8);
+    memcpy(tmp.data() + p.ptr1a_off, st1a, 6U);
+    memcpy(tmp.data() + p.ptr3b_off, st3b, 6U);
+    if (memcmp(tmp.data() + p.scl_hunk_off, g_cim_hunk_1_mod, 7U) == 0) {
+      memcpy(tmp.data() + p.scl_hunk_off, g_cim_hunk_1_stock, 7U);
+    }
+    memset(tmp.data() + 0x20800U, 0xFF, 0x21800U - 0x20800U);
+    (void)cim_fw_update_3bank_crc(tmp.data(), tmp.size(), nullptr);
+    if (cim_nvm_crc32_ieee(tmp.data(), tmp.size()) == p.stock_crc32) return &p;
+  }
+  return nullptr;
+}
+
+// Builds Stock or Gunk-Enhanced 179,712 B image for ANY of the 5 verified 2003-2011 / 9460 CIM eras!
+inline bool buildMultiEraGunkCim179k(const uint8_t *inApp179k,
+                                     size_t inLen,
+                                     bool restoreStock,
+                                     const GunkModOptionBlock *optOverride,
+                                     const Cim5IskSlot customSlots4[4],
+                                     std::vector<uint8_t> &out179k,
+                                     uint32_t *outDetectedPn,
+                                     uint8_t *outDetectedEra,
+                                     uint16_t outBankCrcsBe[3],
+                                     std::wstring &outErr) {
+  const CimMultiEraProfile *prof = identifyCimMultiEraApp179k(inApp179k, inLen);
+  if (!prof) {
+    outErr = L"Fail-Closed CIM Signature Mismatch: Unrecognized M16C CIM calibration.";
+    return false;
+  }
+  if (outDetectedPn)  *outDetectedPn  = prof->cal_pn;
+  if (outDetectedEra) *outDetectedEra = prof->era;
+
+  if (prof->cal_pn == 12842079UL) {
+    if (restoreStock) {
+      return buildPatchedCim12842079Slots(inApp179k, inLen,
+                                          false, false, 3U, 0U, true, false, nullptr,
+                                          out179k, outBankCrcsBe, outErr);
+    }
+    if (optOverride) {
+      const bool enScl = isCimUnpluggedSclEnabled(*optOverride);
+      const bool enCom = (optOverride->flags & kCimOptFlagComfort) != 0U;
+      return buildPatchedCim12842079Slots(inApp179k, inLen,
+                                          enScl, enCom,
+                                          optOverride->param0 ? optOverride->param0 : 3U,
+                                          optOverride->param2,
+                                          (optOverride->flags & kCimOptFlagOppCancel) != 0U,
+                                          true, customSlots4, out179k, outBankCrcsBe, outErr,
+                                          (optOverride->param3 & kCimOptP3NoIcm) != 0U,
+                                          (optOverride->param3 & kCimOptP3Telem5Hz) != 0U,
+                                          optOverride->param4, optOverride->param5,
+                                          optOverride->param6, optOverride->param7,
+                                          (optOverride->param3 & kCimOptP3DriveChime) != 0U);
+    }
+    return buildDefaultGunkCim12842079(inApp179k, inLen, out179k, outBankCrcsBe, outErr, customSlots4);
+  }
+
+  // Normalize Era A (12805099AD/12804200AA/12805566AB) or Era C (12821667BA) back to verified stock baseline first
+  std::vector<uint8_t> clean(inApp179k, inApp179k + CIM_APP_FLASH_SIZE_BYTES);
+  const uint32_t va1a = 0x0D0000UL + prof->tbl1a_off;
+  const uint32_t va3b = 0x0D0000UL + prof->tbl3b_off;
+  auto putPtr6 = [](uint8_t *dst, uint32_t va, uint16_t cnt) {
+    dst[0] = (uint8_t)(va & 0xFFU); dst[1] = (uint8_t)((va >> 8) & 0xFFU);
+    dst[2] = (uint8_t)((va >> 16) & 0xFFU); dst[3] = 0U;
+    dst[4] = (uint8_t)(cnt & 0xFFU); dst[5] = (uint8_t)(cnt >> 8);
+  };
+  putPtr6(clean.data() + prof->ptr1a_off, va1a, prof->tbl1a_cnt);
+  putPtr6(clean.data() + prof->ptr3b_off, va3b, prof->tbl3b_cnt);
+  if (memcmp(clean.data() + prof->scl_hunk_off, g_cim_hunk_1_mod, 7U) == 0) {
+    memcpy(clean.data() + prof->scl_hunk_off, g_cim_hunk_1_stock, 7U);
+  }
+  memset(clean.data() + 0x20800U, 0xFF, 0x21800U - 0x20800U);
+  uint16_t stockCrcs[3]{};
+  (void)cim_fw_update_3bank_crc(clean.data(), clean.size(), stockCrcs);
+  if (cim_nvm_crc32_ieee(clean.data(), clean.size()) != prof->stock_crc32) {
+    outErr = L"Fail-Closed Stock CRC32 Verification Failed on Era A/C CIM image!";
+    return false;
+  }
+  if (restoreStock) {
+    if (outBankCrcsBe) memcpy(outBankCrcsBe, stockCrcs, sizeof(stockCrcs));
+    out179k = std::move(clean);
+    return true;
+  }
+
+  // Verify pure-0xFF cave 0x0F0800..0x0F17FF (file 0x20800..0x217FF)
+  for (size_t off = 0x20800U; off < 0x21800U; ++off) {
+    if (clean[off] != 0xFFU) {
+      outErr = L"Fail-Closed Cave Check: 0x0F0800..0x0F17FF is not clean 0xFF!";
+      return false;
+    }
+  }
+
+  GunkModOptionBlock opt = optOverride ? *optOverride : makeDefaultCimOptionBlock();
+  if (isCimUnpluggedSclEnabled(opt) &&
+      memcmp(clean.data() + prof->scl_hunk_off, g_cim_hunk_1_stock, 7U) == 0) {
+    memcpy(clean.data() + prof->scl_hunk_off, g_cim_hunk_1_mod, 7U);
+  }
+
+  GunkCarRegistry seedReg{};
+  seedReg.platformEra         = static_cast<uint8_t>((prof->era << 4U) | 1U);
+  seedReg.gunkedMask16        = kGunkRegBitCim;
+  seedReg.moduleRevAndOpts[0] = encodeModuleRevAndOpts(3U, &opt);
+  seedReg.syncSeq16           = 1U;
+  seedReg.flags16             = 0x0006U;
+  finalizeGunkCarRegistry(seedReg, nullptr);
+
+  Cim5IskSlot slots[4];
+  initEmptyCim5IskSlots(slots);
+  if (customSlots4) memcpy(slots, customSlots4, sizeof(slots));
+
+  // Cave layout >= 0x0F0800 (file 0x20800):
+  //   0x20800: OptBlock (16B), 0x20810: 5IskSlots (40B), 0x20840: SeedRegF8 (24B),
+  //   0x20860: BootInit (88B), 0x208C0: DataFlashF8 (96B), 0x20920: CrankSeq (112B),
+  //   0x209A0..0x20C20: Parameterized $1A/$3B handlers for F7, F8, F9, FA, FB,
+  //   0x21020: Relocated $1A Table (+5 entries), 0x213F0: Relocated $3B Table (+5 entries).
+  memcpy(clean.data() + 0x20800U, &opt, sizeof(opt));
+  memcpy(clean.data() + 0x20810U, slots, sizeof(slots));
+  memcpy(clean.data() + 0x20840U, &seedReg, sizeof(seedReg));
+  memcpy(clean.data() + 0x208C0U, kCaveM16cDataFlashF8, sizeof(kCaveM16cDataFlashF8));
+  memcpy(clean.data() + 0x20920U, kCaveCimCrankSequencer, sizeof(kCaveCimCrankSequencer));
+
+  // Boot SRAM initializer @ 0x0F0860: seeds 0x1720 (16B), 0x1750 (40B), 0x1778 (24B) & marks 0x1730=0xA5
+  const uint8_t bootInit88[88] = {
+    0xECU, 0xCCU, 0xD9U, 0x04U, 0x74U, 0x90U, 0x00U, 0x08U, 0x0FU, 0x72U, 0x0CU, 0x20U, 0x17U, 0xB2U, 0x77U, 0x84U,
+    0x10U, 0x00U, 0x6CU, 0xF1U, 0xD9U, 0x04U, 0x74U, 0x90U, 0x10U, 0x08U, 0x0FU, 0x72U, 0x0CU, 0x50U, 0x17U, 0xB2U,
+    0x77U, 0x84U, 0x28U, 0x00U, 0x6CU, 0xF1U, 0xD9U, 0x04U, 0x74U, 0x90U, 0x40U, 0x08U, 0x0FU, 0x72U, 0x0CU, 0x78U,
+    0x17U, 0xB2U, 0x77U, 0x84U, 0x18U, 0x00U, 0x6CU, 0xF1U, 0x74U, 0xCFU, 0x30U, 0x17U, 0xA5U, 0xEDU, 0x33U, 0xF3U,
+    0x04U, 0x04U, 0x04U, 0x04U, 0x04U, 0x04U, 0x04U, 0x04U, 0x04U, 0x04U, 0x04U, 0x04U, 0x04U, 0x04U, 0x04U, 0x04U,
+    0x04U, 0x04U, 0x04U, 0x04U, 0x04U, 0x04U, 0x04U, 0x04U
+  };
+  memcpy(clean.data() + 0x20860U, bootInit88, sizeof(bootInit88));
+
+  auto emit1aHandler = [&](uint32_t off, uint16_t sramSrc, uint8_t payLen) {
+    uint8_t h[45];
+    memcpy(h, kCave1aF7Handler, sizeof(h));
+    // JSR.A 0x0F0860 @ +10..+13
+    h[11] = 0x60U; h[12] = 0x08U; h[13] = 0x0FU;
+    // JSR.A prof->alloc_va @ +15..+18
+    h[16] = (uint8_t)(prof->alloc_va & 0xFFU);
+    h[17] = (uint8_t)((prof->alloc_va >> 8) & 0xFFU);
+    h[18] = (uint8_t)((prof->alloc_va >> 16) & 0xFFU);
+    // sramSrc @ +23..+24, prof->tx_sram @ +25..+26
+    h[23] = (uint8_t)(sramSrc & 0xFFU); h[24] = (uint8_t)(sramSrc >> 8);
+    h[25] = (uint8_t)(prof->tx_sram & 0xFFU); h[26] = (uint8_t)(prof->tx_sram >> 8);
+    h[34] = payLen; h[39] = payLen;
+    // JMP.A prof->epi_va @ +41..+44
+    h[42] = (uint8_t)(prof->epi_va & 0xFFU);
+    h[43] = (uint8_t)((prof->epi_va >> 8) & 0xFFU);
+    h[44] = (uint8_t)((prof->epi_va >> 16) & 0xFFU);
+    memcpy(clean.data() + off, h, sizeof(h));
+  };
+
+  auto emit3bHandler = [&](uint32_t off, uint16_t sramDst, uint8_t payLen, uint32_t optPostHookVa) {
+    uint8_t h[69];
+    memcpy(h, kCave3bF8Handler, sizeof(h));
+    h[11] = 0x60U; h[12] = 0x08U; h[13] = 0x0FU;
+    h[16] = (uint8_t)(prof->sec_va & 0xFFU);
+    h[17] = (uint8_t)((prof->sec_va >> 8) & 0xFFU);
+    h[18] = (uint8_t)((prof->sec_va >> 16) & 0xFFU);
+    h[20] = (uint8_t)(prof->rx_sram & 0xFFU); h[21] = (uint8_t)(prof->rx_sram >> 8);
+    h[27] = (uint8_t)(sramDst & 0xFFU); h[28] = (uint8_t)(sramDst >> 8);
+    h[31] = payLen;
+    h[34] = (uint8_t)(prof->tx_sram & 0xFFU); h[35] = (uint8_t)(prof->tx_sram >> 8);
+    if (optPostHookVa != 0U) {
+      h[49] = 0xFDU;
+      h[50] = (uint8_t)(optPostHookVa & 0xFFU);
+      h[51] = (uint8_t)((optPostHookVa >> 8) & 0xFFU);
+      h[52] = (uint8_t)((optPostHookVa >> 16) & 0xFFU);
+    } else {
+      h[49] = 0x04U; h[50] = 0x04U; h[51] = 0x04U; h[52] = 0x04U;
+    }
+    h[58] = (uint8_t)(prof->alloc_va & 0xFFU);
+    h[59] = (uint8_t)((prof->alloc_va >> 8) & 0xFFU);
+    h[60] = (uint8_t)((prof->alloc_va >> 16) & 0xFFU);
+    h[66] = (uint8_t)(prof->epi_va & 0xFFU);
+    h[67] = (uint8_t)((prof->epi_va >> 8) & 0xFFU);
+    h[68] = (uint8_t)((prof->epi_va >> 16) & 0xFFU);
+    memcpy(clean.data() + off, h, sizeof(h));
+  };
+
+  emit1aHandler(0x209A0U, 0x1720U, 16U); // $1A F7
+  emit1aHandler(0x209D0U, 0x1778U, 24U); // $1A F8
+  emit1aHandler(0x20A00U, 0x1750U, 20U); // $1A F9
+  emit1aHandler(0x20A30U, 0x1764U, 20U); // $1A FA
+  emit1aHandler(0x20A60U, 0x1790U,  8U); // $1A FB
+
+  emit3bHandler(0x20AA0U, 0x1720U, 16U, 0U);          // $3B F7
+  emit3bHandler(0x20AE8U, 0x1778U, 24U, 0x0F08C0UL);  // $3B F8 -> Data Flash EW1 @ 0x0F08C0
+  emit3bHandler(0x20B30U, 0x1750U, 20U, 0U);          // $3B F9
+  emit3bHandler(0x20B78U, 0x1764U, 20U, 0U);          // $3B FA
+  emit3bHandler(0x20BC0U, 0x1798U,  8U, 0x0F0920UL);  // $3B FB -> Crank/ISM Sequencer @ 0x0F0920
+
+  auto makeDidRec18 = [](uint8_t did, uint32_t hVa, uint32_t vVa, bool isWrite, uint8_t pduLen, uint8_t out[18]) {
+    memset(out, 0, 18U);
+    out[0] = did;
+    out[1] = (uint8_t)(hVa & 0xFFU); out[2] = (uint8_t)((hVa >> 8) & 0xFFU); out[3] = (uint8_t)((hVa >> 16) & 0xFFU);
+    out[5] = (uint8_t)(vVa & 0xFFU); out[6] = (uint8_t)((vVa >> 8) & 0xFFU); out[7] = (uint8_t)((vVa >> 16) & 0xFFU);
+    out[13] = isWrite ? 0x07U : 0x04U;
+    out[14] = 0x02U;
+    out[15] = pduLen;
+    out[16] = pduLen;
+    out[17] = 0x0FU;
+  };
+
+  memcpy(clean.data() + 0x21020U, clean.data() + prof->tbl1a_off, prof->tbl1a_cnt * 18U);
+  const uint8_t  dids5[5]    = {0xF7U, 0xF8U, 0xF9U, 0xFAU, 0xFBU};
+  const uint32_t h1aOffs[5]  = {0x209A0U, 0x209D0U, 0x20A00U, 0x20A30U, 0x20A60U};
+  const uint32_t h3bOffs[5]  = {0x20AA0U, 0x20AE8U, 0x20B30U, 0x20B78U, 0x20BC0U};
+  const uint8_t  wPduLens[5] = {0x12U, 0x1AU, 0x16U, 0x16U, 0x0AU};
+  for (uint16_t i = 0; i < 5U; ++i) {
+    uint8_t rec1a[18], rec3b[18];
+    makeDidRec18(dids5[i], 0x0D0000UL + h1aOffs[i], prof->val1a_va, false, 0x02U, rec1a);
+    makeDidRec18(dids5[i], 0x0D0000UL + h3bOffs[i], prof->val3b_va, true,  wPduLens[i], rec3b);
+    memcpy(clean.data() + 0x21020U + (prof->tbl1a_cnt + i) * 18U, rec1a, 18U);
+    memcpy(clean.data() + 0x213F0U + (prof->tbl3b_cnt + i) * 18U, rec3b, 18U);
+  }
+  memcpy(clean.data() + 0x213F0U, clean.data() + prof->tbl3b_off, prof->tbl3b_cnt * 18U);
+
+  putPtr6(clean.data() + prof->ptr1a_off, 0x0F1020UL, static_cast<uint16_t>(prof->tbl1a_cnt + 5U));
+  putPtr6(clean.data() + prof->ptr3b_off, 0x0F13F0UL, static_cast<uint16_t>(prof->tbl3b_cnt + 5U));
+
+  uint16_t crcsBe[3]{};
+  if (!cim_fw_update_3bank_crc(clean.data(), clean.size(), crcsBe)) {
+    outErr = L"Failed computing 3-bank MCRF4XX CRCs on Multi-Era CIM.";
+    return false;
+  }
+  uint16_t chkS[3]{}, chkC[3]{};
+  if (!cim_fw_verify_3bank_crc(clean.data(), clean.size(), chkS, chkC)) {
+    outErr = L"Internal 3-bank MCRF4XX verification failed on Multi-Era CIM.";
+    return false;
+  }
+  if (outBankCrcsBe) memcpy(outBankCrcsBe, crcsBe, sizeof(crcsBe));
+  out179k = std::move(clean);
+  return true;
 }
 
 #if defined(GUNK_HAS_CIM_93LC66_CODEC_H)

@@ -34,6 +34,7 @@
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <objbase.h>
+#include <winhttp.h>
 
 #include <algorithm>
 #include <atomic>
@@ -57,6 +58,9 @@
 #include "gunkdong_cobs_proto.h"
 #include "gunkdong_blkx_proto.h"
 #include "gunk_virtual_tis.h"
+#include "gunk_gpack.h"
+#include "studio_ownerdraw_ui.h"
+#include "studio_winrt_ble.h"
 
 namespace gd_studio {
 
@@ -74,9 +78,14 @@ static constexpr uint8_t GD_BUS_IBUS_33K3 = 1U;
 static constexpr const wchar_t *kYieldComEventNameW = L"Local\\GunkDongleYieldComPort";
 
 struct ComPortEntry {
-  std::wstring port;         // e.g. L"COM23"
-  std::wstring display;      // e.g. L"COM23  •  Gunk Dongle (VID_303A)"
+  std::wstring port;              // e.g. L"COM23" or L"BLE:58:E6:C5:17:0C:10"
+  std::wstring display;           // e.g. L"USB-C  •  COM23 (Gunk Dongle)" or L"BLE  •  Gunk Dongle-10 (-48 dBm)"
   bool         is_vid_303a = false;
+  bool         is_ble      = false;
+  uint64_t     ble_address = 0ULL;
+  int16_t      ble_rssi    = -100;
+  int          ble_bars    = 0;   // 0..4 RSSI bars
+  std::wstring ble_name;
 };
 
 struct CableTestResult {
@@ -279,7 +288,8 @@ inline std::vector<ComPortEntry> enumerateComPorts() {
     ComPortEntry e;
     e.port        = p;
     e.is_vid_303a = true;
-    e.display     = p + L"  \u2022  Gunk Dongle (VID_303A)";
+    e.is_ble      = false;
+    e.display     = L"USB-C  \u2022  " + p + L" (Gunk Dongle)";
     list.push_back(e);
   }
 
@@ -287,6 +297,74 @@ inline std::vector<ComPortEntry> enumerateComPorts() {
     return extractComNumber(a.port) < extractComNumber(b.port);
   });
   return list;
+}
+
+inline std::vector<ComPortEntry> enumerateDongleEndpoints(uint32_t bleScanWaitMs = 0U) {
+  std::vector<ComPortEntry> list = enumerateComPorts();
+  const auto bleDevs = winrt_ble::scanBleDongles(bleScanWaitMs);
+  for (const auto &bd : bleDevs) {
+    ComPortEntry e;
+    e.port        = L"BLE:" + bd.address_str;
+    e.display     = bd.display;
+    e.is_vid_303a = false;
+    e.is_ble      = true;
+    e.ble_address = bd.bluetooth_address;
+    e.ble_rssi    = bd.rssi_dbm;
+    e.ble_bars    = bd.signal_bars;
+    e.ble_name    = bd.name;
+    list.push_back(std::move(e));
+  }
+  return list;
+}
+
+inline uint32_t getWindowsSuiteHostBindId() {
+  static uint32_t s_id = 0U;
+  if (s_id != 0U) return s_id;
+  wchar_t comp[MAX_COMPUTERNAME_LENGTH + 4]{};
+  DWORD sz = MAX_COMPUTERNAME_LENGTH + 1;
+  if (!GetComputerNameW(comp, &sz) || sz == 0) {
+    wcscpy_s(comp, L"GUNKSUITE_WINPC");
+  }
+  const std::string u8 = wideToUtf8(comp);
+  uint32_t crc = gunk_vtis::crc32Ieee(reinterpret_cast<const uint8_t *>(u8.data()), u8.size());
+  if (crc == 0U) crc = 0x47535043UL;
+  s_id = (crc | 0x80000000UL);
+  return s_id;
+}
+
+inline std::wstring formatActiveVehicleBanner(const gunk_vtis::FastCarManifestResult &mf) {
+  if (!mf.ok) return L"";
+  char vinBuf[18]{};
+  memcpy(vinBuf, mf.scan.vin, 17U);
+  vinBuf[17] = '\0';
+  const std::string vin(vinBuf);
+
+  uint16_t my = mf.scan.model_year;
+  if (my < 1998U || my > 2015U) my = 2006U;
+  const wchar_t *plat = (mf.scan.platform_code == 2U) ? L"9460 BLS" : L"9440";
+
+  const wchar_t *eng = L"9-3";
+  if (vin.size() >= 8U) {
+    switch (toupper(static_cast<unsigned char>(vin[7]))) {
+      case 'F': eng = L"1.8t"; break;
+      case 'N': eng = L"2.0t"; break;
+      case 'Y': eng = L"2.0T"; break;
+      case 'U':
+      case 'R': eng = L"2.8T V6"; break;
+      case 'W':
+      case 'V':
+      case 'Z':
+      case 'P': eng = L"1.9 TiD"; break;
+      case 'B': eng = L"1.8i"; break;
+      default:  eng = (mf.scan.platform_code == 2U) ? L"2.0T" : L"2.0T"; break;
+    }
+  }
+  std::string tail = (vin.size() >= 6U) ? vin.substr(vin.size() - 6U) : vin;
+  if (tail.empty()) tail = "ONLINE";
+  wchar_t out[128];
+  swprintf(out, 128, L"%u %ls %ls \u00B7 VIN ...%hs",
+           static_cast<unsigned>(my), plat, eng, tail.c_str());
+  return out;
 }
 
 inline bool isVid303aComPort(const std::wstring &comPort) {
@@ -497,22 +575,26 @@ inline bool confirmFlashDurationAndBatteryTenderGate(
   }
 
   std::wstring msg = L"PRE-FLASH SAFETY CHECK (v3.0.0):\n"
-                     L"  GunkDong v3.0.0 pre-stages the entire module update into internal 2.19 MB dongle memory\n"
-                     L"  and verifies full CRC-32 + SHA-256 digests on-chip before touching vehicle CAN.\n\n"
+                     L"  GunkDong v3.0.0 pre-loads the entire module update into internal dongle flash memory\n"
+                     L"  and verifies full CRC-32 + SHA-256 digests on-chip before touching vehicle modules.\n\n"
                      L"OPERATION:\n  " + wizardTitle +
                      L"\n\nESTIMATED DURATION:\n  " + estimatedDuration +
                      L"\n\n" + vbatLine +
                      L"\n\nMANDATORY PRE-FLASH SAFETY CHECKLIST:\n"
-                     L"  \u2022 Wired USB-C or Paired BLE 5.0 connected to a v3.0.0+ GunkDong (2.19 MB internal stage).\n"
+                     L"  \u2022 Wired USB-C or Bluetooth LE connected to a v3.0.0+ GunkDong.\n"
                      L"  \u2022 Stabilized 12.5\u201314.2 V battery charger connected (>= 12.0 V recommended, 10.70 V hard floor).\n"
                      L"  \u2022 Full stock backup saved first; keep ignition key ON & doors undisturbed.\n\n"
                      L"Confirm 12V battery charger is connected, key is ON, and ready to proceed?";
 
   if (modalGuard) modalGuard(true);
-  const int ans = MessageBoxW(hwndOwner,
-                              msg.c_str(),
-                              L"Gunk Dongle 9-3NG & BLS Suite v3.0.0 \u2014 Pre-Flash Safety Check",
-                              MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+  const int ans = ownerdraw_ui::showThemedModalDialog(
+      hwndOwner,
+      L"Gunk Dongle 9-3NG & BLS Suite v3.0.0 \u2014 Pre-Flash Safety Check",
+      msg,
+      {
+        {IDYES, L"CONFIRM & PROCEED", ownerdraw_ui::OBTN_EMERALD},
+        {IDNO,  L"CANCEL",            ownerdraw_ui::OBTN_NEUTRAL},
+      });
   if (modalGuard) modalGuard(false);
   return ans == IDYES;
 }
@@ -548,7 +630,15 @@ public:
 
   bool isConnected() const {
     std::lock_guard<std::mutex> lk(m_mtx);
-    return m_hSerial != INVALID_HANDLE_VALUE && m_connected && !m_ioDropped.load();
+    if (!m_connected || m_ioDropped.load()) return false;
+    if (m_usingBle) return m_bleClient.isConnected();
+    return m_hSerial != INVALID_HANDLE_VALUE;
+  }
+
+  bool isTransportOpenLocked() const {
+    if (m_ioDropped.load()) return false;
+    if (m_usingBle) return m_bleClient.isConnected();
+    return m_hSerial != INVALID_HANDLE_VALUE;
   }
 
   bool hasLinkDropped() const {
@@ -612,6 +702,14 @@ public:
   }
 
   bool connect(const std::wstring &comPort, std::wstring *outErr = nullptr, bool *outPortBusy = nullptr) {
+    if (_wcsnicmp(comPort.c_str(), L"BLE", 3) == 0) {
+      uint64_t addr = 0ULL;
+      if (comPort.size() > 4U && comPort[3] == L':') {
+        (void)winrt_ble::parseBleMacAddressW(comPort.substr(4U), addr);
+      }
+      return connectBle(addr, outErr);
+    }
+
     std::lock_guard<std::mutex> lk(m_mtx);
     closeLocked(false);
     if (outPortBusy) *outPortBusy = false;
@@ -637,6 +735,8 @@ public:
       return false;
     }
 
+    m_usingBle = false;
+    m_bleAddr  = 0ULL;
     startReaderLocked();
 
     // Single leading 0x00 delimiter clears partial detect bytes cleanly without triggering 0x00x6 release
@@ -644,9 +744,10 @@ public:
     const uint8_t zero = 0x00U;
     writeRawBytesLocked(&zero, 1);
 
+    GdHelloAuthReqV2 auth2{getWindowsSuiteHostBindId(), GD_HELLO_SUITE_AUTH_MAGIC};
     GunkHelloInfoRsp hello = {};
     uint16_t got = 0;
-    bool ok = sendCmdWaitRspLocked(GD_CMD_HELLO_INFO, nullptr, 0,
+    bool ok = sendCmdWaitRspLocked(GD_CMD_HELLO_INFO, &auth2, sizeof(auth2),
                                    GD_RSP_HELLO_INFO, &hello, sizeof(hello), got, 380) &&
               (got >= sizeof(GunkHelloInfoRsp));
     if (!ok && !m_ioDropped.load()) {
@@ -658,7 +759,7 @@ public:
       PurgeComm(m_hSerial, PURGE_RXCLEAR | PURGE_TXCLEAR);
       resetDecoderStateLocked();
       writeRawBytesLocked(&zero, 1);
-      ok = sendCmdWaitRspLocked(GD_CMD_HELLO_INFO, nullptr, 0,
+      ok = sendCmdWaitRspLocked(GD_CMD_HELLO_INFO, &auth2, sizeof(auth2),
                                 GD_RSP_HELLO_INFO, &hello, sizeof(hello), got, 480) &&
            (got >= sizeof(GunkHelloInfoRsp));
     }
@@ -673,9 +774,86 @@ public:
     m_port      = comPort;
     m_connected = true;
 
-    // Non-Destructive Power-Loss Inspection right after HELLO_INFO:
-    // Query GD_CMD_JOB_QUERY + GD_CMD_HEARTBEAT_STATUS without resetting TWAI bitrates,
-    // without sending 0x00x8 handoff bytes, and without disturbing C6 autonomous $3E keepalive!
+    GdJobRecoveryState jst = {};
+    if (queryPowerlossStateLocked(jst)) {
+      m_lastJobState = jst;
+    } else {
+      memset(&m_lastJobState, 0, sizeof(m_lastJobState));
+    }
+
+    pollTelemetryLocked();
+    m_dongleJobActive = (m_lastJobState.job_armed != 0U) ||
+                        (m_lastJobState.recovery_pending != 0U) ||
+                        ((m_telem.hb_flags & (GD_HB_FLG_JOB_ARMED | GD_HB_FLG_RECOVERY_PENDING)) != 0U);
+    if (m_telem.rpm > 0U) {
+      m_ecmTrafficSeen.store(true);
+      m_lastEcmTrafficQpcMs.store(qpcNowMs());
+    }
+
+    readLedLocked(m_led);
+    readBleLocked(m_ble);
+    readAutoLocked(m_auto);
+    readVbatCalLocked(m_vbatCal);
+    return true;
+  }
+
+  bool connectBle(uint64_t btAddr = 0ULL, std::wstring *outErr = nullptr) {
+    if (btAddr == 0ULL) {
+      const auto found = winrt_ble::scanBleDongles(2400U);
+      if (found.empty()) {
+        if (outErr) *outErr = L"No GunkDong Bluetooth LE advertisements detected nearby (unplug USB-C or power OBD).";
+        return false;
+      }
+      btAddr = found.front().bluetooth_address;
+    }
+
+    std::lock_guard<std::mutex> lk(m_mtx);
+    closeLocked(false);
+    m_stopReader.store(false);
+    m_ioDropped.store(false);
+    resetDecoderStateLocked();
+
+    std::wstring bleErr;
+    const bool bleUp = m_bleClient.connectByAddress(
+        btAddr,
+        [this](const uint8_t *bytes, size_t n) { feedIncomingCobsBytes(bytes, n); },
+        [this]() { markLinkDroppedFromReader(); },
+        &bleErr,
+        7000U);
+    if (!bleUp) {
+      if (outErr) *outErr = bleErr.empty() ? L"Bluetooth LE GATT connection failed." : bleErr;
+      return false;
+    }
+
+    m_usingBle = true;
+    m_bleAddr  = btAddr;
+
+    const uint8_t zero = 0x00U;
+    (void)writeRawBytesLocked(&zero, 1U);
+
+    GdHelloAuthReqV2 auth2{getWindowsSuiteHostBindId(), GD_HELLO_SUITE_AUTH_MAGIC};
+    GunkHelloInfoRsp hello = {};
+    uint16_t got = 0;
+    bool ok = sendCmdWaitRspLocked(GD_CMD_HELLO_INFO, &auth2, sizeof(auth2),
+                                   GD_RSP_HELLO_INFO, &hello, sizeof(hello), got, 1500U) &&
+              (got >= sizeof(GunkHelloInfoRsp));
+    if (!ok && !m_ioDropped.load()) {
+      resetDecoderStateLocked();
+      (void)writeRawBytesLocked(&zero, 1U);
+      ok = sendCmdWaitRspLocked(GD_CMD_HELLO_INFO, &auth2, sizeof(auth2),
+                                GD_RSP_HELLO_INFO, &hello, sizeof(hello), got, 1600U) &&
+           (got >= sizeof(GunkHelloInfoRsp));
+    }
+    if (!ok) {
+      closeLocked(false);
+      if (outErr) *outErr = L"No COBS HELLO response from GunkDong over Bluetooth LE.";
+      return false;
+    }
+
+    m_hello     = hello;
+    m_port      = L"BLE:" + winrt_ble::formatBleMacAddressW(btAddr);
+    m_connected = true;
+
     GdJobRecoveryState jst = {};
     if (queryPowerlossStateLocked(jst)) {
       m_lastJobState = jst;
@@ -713,7 +891,7 @@ public:
 
   bool pollTelemetry(GunkHelloInfoRsp *outHello = nullptr, GunkDongTelemetryRsp *outTelem = nullptr) {
     std::lock_guard<std::mutex> lk(m_mtx);
-    if (!m_connected || m_hSerial == INVALID_HANDLE_VALUE || m_ioDropped.load()) {
+    if (!m_connected || !isTransportOpenLocked()) {
       closeLocked(false);
       return false;
     }
@@ -841,7 +1019,7 @@ public:
     if (!gunkdong_is_safe_sdm_isotp_tx((uint16_t)(txId & 0x7FFUL), txPdu, txLen)) return false;
 
     std::lock_guard<std::mutex> lk(m_mtx);
-    if (!m_connected || m_hSerial == INVALID_HANDLE_VALUE || m_ioDropped.load()) {
+    if (!m_connected || !isTransportOpenLocked()) {
       return false;
     }
 
@@ -1082,25 +1260,300 @@ public:
            (got >= sizeof(GunkStatusRsp)) && (sr.status == GD_STATUS_OK);
   }
 
+  void setExclusiveWriteBusy(bool busy) {
+    m_exclusiveWriteBusy.store(busy, std::memory_order_relaxed);
+  }
+
+  bool isExclusiveWriteBusy() const {
+    return m_exclusiveWriteBusy.load(std::memory_order_relaxed);
+  }
+
+  bool hasActiveCarProfile() const {
+    std::lock_guard<std::mutex> plk(m_profileMtx);
+    return m_carProfileReadThisSession && m_fastCarManifest.ok;
+  }
+
+  gunk_vtis::FastCarManifestResult getActiveCarManifest() const {
+    std::lock_guard<std::mutex> plk(m_profileMtx);
+    return m_fastCarManifest;
+  }
+
+  void clearActiveCarProfile() {
+    std::lock_guard<std::mutex> plk(m_profileMtx);
+    m_carProfileReadThisSession = false;
+    m_fastCarManifest = gunk_vtis::FastCarManifestResult{};
+    m_gpackReadiness  = gunk_gpack::GpackCarReadinessReport{};
+  }
+
+  gunk_vtis::LiveVehicleGateState buildLiveGateState() {
+    gunk_vtis::LiveVehicleGateState st{};
+    st.link_active = isConnected();
+    if (!st.link_active) {
+      clearActiveCarProfile();
+      return st;
+    }
+    GunkHelloInfoRsp hi{};
+    GunkDongTelemetryRsp tl{};
+    if (!pollTelemetry(&hi, &tl)) {
+      st.link_active = false;
+      clearActiveCarProfile();
+      return st;
+    }
+    if (tl.vbat_mv < 6000U) {
+      clearActiveCarProfile();
+    }
+    st.live_vbat_mv     = tl.vbat_mv;
+    st.live_rpm         = tl.rpm;
+    st.live_speed_kph10 = tl.speed_kph10;
+    {
+      std::lock_guard<std::mutex> plk(m_profileMtx);
+      st.car_profile_loaded = m_carProfileReadThisSession && m_fastCarManifest.ok;
+      st.ign_on_hint        = (m_fastCarManifest.scan.ign_on != 0U) || (tl.vbat_mv >= 10500U);
+      memcpy(st.profile_vin, m_fastCarManifest.scan.vin, sizeof(st.profile_vin));
+    }
+    return st;
+  }
+
+  bool getClusterHudConfig(GdClusterHudCfg &outCfg) {
+    memset(&outCfg, 0, sizeof(outCfg));
+    uint16_t got = 0U;
+    return exchangeCustomRpc(GD_CMD_CLUSTER_HUD_GET, nullptr, 0U,
+                             GD_RSP_CLUSTER_HUD_CFG, &outCfg, sizeof(outCfg), got, 600U) &&
+           got >= sizeof(GdClusterHudCfg);
+  }
+
+  bool setClusterHudConfig(const GdClusterHudCfg &inCfg, GdClusterHudCfg *outAck = nullptr) {
+    GdClusterHudCfg ack{};
+    uint16_t got = 0U;
+    const bool ok = exchangeCustomRpc(GD_CMD_CLUSTER_HUD_CFG, &inCfg, sizeof(inCfg),
+                                      GD_RSP_CLUSTER_HUD_CFG, &ack, sizeof(ack), got, 750U) &&
+                    got >= sizeof(GdClusterHudCfg);
+    if (ok && outAck) *outAck = ack;
+    return ok;
+  }
+
+  // Two-Stage <250ms READ CAR + On-CIM DID 0xF8 Gunk Registry Detector & Auto-Heal
+  bool runFastReadCarAndManifest(bool autoSyncRegistryF8,
+                                 const gunk_vtis::SeedKeySolverFn &keySolver,
+                                 gunk_vtis::FastCarManifestResult &outManifest,
+                                 std::wstring &outSummary) {
+    outManifest = gunk_vtis::FastCarManifestResult{};
+    if (!isConnected()) {
+      clearActiveCarProfile();
+      outSummary = L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON";
+      return false;
+    }
+    GunkHelloInfoRsp hi{};
+    GunkDongTelemetryRsp tl{};
+    if (!pollTelemetry(&hi, &tl) || tl.vbat_mv < 10500U) {
+      clearActiveCarProfile();
+      outSummary = L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON";
+      return false;
+    }
+
+    outManifest = gunk_vtis::gunkFastReadCarAndManifest(
+        [this](uint8_t cmd, const void *pl, uint16_t plen, uint8_t &rspCmd, std::vector<uint8_t> &rsp, uint32_t tms) {
+          return exchangeCustomRpc(cmd, pl, plen, rspCmd, rsp, tms);
+        },
+        [this](uint8_t bus, uint16_t txId, uint16_t rxId, const uint8_t *tx, uint16_t txLen,
+               std::vector<uint8_t> &rxOut, uint8_t *outNrc, uint32_t tms) {
+          if (bus == GD_BUS_PBUS_500K) {
+            (void)configureCanBus(GD_BUS_PBUS_500K, 500000UL, true, false, false);
+          } else {
+            (void)setSwcanMode(3U, true);
+            (void)configureCanBus(GD_BUS_IBUS_33K3, 33333UL, true, false, false);
+          }
+          return transceiveHwIsotp(bus, txId, rxId, tx, txLen, rxOut, tms, true, outNrc);
+        },
+        keySolver,
+        [](uint32_t ms) { Sleep(ms); },
+        tl.vbat_mv,
+        true,
+        autoSyncRegistryF8);
+
+    if (!outManifest.ok) {
+      clearActiveCarProfile();
+      outSummary = outManifest.summary.empty()
+                       ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON"
+                       : gunk_vtis::utf8ToWideStr(outManifest.summary);
+      return false;
+    }
+    {
+      std::lock_guard<std::mutex> plk(m_profileMtx);
+      m_fastCarManifest           = outManifest;
+      m_carProfileReadThisSession = true;
+    }
+    outSummary = gunk_vtis::utf8ToWideStr(outManifest.summary);
+
+    // Evaluate onboard/local sps_cache\gunk_my03_11.gpack immediately on READ CAR!
+    {
+      gunk_gpack::GpackReader gp;
+      const std::wstring gpPathW = gunk_vtis::getWindowsGunkSuiteSpsCacheDir(false) + L"\\gunk_my03_11.gpack";
+      if (gp.openStdioFile(gunk_vtis::wideToUtf8Str(gpPathW).c_str(), false, nullptr)) {
+        const auto rep = gunk_gpack::evaluateCarAgainstGpack(gp, outManifest.scan);
+        {
+          std::lock_guard<std::mutex> plk(m_profileMtx);
+          m_gpackReadiness = rep;
+        }
+        if (rep.stock_updates_ready_cnt > 0U || rep.gunk_upgrades_ready_cnt > 0U) {
+          outSummary += L" | " + gunk_vtis::utf8ToWideStr(rep.headline);
+        }
+      }
+    }
+    return true;
+  }
+
+  gunk_gpack::GpackCarReadinessReport getLastGpackReadiness() const {
+    std::lock_guard<std::mutex> plk(m_profileMtx);
+    return m_gpackReadiness;
+  }
+
+  // Updates cached manifest & writes updated DID 0xF8 back to Gunked 03_CIM Data Flash (0x00F000..0x00FFFF)
+  bool syncPostWriteRegistryF8(uint16_t maskBitsToSet,
+                               uint16_t maskBitsToClear,
+                               int modIdx0To9,
+                               uint8_t revAndOptsByte,
+                               const gunk_vtis::SeedKeySolverFn &keySolver) {
+    GunkCarRegistry regToSync{};
+    bool cimIsGunked = false;
+    {
+      std::lock_guard<std::mutex> plk(m_profileMtx);
+      if (!m_carProfileReadThisSession || !m_fastCarManifest.ok) return false;
+      m_fastCarManifest.scan.live_gunked_mask16 =
+          static_cast<uint16_t>((m_fastCarManifest.scan.live_gunked_mask16 | maskBitsToSet) & ~maskBitsToClear);
+      m_fastCarManifest.resolved_reg.gunkedMask16 = m_fastCarManifest.scan.live_gunked_mask16;
+      if (modIdx0To9 >= 0 && modIdx0To9 < 10) {
+        m_fastCarManifest.scan.mods[modIdx0To9].rev_and_opts      = revAndOptsByte;
+        m_fastCarManifest.resolved_reg.moduleRevAndOpts[modIdx0To9] = revAndOptsByte;
+        if ((m_fastCarManifest.scan.live_gunked_mask16 & (1U << modIdx0To9)) != 0U) {
+          m_fastCarManifest.scan.mods[modIdx0To9].flags |= GD_FMOD_FLG_GUNKED;
+        } else {
+          m_fastCarManifest.scan.mods[modIdx0To9].flags &= static_cast<uint8_t>(~GD_FMOD_FLG_GUNKED);
+        }
+      }
+      finalizeGunkCarRegistry(m_fastCarManifest.resolved_reg, m_fastCarManifest.scan.vin);
+      memcpy(m_fastCarManifest.scan.cim_reg_f8, &m_fastCarManifest.resolved_reg, sizeof(GunkCarRegistry));
+      m_fastCarManifest.scan.f8_valid = 1U;
+      cimIsGunked = (m_fastCarManifest.scan.live_gunked_mask16 & kGunkRegBitCim) != 0U;
+      regToSync   = m_fastCarManifest.resolved_reg;
+    }
+    if (!cimIsGunked || !keySolver) return true;
+    (void)configureCanBus(GD_BUS_PBUS_500K, 500000UL, true, false, false);
+    std::string syncErr;
+    return gunk_vtis::syncCimGunkRegistryF8OverCan(
+        [this](uint8_t bus, uint16_t txId, uint16_t rxId, const uint8_t *tx, uint16_t txLen,
+               std::vector<uint8_t> &rxOut, uint8_t *outNrc, uint32_t tms) {
+          return transceiveHwIsotp(bus, txId, rxId, tx, txLen, rxOut, tms, true, outNrc);
+        },
+        keySolver,
+        [](uint32_t ms) { Sleep(ms); },
+        regToSync,
+        &syncErr);
+  }
+
+  // Centralized Strict Live-Vehicle Connection Gate (enforced at Step 0 AND pre-commit across ALL wizards & writes)
+  bool requireLiveVehicleReady(uint8_t targetBus,
+                               uint16_t targetEcuTxId,
+                               uint16_t targetEcuRxId,
+                               bool requireIgnOn,
+                               bool isFlashWrite,
+                               std::wstring &outErr) {
+    const auto st = buildLiveGateState();
+    gunk_vtis::LiveVehicleGateReq req{};
+    req.target_bus       = targetBus;
+    req.target_tx_id     = targetEcuTxId;
+    req.target_rx_id     = targetEcuRxId;
+    req.require_ign_on   = requireIgnOn;
+    req.require_car_read = true;
+    req.is_flash_op      = isFlashWrite;
+
+    if (st.link_active && st.live_vbat_mv >= 10500U && targetEcuTxId != 0U) {
+      if (targetBus == GD_BUS_PBUS_500K) {
+        (void)configureCanBus(GD_BUS_PBUS_500K, 500000UL, true, false, false);
+      } else if (targetBus == GD_BUS_IBUS_33K3) {
+        (void)setSwcanMode(3U, true);
+        (void)configureCanBus(GD_BUS_IBUS_33K3, 33333UL, true, false, false);
+      }
+    }
+
+    const auto res = gunk_vtis::evaluateLiveVehicleReady(
+        req,
+        st,
+        [this](uint8_t bus, uint16_t txId, uint16_t rxId, const uint8_t *tx, uint16_t txLen,
+               std::vector<uint8_t> &rxOut, uint8_t *outNrc, uint32_t tms) {
+          return transceiveHwIsotp(bus, txId, rxId, tx, txLen, rxOut, tms, true, outNrc);
+        });
+    if (!res.ok) {
+      outErr = res.ui_message.empty()
+                   ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON"
+                   : gunk_vtis::utf8ToWideStr(res.ui_message);
+      return false;
+    }
+    return true;
+  }
+
   bool isBleLinkMode() const {
     std::lock_guard<std::mutex> lk(m_mtx);
-    return m_telem.active_mode == GD_PROTO_COBS_BLE;
+    return m_usingBle || (m_telem.active_mode == GD_PROTO_COBS_BLE);
+  }
+
+  uint64_t connectedBleAddress() const {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    return m_usingBle ? m_bleAddr : 0ULL;
+  }
+
+  int16_t liveBleRssiDbm() const {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    if (!m_usingBle) return 0;
+    if (m_telem.ble_rssi < 0 && m_telem.ble_rssi > -115) return m_telem.ble_rssi;
+    return m_bleClient.lastRssiDbm();
+  }
+
+  int liveBleSignalBars() const {
+    const int16_t r = liveBleRssiDbm();
+    return (r == 0) ? 0 : winrt_ble::rssiToSignalBars0To4(r);
+  }
+
+  uint16_t negotiatedBleMaxPdu() const {
+    return m_bleClient.negotiatedMaxPduSize();
   }
 
   bool queryBlkxStageHello(GdBlkxHelloRsp &outRsp) {
     memset(&outRsp, 0, sizeof(outRsp));
     const bool ble = isBleLinkMode();
+    const uint16_t pdu = ble ? std::max<uint16_t>(23U, m_bleClient.negotiatedMaxPduSize()) : 0U;
     GdBlkxHelloReq req{};
     req.host_ver = GD_BLKX_VERSION;
     req.link     = ble ? 1U : 0U;
-    req.link_mtu = ble ? 247U : 0U;
+    req.link_mtu = pdu;
     req.phy_2m   = ble ? 1U : 0U;
     uint16_t got = 0U;
     return exchangeCustomRpc(GD_CMD_BLKX_HELLO, &req, sizeof(req),
-                             GD_RSP_BLKX_HELLO, &outRsp, sizeof(outRsp), got, 900U) &&
+                             GD_RSP_BLKX_HELLO, &outRsp, sizeof(outRsp), got, 1400U) &&
            got >= sizeof(GdBlkxHelloRsp) &&
            (outRsp.features & GD_BLKX_FEAT_STAGE_FLASH) != 0U &&
-           outRsp.stage_max_bytes >= 2000000UL;
+           outRsp.stage_max_bytes >= GD_BLKX_MIN_CAPABLE_STAGE_BYTES;
+  }
+
+  bool executeDongleDualOtaUpdate(const uint8_t *fwBytes,
+                                  uint32_t fwLen,
+                                  uint8_t commitFlags,
+                                  const gunk_vtis::SpsProgressFn &progressFn,
+                                  gunk_vtis::HostFwOtaStats &outStats) {
+    const bool ble = isBleLinkMode();
+    const uint16_t bleMtu = ble ? std::max<uint16_t>(23U, m_bleClient.negotiatedMaxPduSize()) : 0U;
+    return gunk_vtis::runHostDongleFwOtaCobs(
+        [this](uint8_t cmd, const void *pl, uint16_t plen, uint8_t &rspCmd, std::vector<uint8_t> &rsp, uint32_t tms) {
+          return exchangeCustomRpc(cmd, pl, plen, rspCmd, rsp, tms);
+        },
+        nullptr,
+        ble,
+        bleMtu,
+        fwBytes,
+        fwLen,
+        commitFlags,
+        progressFn,
+        outStats);
   }
 
   bool supportsBlkxStageV2() {
@@ -1655,8 +2108,16 @@ private:
   RawCanRxCallback            m_rawCanHook;
   AsyncEventCallback          m_asyncEvtHook;
 
+  winrt_ble::WinRtBleClient   m_bleClient;
+  bool                        m_usingBle        = false;
+  uint64_t                    m_bleAddr         = 0ULL;
   bool                        m_connected       = false;
   bool                        m_dongleJobActive = false;
+  std::atomic<bool>           m_exclusiveWriteBusy{false};
+  mutable std::mutex          m_profileMtx;
+  bool                        m_carProfileReadThisSession = false;
+  gunk_vtis::FastCarManifestResult m_fastCarManifest{};
+  gunk_gpack::GpackCarReadinessReport m_gpackReadiness{};
   std::wstring                m_port;
   uint8_t                     m_seq             = 1;
   GunkHelloInfoRsp            m_hello{};
@@ -1768,43 +2229,49 @@ private:
         continue;
       }
 
-      for (DWORD i = 0; i < gotBytes; ++i) {
-        const uint8_t b = chunk[i];
-        if (b == 0x00U) {
-          size_t decLen = 0U;
-          {
-            std::lock_guard<std::mutex> dlk(m_decMtx);
-            if (m_rxEnc.size() >= 10U) {
-              decLen = cobsDecode(m_rxEnc.data(), m_rxEnc.size(), rxDec.data(), rxDec.size());
-            }
-            m_rxEnc.clear();
-          }
-          if (decLen >= (sizeof(GunkCobsHdr) + sizeof(uint16_t))) {
-            GunkCobsHdr rh = {};
-            memcpy(&rh, rxDec.data(), sizeof(rh));
-            if (rh.magic0 == GD_COBS_MAGIC0 && rh.magic1 == GD_COBS_MAGIC1 &&
-                rh.magic2 == GD_COBS_MAGIC2 && rh.version == GD_COBS_VERSION &&
-                decLen == (sizeof(GunkCobsHdr) + rh.payload_len + sizeof(uint16_t))) {
-              const uint16_t rxCrc = (uint16_t)rxDec[decLen - 2U] |
-                                     ((uint16_t)rxDec[decLen - 1U] << 8);
-              const uint16_t calcCrc = gunkdong_crc16_ccitt(rxDec.data(), (uint32_t)(decLen - 2U));
-              if (rxCrc == calcCrc) {
-                dispatchDecodedFrame(rh, rxDec.data() + sizeof(GunkCobsHdr));
-              }
-            }
-          }
-        } else {
-          std::lock_guard<std::mutex> dlk(m_decMtx);
-          if (m_rxEnc.size() < 4600U) {
-            m_rxEnc.push_back(b);
-          } else {
-            m_rxEnc.clear();
-          }
-        }
-      }
+      feedIncomingCobsBytes(chunk, gotBytes);
     }
 
     CloseHandle(hReadEvt);
+  }
+
+  void feedIncomingCobsBytes(const uint8_t *chunk, size_t gotBytes) {
+    if (!chunk || gotBytes == 0U) return;
+    std::vector<uint8_t> rxDec(4608U);
+    for (size_t i = 0; i < gotBytes; ++i) {
+      const uint8_t b = chunk[i];
+      if (b == 0x00U) {
+        size_t decLen = 0U;
+        {
+          std::lock_guard<std::mutex> dlk(m_decMtx);
+          if (m_rxEnc.size() >= 10U) {
+            decLen = cobsDecode(m_rxEnc.data(), m_rxEnc.size(), rxDec.data(), rxDec.size());
+          }
+          m_rxEnc.clear();
+        }
+        if (decLen >= (sizeof(GunkCobsHdr) + sizeof(uint16_t))) {
+          GunkCobsHdr rh = {};
+          memcpy(&rh, rxDec.data(), sizeof(rh));
+          if (rh.magic0 == GD_COBS_MAGIC0 && rh.magic1 == GD_COBS_MAGIC1 &&
+              rh.magic2 == GD_COBS_MAGIC2 && rh.version == GD_COBS_VERSION &&
+              decLen == (sizeof(GunkCobsHdr) + rh.payload_len + sizeof(uint16_t))) {
+            const uint16_t rxCrc = (uint16_t)rxDec[decLen - 2U] |
+                                   ((uint16_t)rxDec[decLen - 1U] << 8);
+            const uint16_t calcCrc = gunkdong_crc16_ccitt(rxDec.data(), (uint32_t)(decLen - 2U));
+            if (rxCrc == calcCrc) {
+              dispatchDecodedFrame(rh, rxDec.data() + sizeof(GunkCobsHdr));
+            }
+          }
+        }
+      } else {
+        std::lock_guard<std::mutex> dlk(m_decMtx);
+        if (m_rxEnc.size() < 4600U) {
+          m_rxEnc.push_back(b);
+        } else {
+          m_rxEnc.clear();
+        }
+      }
+    }
   }
 
   void dispatchDecodedFrame(const GunkCobsHdr &rh, const uint8_t *pay) {
@@ -1916,7 +2383,18 @@ private:
   }
 
   bool writeRawBytesLocked(const void *data, DWORD len) {
-    if (m_hSerial == INVALID_HANDLE_VALUE || m_ioDropped.load() || !m_hWriteEvent) {
+    if (m_ioDropped.load() || !data || len == 0U) return false;
+    if (m_usingBle) {
+      std::lock_guard<std::mutex> tlk(m_txMtx);
+      if (!m_bleClient.writeChunked(reinterpret_cast<const uint8_t *>(data), len)) {
+        m_ioDropped.store(true);
+        m_rpcCv.notify_all();
+        m_isotpCv.notify_all();
+        return false;
+      }
+      return true;
+    }
+    if (m_hSerial == INVALID_HANDLE_VALUE || !m_hWriteEvent) {
       return false;
     }
     std::lock_guard<std::mutex> tlk(m_txMtx);
@@ -1947,6 +2425,11 @@ private:
   }
 
   void closeLocked(bool sendIdleBurst) {
+    if (m_usingBle) {
+      m_bleClient.disconnect();
+      m_usingBle = false;
+      m_bleAddr  = 0ULL;
+    }
     if (m_hSerial != INVALID_HANDLE_VALUE) {
       // NEVER send 0x00x8 idle-handoff burst if a power-loss/flash job is armed on the dongle!
       if (sendIdleBurst && m_connected && !m_ioDropped.load() && !m_dongleJobActive) {
@@ -1962,6 +2445,12 @@ private:
     m_connected       = false;
     m_isotpTpEnable   = false;
     m_port.clear();
+    {
+      std::lock_guard<std::mutex> plk(m_profileMtx);
+      m_carProfileReadThisSession = false;
+      m_fastCarManifest = gunk_vtis::FastCarManifestResult{};
+      m_gpackReadiness  = gunk_gpack::GpackCarReadinessReport{};
+    }
   }
 
   bool configureHwIsotpLocked(uint8_t bus, uint32_t txId, uint32_t rxId,
@@ -2002,13 +2491,18 @@ private:
   bool pollTelemetryLocked() {
     uint16_t got = 0;
     GunkDongTelemetryRsp t = {};
+    const uint32_t tmo = m_usingBle ? 950U : 350U;
     if (!sendCmdWaitRspLocked(GD_CMD_HEARTBEAT_STATUS, nullptr, 0,
-                              GD_RSP_HEARTBEAT_STATUS, &t, sizeof(t), got, 350) ||
+                              GD_RSP_HEARTBEAT_STATUS, &t, sizeof(t), got, tmo) ||
         got < sizeof(GunkDongTelemetryRsp)) {
       return false;
     }
     m_telem = t;
     m_hello.vbat_mv = t.vbat_mv;
+    if (t.vbat_mv < 6000U) {
+      std::lock_guard<std::mutex> plk(m_profileMtx);
+      m_carProfileReadThisSession = false;
+    }
     m_dongleJobActive = (m_lastJobState.job_armed != 0U) ||
                         (m_lastJobState.recovery_pending != 0U) ||
                         ((t.hb_flags & (GD_HB_FLG_JOB_ARMED | GD_HB_FLG_RECOVERY_PENDING)) != 0U);
@@ -2080,7 +2574,8 @@ private:
                          uint16_t &outGot, uint32_t timeoutMs, uint8_t expectedRsp = 0U) {
     outGot    = 0;
     outRspCmd = 0;
-    if (m_hSerial == INVALID_HANDLE_VALUE || m_ioDropped.load()) return false;
+    if (!isTransportOpenLocked()) return false;
+    if (m_usingBle && timeoutMs < 1100U) timeoutMs = 1100U;
 
     const size_t rawLen = sizeof(GunkCobsHdr) + payloadLen + sizeof(uint16_t);
     std::vector<uint8_t> txRaw(rawLen);
@@ -2135,6 +2630,400 @@ private:
   }
 };
 
+// RAII Exclusive Write / Wizard Lock: suspends background telemetry polling, passive DTC sweeps,
+// and GunkDong Cluster Info HUD CAN traffic while any flash, EEPROM write, settings write, or key wizard runs.
+class ScopedStudioExclusiveWriteLock {
+public:
+  explicit ScopedStudioExclusiveWriteLock(DongleSession *sess, bool flashSafe = true)
+      : m_sess(sess) {
+    if (m_sess) {
+      m_sess->setExclusiveWriteBusy(true);
+      if (m_sess->isConnected()) {
+        (void)m_sess->setDiagLock(true, flashSafe);
+      }
+    }
+  }
+  ~ScopedStudioExclusiveWriteLock() {
+    release();
+  }
+  void release() {
+    if (m_sess) {
+      if (m_sess->isConnected()) {
+        (void)m_sess->setDiagLock(false, false);
+      }
+      m_sess->setExclusiveWriteBusy(false);
+      m_sess = nullptr;
+    }
+  }
+  ScopedStudioExclusiveWriteLock(const ScopedStudioExclusiveWriteLock &) = delete;
+  ScopedStudioExclusiveWriteLock &operator=(const ScopedStudioExclusiveWriteLock &) = delete;
+
+private:
+  DongleSession *m_sess = nullptr;
+};
+
+// ============================================================================
+// ESP32-P4 Handheld USB-C (`p4push`) & High-Speed Wi-Fi 6 HTTP Updater / .gpack Sync
+// ============================================================================
+namespace p4_remote {
+
+inline std::string encodeBase64(const uint8_t *src, size_t len) {
+  static constexpr char kTbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  std::string out;
+  out.reserve(((len + 2U) / 3U) * 4U);
+  size_t i = 0U;
+  while (i + 3U <= len) {
+    const uint32_t v = (static_cast<uint32_t>(src[i]) << 16U) |
+                       (static_cast<uint32_t>(src[i + 1U]) << 8U) |
+                       static_cast<uint32_t>(src[i + 2U]);
+    out.push_back(kTbl[(v >> 18U) & 0x3FU]);
+    out.push_back(kTbl[(v >> 12U) & 0x3FU]);
+    out.push_back(kTbl[(v >> 6U) & 0x3FU]);
+    out.push_back(kTbl[v & 0x3FU]);
+    i += 3U;
+  }
+  if (i < len) {
+    const uint32_t v = (static_cast<uint32_t>(src[i]) << 16U) |
+                       (((i + 1U) < len) ? (static_cast<uint32_t>(src[i + 1U]) << 8U) : 0UL);
+    out.push_back(kTbl[(v >> 18U) & 0x3FU]);
+    out.push_back(kTbl[(v >> 12U) & 0x3FU]);
+    out.push_back(((i + 1U) < len) ? kTbl[(v >> 6U) & 0x3FU] : '=');
+    out.push_back('=');
+  }
+  return out;
+}
+
+inline std::string bytesToHexLower(const uint8_t *b, size_t n) {
+  static constexpr char kHex[] = "0123456789abcdef";
+  std::string s;
+  s.reserve(n * 2U);
+  for (size_t i = 0U; i < n; ++i) {
+    s.push_back(kHex[(b[i] >> 4U) & 0x0FU]);
+    s.push_back(kHex[b[i] & 0x0FU]);
+  }
+  return s;
+}
+
+inline bool validateP4PushPayload(const char *kindTag,
+                                  const uint8_t *bytes,
+                                  uint32_t totalLen,
+                                  std::wstring &outErr) {
+  if (!kindTag || !bytes || totalLen < 64U) {
+    outErr = L"Selected file is empty or too small.";
+    return false;
+  }
+  std::string errUtf8;
+  if (_stricmp(kindTag, "fw") == 0 || _stricmp(kindTag, "p4fw") == 0) {
+    if (!gunk_vtis::validateEspFirmwareImage(bytes, totalLen, GD_ESP_CHIP_ID_P4, &errUtf8)) {
+      outErr = gunk_vtis::utf8ToWideStr(errUtf8);
+      return false;
+    }
+  } else if (_stricmp(kindTag, "c6fw") == 0) {
+    if (!gunk_vtis::validateEspFirmwareImage(bytes, totalLen, GD_ESP_CHIP_ID_C6, &errUtf8)) {
+      outErr = gunk_vtis::utf8ToWideStr(errUtf8);
+      return false;
+    }
+  } else if (_stricmp(kindTag, "gpack") == 0) {
+    gunk_gpack::GpackReader vr;
+    if (!vr.openMemory(bytes, totalLen, true, &errUtf8)) {
+      outErr = L"Invalid .gpack container: " + gunk_vtis::utf8ToWideStr(errUtf8);
+      return false;
+    }
+  } else {
+    outErr = L"Unknown P4 push target kind.";
+    return false;
+  }
+  return true;
+}
+
+inline bool waitForSerialTagLine(HANDLE h, const char *tagPrefix, uint32_t timeoutMs, std::string &outLine) {
+  outLine.clear();
+  std::string acc;
+  const double deadline = qpcNowMs() + static_cast<double>(timeoutMs);
+  uint8_t buf[256];
+  while (qpcNowMs() < deadline) {
+    DWORD got = 0;
+    if (ReadFile(h, buf, sizeof(buf), &got, nullptr) && got > 0) {
+      acc.append(reinterpret_cast<const char *>(buf), got);
+      size_t nl = 0;
+      while ((nl = acc.find('\n')) != std::string::npos) {
+        std::string ln = acc.substr(0, nl);
+        acc.erase(0, nl + 1U);
+        while (!ln.empty() && (ln.back() == '\r' || ln.back() == ' ')) ln.pop_back();
+        if (ln.find(tagPrefix) != std::string::npos) {
+          outLine = ln;
+          return true;
+        }
+      }
+    } else {
+      Sleep(1);
+    }
+  }
+  return false;
+}
+
+inline bool pushPayloadToHandheldUsb(const std::wstring &comPort,
+                                     const char *kindTag,
+                                     const uint8_t *bytes,
+                                     uint32_t totalLen,
+                                     bool noReboot,
+                                     bool dryRun,
+                                     const std::function<void(int, const std::wstring &)> &onProg,
+                                     std::wstring &outMsg) {
+  if (!validateP4PushPayload(kindTag, bytes, totalLen, outMsg)) {
+    return false;
+  }
+  DWORD winErr = 0;
+  HANDLE h = openSerialNoReset(comPort, 115200, &winErr, false);
+  if (h == INVALID_HANDLE_VALUE) {
+    outMsg = L"Cannot open Handheld USB port " + comPort + L" (error " + std::to_wstring(winErr) + L").";
+    return false;
+  }
+
+  const uint32_t crc32 = gunk_vtis::crc32Ieee(bytes, totalLen);
+  uint8_t sha[32]{};
+  gunk_vtis::sha256Compute(bytes, totalLen, sha);
+  const std::string shaHex = bytesToHexLower(sha, 32U);
+
+  auto writeLine = [&](const std::string &s) -> bool {
+    DWORD totalWr = 0;
+    while (totalWr < s.size()) {
+      DWORD wr = 0;
+      if (!WriteFile(h, s.data() + totalWr, static_cast<DWORD>(s.size() - totalWr), &wr, nullptr) || wr == 0) {
+        return false;
+      }
+      totalWr += wr;
+    }
+    return true;
+  };
+
+  PurgeComm(h, PURGE_RXCLEAR | PURGE_TXCLEAR);
+
+  // Negotiate 921600 high-speed UART burst mode (falls back to 115200 transparently if unsupported)
+  bool switched921k = false;
+  auto setHostComBaud = [&](DWORD newBaud) {
+    DCB dcb{};
+    dcb.DCBlength = sizeof(dcb);
+    if (GetCommState(h, &dcb)) {
+      dcb.BaudRate = newBaud;
+      SetCommState(h, &dcb);
+    }
+    PurgeComm(h, PURGE_RXCLEAR | PURGE_TXCLEAR);
+  };
+  {
+    std::string baudRsp;
+    if (writeLine("\r\np4push baud 921600\r\n") &&
+        waitForSerialTagLine(h, "[P4PUSH_BAUD]", 800U, baudRsp) &&
+        baudRsp.find("ok=1") != std::string::npos) {
+      Sleep(40);
+      setHostComBaud(921600);
+      switched921k = true;
+    }
+  }
+  auto closeAndRestoreBaud = [&]() {
+    if (switched921k) {
+      std::string br;
+      (void)writeLine("\r\np4push baud 115200\r\n");
+      (void)waitForSerialTagLine(h, "[P4PUSH_BAUD]", 600U, br);
+      Sleep(35);
+      setHostComBaud(115200);
+      switched921k = false;
+    }
+    CloseHandle(h);
+  };
+
+  char beginCmd[192];
+  std::snprintf(beginCmd, sizeof(beginCmd), "\r\np4push begin %s %lu %08lx %s\r\n",
+                kindTag, static_cast<unsigned long>(totalLen),
+                static_cast<unsigned long>(crc32), shaHex.c_str());
+
+  std::string rspLine;
+  if (!writeLine(beginCmd) || !waitForSerialTagLine(h, "[P4PUSH_BEGIN]", 6000U, rspLine) ||
+      rspLine.find("ok=1") == std::string::npos) {
+    closeAndRestoreBaud();
+    outMsg = rspLine.empty()
+               ? (L"Handheld on " + comPort + L" did not answer p4push (check COM port & v3.0.0 firmware).")
+               : (L"Handheld rejected start: " + gunk_vtis::utf8ToWideStr(rspLine));
+    return false;
+  }
+
+  uint32_t off = 0UL;
+  int lastPct = -1;
+  while (off < totalLen) {
+    const uint32_t step = std::min<uint32_t>(1024UL, totalLen - off);
+    const uint16_t crc16 = gunkdong_crc16_ccitt(bytes + off, step);
+    const std::string b64 = encodeBase64(bytes + off, step);
+
+    std::string chunkCmd;
+    chunkCmd.reserve(40U + b64.size());
+    char hdr[48];
+    std::snprintf(hdr, sizeof(hdr), "p4push b64 %lu %04x ",
+                  static_cast<unsigned long>(off), static_cast<unsigned>(crc16));
+    chunkCmd += hdr;
+    chunkCmd += b64;
+    chunkCmd += "\r\n";
+
+    if (!writeLine(chunkCmd) || !waitForSerialTagLine(h, "[P4PUSH_CHUNK]", 4000U, rspLine) ||
+        rspLine.find("ok=1") == std::string::npos) {
+      (void)writeLine("p4push abort\r\n");
+      closeAndRestoreBaud();
+      outMsg = L"USB chunk transfer failed at offset " + std::to_wstring(off) + L": " +
+               gunk_vtis::utf8ToWideStr(rspLine);
+      return false;
+    }
+    off += step;
+    if (onProg) {
+      const int pct = 5 + static_cast<int>((static_cast<uint64_t>(off) * 85ULL) / totalLen);
+      if (pct != lastPct) {
+        lastPct = pct;
+        wchar_t pbuf[96];
+        swprintf(pbuf, 96, L"Streaming to Handheld over USB-C (%lu / %lu KB)...",
+                 static_cast<unsigned long>(off / 1024UL),
+                 static_cast<unsigned long>(totalLen / 1024UL));
+        onProg(pct, pbuf);
+      }
+    }
+  }
+
+  if (onProg) onProg(94, L"Verifying Handheld Flash / SPIFFS SHA-256...");
+  std::string commitCmd = "p4push commit";
+  if (noReboot) commitCmd += " noreboot";
+  if (dryRun)   commitCmd += " dryrun";
+  commitCmd += "\r\n";
+
+  if (!writeLine(commitCmd) || !waitForSerialTagLine(h, "[P4PUSH_COMMIT]", 35000U, rspLine) ||
+      rspLine.find("ok=1") == std::string::npos) {
+    closeAndRestoreBaud();
+    outMsg = L"Handheld SHA-256 commit failed: " + gunk_vtis::utf8ToWideStr(rspLine);
+    return false;
+  }
+
+  closeAndRestoreBaud();
+  if (onProg) onProg(100, L"Handheld Verified & Updated!");
+  outMsg = L"Handheld USB push verified: " + gunk_vtis::utf8ToWideStr(rspLine);
+  return true;
+}
+
+inline bool pushPayloadToHandheldWifiHttp(const std::wstring &hostOrUrl,
+                                          const char *kindTag,
+                                          const uint8_t *bytes,
+                                          uint32_t totalLen,
+                                          bool noReboot,
+                                          bool dryRun,
+                                          const std::function<void(int, const std::wstring &)> &onProg,
+                                          std::wstring &outMsg) {
+  if (!validateP4PushPayload(kindTag, bytes, totalLen, outMsg)) {
+    return false;
+  }
+  std::wstring host = hostOrUrl;
+  if (host.rfind(L"http://", 0) == 0) host.erase(0, 7);
+  else if (host.rfind(L"https://", 0) == 0) host.erase(0, 8);
+  while (!host.empty() && (host.back() == L'/' || host.back() == L' ')) host.pop_back();
+  INTERNET_PORT port = INTERNET_DEFAULT_HTTP_PORT;
+  const size_t colon = host.find(L':');
+  if (colon != std::wstring::npos) {
+    port = static_cast<INTERNET_PORT>(_wtoi(host.substr(colon + 1U).c_str()));
+    host.resize(colon);
+  }
+  if (host.empty()) {
+    outMsg = L"Enter the Handheld Wi-Fi IP address shown on GunkDiag (e.g. 192.168.4.1).";
+    return false;
+  }
+
+  const uint32_t crc32 = gunk_vtis::crc32Ieee(bytes, totalLen);
+  uint8_t sha[32]{};
+  gunk_vtis::sha256Compute(bytes, totalLen, sha);
+  const std::wstring shaW = gunk_vtis::utf8ToWideStr(bytesToHexLower(sha, 32U));
+
+  const wchar_t *ep = (_stricmp(kindTag, "gpack") == 0) ? L"/api/gpack_upload"
+                    : (_stricmp(kindTag, "c6fw") == 0)  ? L"/api/c6fw_upload"
+                                                        : L"/api/ota_p4";
+  wchar_t pathBuf[320];
+  swprintf(pathBuf, 320, L"%ls?bytes=%lu&crc32=%08lx&sha256=%ls&noreboot=%d&dryrun=%d",
+           ep, static_cast<unsigned long>(totalLen), static_cast<unsigned long>(crc32),
+           shaW.c_str(), noReboot ? 1 : 0, dryRun ? 1 : 0);
+
+  const std::string boundary = "----GunkSuiteWifiPushBoundary300";
+  const char *fname = (_stricmp(kindTag, "gpack") == 0) ? "gunk_my03_11.gpack"
+                    : (_stricmp(kindTag, "c6fw") == 0)  ? "gunkdong_c6.bin"
+                                                        : "GunkDiag.ino.bin";
+  std::string mpHead = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"" +
+                       fname + "\"\r\nContent-Type: application/octet-stream\r\n\r\n";
+  std::string mpTail = "\r\n--" + boundary + "--\r\n";
+  const DWORD totalHttpBytes = static_cast<DWORD>(mpHead.size() + totalLen + mpTail.size());
+
+  HINTERNET hSess = WinHttpOpen(L"DongleSuite93BLS/3.0.0", WINHTTP_ACCESS_TYPE_NO_PROXY,
+                                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+  if (!hSess) { outMsg = L"WinHttpOpen failed."; return false; }
+  WinHttpSetTimeouts(hSess, 4000, 5000, 20000, 30000);
+
+  HINTERNET hConn = WinHttpConnect(hSess, host.c_str(), port, 0);
+  if (!hConn) { WinHttpCloseHandle(hSess); outMsg = L"WinHttpConnect failed to " + host; return false; }
+
+  HINTERNET hReq = WinHttpOpenRequest(hConn, L"POST", pathBuf, nullptr,
+                                      WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0);
+  if (!hReq) {
+    WinHttpCloseHandle(hConn); WinHttpCloseHandle(hSess);
+    outMsg = L"WinHttpOpenRequest failed.";
+    return false;
+  }
+
+  std::wstring ctHdr = L"Content-Type: multipart/form-data; boundary=" + gunk_vtis::utf8ToWideStr(boundary);
+  BOOL ok = WinHttpSendRequest(hReq, ctHdr.c_str(), static_cast<DWORD>(-1),
+                               WINHTTP_NO_REQUEST_DATA, 0, totalHttpBytes, 0);
+  DWORD wr = 0;
+  if (ok) ok = WinHttpWriteData(hReq, mpHead.data(), static_cast<DWORD>(mpHead.size()), &wr);
+
+  uint32_t off = 0UL;
+  while (ok && off < totalLen) {
+    const DWORD step = static_cast<DWORD>(std::min<uint32_t>(16384UL, totalLen - off));
+    ok = WinHttpWriteData(hReq, bytes + off, step, &wr);
+    off += step;
+    if (ok && onProg) {
+      const int pct = 5 + static_cast<int>((static_cast<uint64_t>(off) * 85ULL) / totalLen);
+      wchar_t pbuf[96];
+      swprintf(pbuf, 96, L"Wi-Fi 6 High-Speed Push (%lu / %lu KB)...",
+               static_cast<unsigned long>(off / 1024UL),
+               static_cast<unsigned long>(totalLen / 1024UL));
+      onProg(pct, pbuf);
+    }
+  }
+  if (ok) ok = WinHttpWriteData(hReq, mpTail.data(), static_cast<DWORD>(mpTail.size()), &wr);
+  if (ok) {
+    if (onProg) onProg(94, L"Verifying Handheld SHA-256...");
+    ok = WinHttpReceiveResponse(hReq, nullptr);
+  }
+
+  DWORD statusCode = 0, scSz = sizeof(statusCode);
+  std::string body;
+  if (ok) {
+    WinHttpQueryHeaders(hReq, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                        WINHTTP_HEADER_NAME_BY_INDEX, &statusCode, &scSz, WINHTTP_NO_HEADER_INDEX);
+    DWORD avail = 0;
+    while (WinHttpQueryDataAvailable(hReq, &avail) && avail > 0) {
+      std::vector<char> tmp(avail);
+      DWORD rd = 0;
+      if (!WinHttpReadData(hReq, tmp.data(), avail, &rd) || rd == 0) break;
+      body.append(tmp.data(), rd);
+    }
+  }
+
+  WinHttpCloseHandle(hReq);
+  WinHttpCloseHandle(hConn);
+  WinHttpCloseHandle(hSess);
+
+  if (!ok || statusCode != 200 || body.find("\"ok\":true") == std::string::npos) {
+    outMsg = L"Wi-Fi 6 push failed (HTTP " + std::to_wstring(statusCode) + L"): " +
+             gunk_vtis::utf8ToWideStr(body);
+    return false;
+  }
+  if (onProg) onProg(100, L"Handheld Wi-Fi 6 Update Complete!");
+  outMsg = L"Wi-Fi 6 push verified: " + gunk_vtis::utf8ToWideStr(body);
+  return true;
+}
+
+} // namespace p4_remote
+
 // ============================================================================
 // Commercial Windows App, 32-Bit SAE J2534-1/2 & Native ISO 22900-2 D-PDU Installer
 // ============================================================================
@@ -2145,8 +3034,8 @@ static constexpr const wchar_t *kRootXmlPathW          = L"C:\\ProgramData\\Gunk
 static constexpr const wchar_t *kIniPathW              = L"C:\\ProgramData\\GunkDongle\\gunkdongle.ini";
 static constexpr const wchar_t *kLogPathW              = L"C:\\ProgramData\\GunkDongle\\dpdu_debug.log";
 static constexpr const wchar_t *kAppVendorDirW         = L"C:\\Program Files (x86)\\Sanderson Tech";
-static constexpr const wchar_t *kAppInstallDirW        = L"C:\\Program Files (x86)\\Sanderson Tech\\Gunk Dongle Studio";
-static constexpr const wchar_t *kAppExePathW           = L"C:\\Program Files (x86)\\Sanderson Tech\\Gunk Dongle Studio\\GunkDongleStudio.exe";
+static constexpr const wchar_t *kAppInstallDirW        = L"C:\\Program Files (x86)\\Sanderson Tech\\Gunk Dongle Suite";
+static constexpr const wchar_t *kAppExePathW           = L"C:\\Program Files (x86)\\Sanderson Tech\\Gunk Dongle Suite\\GunkDongleSuite_9440.exe";
 
 static constexpr const wchar_t *kPassThruSubkeyPrimary = L"SOFTWARE\\PassThruSupport.04.04\\Gunk Dongle";
 static constexpr const wchar_t *kPassThruSubkeyLegacy  = L"SOFTWARE\\PassThruSupport.04.04\\GunkDong";
@@ -2182,12 +3071,12 @@ inline std::wstring resolveKnownFolderOrEnv(int csidl, const wchar_t *envVar, co
 inline std::wstring startMenuShortcutPathW() {
   std::wstring dir = resolveKnownFolderOrEnv(CSIDL_COMMON_PROGRAMS, L"ProgramData",
                                              L"\\Microsoft\\Windows\\Start Menu\\Programs");
-  return dir.empty() ? L"" : (dir + L"\\Gunk Dongle Studio.lnk");
+  return dir.empty() ? L"" : (dir + L"\\Gunk Dongle Suite (9440).lnk");
 }
 
 inline std::wstring desktopShortcutPathW() {
   std::wstring dir = resolveKnownFolderOrEnv(CSIDL_COMMON_DESKTOPDIRECTORY, L"PUBLIC", L"\\Desktop");
-  return dir.empty() ? L"" : (dir + L"\\Gunk Dongle Studio.lnk");
+  return dir.empty() ? L"" : (dir + L"\\Gunk Dongle Suite (9440).lnk");
 }
 
 inline bool createShellShortcut(const std::wstring &lnkPath, const std::wstring &targetExe,
@@ -2507,7 +3396,7 @@ inline bool installElevatedNow(const std::wstring &comPortOverride, std::wstring
     wroteJ2534 = CopyFileW(sidecarJ2534.c_str(), j2534DllPath.c_str(), FALSE) != FALSE;
   }
   if (!wroteJ2534) {
-    if (outMsg) *outMsg = L"Failed to write C:\\ProgramData\\GunkDongle\\GunkDongleJ2534.dll (is Tech2Win running?).";
+    if (outMsg) *outMsg = L"Failed to write C:\\ProgramData\\GunkDongle\\GunkDongleJ2534.dll (is a 32-bit diagnostic client running?).";
     return false;
   }
 
@@ -2516,7 +3405,7 @@ inline bool installElevatedNow(const std::wstring &comPortOverride, std::wstring
     wroteDpdu = CopyFileW(sidecarDpdu.c_str(), dpduDllPath.c_str(), FALSE) != FALSE;
   }
   if (!wroteDpdu) {
-    if (outMsg) *outMsg = L"Failed to write C:\\ProgramData\\GunkDongle\\GunkDongleDPDU.dll (is Tech2Win running?).";
+    if (outMsg) *outMsg = L"Failed to write C:\\ProgramData\\GunkDongle\\GunkDongleDPDU.dll (is a 32-bit diagnostic client running?).";
     return false;
   }
 
@@ -2593,9 +3482,9 @@ inline bool installElevatedNow(const std::wstring &comPortOverride, std::wstring
 
   // 6. Create Start Menu and Desktop shortcuts
   createShellShortcut(startMenuShortcutPathW(), appExeDst, kAppInstallDirW,
-                      L"Gunk Dongle Studio v2.1.0 - Companion App, J2534 & Tech2Win D-PDU Manager");
+                      L"Gunk Dongle Suite (9440 & 9460 Edition) v3.0.0 - Companion App, SAE J2534 & ISO 22900-2 D-PDU Manager");
   createShellShortcut(desktopShortcutPathW(), appExeDst, kAppInstallDirW,
-                      L"Gunk Dongle Studio v2.1.0 - Companion App, J2534 & Tech2Win D-PDU Manager");
+                      L"Gunk Dongle Suite (9440 & 9460 Edition) v3.0.0 - Companion App, SAE J2534 & ISO 22900-2 D-PDU Manager");
 
   // 7. Register in Windows Installed Apps (Add/Remove Programs)
   RegDeleteKeyExW(HKEY_LOCAL_MACHINE, kUninstallSubkeyLegacy, KEY_WOW64_32KEY, 0);
@@ -2609,9 +3498,9 @@ inline bool installElevatedNow(const std::wstring &comPortOverride, std::wstring
     auto setUnDw = [&](const wchar_t *nm, DWORD v) {
       RegSetValueExW(hUn, nm, 0, REG_DWORD, (const BYTE *)&v, sizeof(DWORD));
     };
-    setUnSz(L"DisplayName",     L"Gunk Dongle Studio & Tech2Win / J2534 Drivers v2.1.0");
+    setUnSz(L"DisplayName",     L"Gunk Dongle Suite & SAE J2534 / ISO 22900-2 Drivers v3.0.0");
     setUnSz(L"Publisher",       L"Sanderson Tech LLC");
-    setUnSz(L"DisplayVersion",  L"2.1.0");
+    setUnSz(L"DisplayVersion",  L"3.0.0");
     setUnSz(L"DisplayIcon",     appExeDst + L",0");
     setUnSz(L"InstallLocation", kAppInstallDirW);
     setUnSz(L"UninstallString", L"\"" + appExeDst + L"\" /uninstall");
@@ -2623,7 +3512,7 @@ inline bool installElevatedNow(const std::wstring &comPortOverride, std::wstring
   }
 
   if (outMsg) {
-    *outMsg = L"Installed Gunk Dongle Studio (Program Files x86 + Shortcuts) + J2534 + Native Tech2Win D-PDU (GunkDongleDPDU.dll).";
+    *outMsg = L"Installed Gunk Dongle Suite (Program Files x86 + Shortcuts) + J2534 + ISO 22900-2 MVCI D-PDU (GunkDongleDPDU.dll).";
   }
   return true;
 }
@@ -2690,7 +3579,7 @@ inline bool uninstallElevatedNow(std::wstring *outMsg = nullptr) {
 
   if (outMsg) {
     *outMsg = prevRoot.empty()
-                  ? L"Uninstalled Gunk Dongle Studio, shortcuts, J2534 & Tech2Win D-PDU drivers cleanly."
+                  ? L"Uninstalled Gunk Dongle Suite, shortcuts, J2534 & ISO 22900-2 D-PDU drivers cleanly."
                   : (L"Uninstalled Gunk Dongle Suite and restored previous D-PDU Root File: " + prevRoot);
   }
   return true;
@@ -2729,8 +3618,8 @@ inline bool runWithUacIfNeeded(HWND hwndParent, bool installAction, const std::w
     CloseHandle(sei.hProcess);
     if (exitCode == 0) {
       outMsg = installAction
-                   ? L"Installed Gunk Dongle Studio (Program Files x86 + Shortcuts) + 32-bit J2534 & Native Tech2Win D-PDU."
-                   : L"Uninstalled Gunk Dongle Studio, J2534 & Tech2Win D-PDU cleanly (restored any prior GM MDI setup).";
+                   ? L"Installed Gunk Dongle Suite (Program Files x86 + Shortcuts) + 32-bit J2534 & ISO 22900-2 MVCI D-PDU."
+                   : L"Uninstalled Gunk Dongle Suite, J2534 & ISO 22900-2 D-PDU cleanly (restored any prior GM MDI setup).";
       return true;
     }
   }
@@ -2838,9 +3727,9 @@ inline J2534ProbeResult runLiveProbe32(const std::wstring &comPort, bool preferE
   if (!customVerdict.empty()) {
     res.verdict = customVerdict;
   } else if (res.passed) {
-    res.verdict = L"J2534 + NATIVE TECH2WIN D-PDU: PASS";
+    res.verdict = L"J2534 + ISO 22900-2 MVCI D-PDU: PASS";
   } else {
-    res.verdict = L"FAIL \u2014 32-BIT J2534 / TECH2WIN D-PDU SELF-TEST FAILED";
+    res.verdict = L"FAIL \u2014 32-BIT J2534 / ISO 22900-2 D-PDU SELF-TEST FAILED";
   }
   return res;
 }

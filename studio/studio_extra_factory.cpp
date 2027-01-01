@@ -82,9 +82,70 @@ void drawTxt(Gdiplus::Graphics &g, const std::wstring &s, Gdiplus::Font *f,
 void drawBtn(Gdiplus::Graphics &g, Gdiplus::Font *f, const Gdiplus::RectF &r,
              const std::wstring &lbl, Gdiplus::ARGB bg, Gdiplus::ARGB bdr,
              Gdiplus::ARGB fg, float sc, bool en, ExtraRegisterHitFn regHit, std::function<void()> fn) {
-  fillCard(g, r, 7.0f * sc, en ? bg : 0xFF10151A, en ? bdr : COL_BORDER_SUBTLE, 1.2f * sc);
-  drawTxt(g, lbl, f, r, en ? fg : COL_TEXT_MUTED, Gdiplus::StringAlignmentCenter);
+  const bool hov = en && theme_v246::isCanvasRectHovered(r, false);
+  const Gdiplus::ARGB fill = en
+      ? (hov ? theme_v246::computeHoveredFill(bg, theme_v246::isStudioThemeLight()) : bg)
+      : COL_BG_DISABLED;
+  fillCard(g, r, 7.0f * sc, fill, en ? bdr : COL_BORDER_DISABLED, 1.2f * sc);
+  drawTxt(g, lbl, f, r, en ? fg : COL_TEXT_DISABLED, Gdiplus::StringAlignmentCenter);
   if (en && regHit && fn) regHit(r, std::move(fn));
+}
+
+std::wstring getCodingUndoIniPathW(DongleSession *sess, bool createDirs) {
+  std::wstring vinTag = L"ACTIVE";
+  if (sess && sess->hasActiveCarProfile()) {
+    const auto mf = sess->getActiveCarManifest();
+    char v[18]{};
+    memcpy(v, mf.scan.vin, 17U);
+    v[17] = '\0';
+    std::wstring clean;
+    for (int i = 0; i < 17 && v[i] != '\0'; ++i) {
+      if ((v[i] >= 'A' && v[i] <= 'Z') || (v[i] >= '0' && v[i] <= '9') || (v[i] >= 'a' && v[i] <= 'z')) {
+        clean.push_back(static_cast<wchar_t>(toupper(static_cast<unsigned char>(v[i]))));
+      }
+    }
+    if (!clean.empty()) vinTag = clean;
+  }
+  const std::wstring dir = sec_local::getLocalBackupsDir(createDirs);
+  return dir.empty() ? L"" : (dir + L"\\orig_coding_" + vinTag + L".ini");
+}
+
+void saveOrigCodingBackupHex(DongleSession *sess, const char *key, const std::vector<uint8_t> &bytes) {
+  if (bytes.empty() || !key) return;
+  const std::wstring ini = getCodingUndoIniPathW(sess, true);
+  if (ini.empty()) return;
+  const std::wstring wKey = utf8ToWide(key);
+  wchar_t existing[256]{};
+  if (GetPrivateProfileStringW(L"OriginalCoding", wKey.c_str(), L"", existing, 255, ini.c_str()) > 0) {
+    return; // Preserve immutable first-seen factory coding snapshot
+  }
+  std::wstring hex;
+  for (uint8_t b : bytes) {
+    wchar_t hb[4];
+    swprintf(hb, 4, L"%02X", (unsigned)b);
+    hex += hb;
+  }
+  WritePrivateProfileStringW(L"OriginalCoding", wKey.c_str(), hex.c_str(), ini.c_str());
+}
+
+bool loadOrigCodingBackupHex(DongleSession *sess, const char *key, std::vector<uint8_t> &outBytes) {
+  outBytes.clear();
+  if (!key) return false;
+  const std::wstring ini = getCodingUndoIniPathW(sess, false);
+  if (ini.empty() || GetFileAttributesW(ini.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+  wchar_t hex[256]{};
+  const DWORD n = GetPrivateProfileStringW(L"OriginalCoding", utf8ToWide(key).c_str(), L"", hex, 255, ini.c_str());
+  if (n < 2U || (n & 1U) != 0U) return false;
+  for (DWORD i = 0; i + 1 < n; i += 2) {
+    wchar_t pair[3] = {hex[i], hex[i + 1], L'\0'};
+    outBytes.push_back(static_cast<uint8_t>(wcstoul(pair, nullptr, 16)));
+  }
+  return !outBytes.empty();
+}
+
+bool hasAnyOrigCodingBackup(DongleSession *sess) {
+  const std::wstring ini = getCodingUndoIniPathW(sess, false);
+  return !ini.empty() && GetFileAttributesW(ini.c_str()) != INVALID_FILE_ATTRIBUTES;
 }
 
 void drawChk(Gdiplus::Graphics &g, Gdiplus::Font *f, const Gdiplus::RectF &r,
@@ -117,10 +178,10 @@ bool readIbusDid(DongleSession &session, uint16_t txId, uint8_t did, std::vector
 
 bool writeIbusDid27(DongleSession &session, uint16_t txId, uint8_t did, const std::vector<uint8_t> &val) {
   if (val.empty()) return false;
+  if ((txId == 0x246U || txId == 0x247U) && !gunk_vtis::isAllowedMiuWriteDid3B(did)) {
+    return false; // Hard odometer EEPROM write-protection!
+  }
   std::vector<uint8_t> rx;
-  const uint8_t r10[2] = {0x10U, 0x02U};
-  (void)session.transceiveHwIsotp(GD_BUS_IBUS_33K3, txId, txId + 0x400U, r10, 2U, rx, 650U);
-
   uint16_t algo = sec_local::lookupChannelAlgo(txId, txId + 0x400U, 0x01U);
   if (algo == 0U) algo = 0x0339U;
   std::wstring secErr;
@@ -144,13 +205,11 @@ ExtraFactoryController::~ExtraFactoryController() {
 
 void ExtraFactoryController::init(HWND hwnd,
                                   DongleSession *session,
-                                  garage::GarageController *garageCtrl,
                                   gunk_fw::GunkFirmwareController *gunkFwCtrl,
                                   ExtraSetStatusFn statusCb,
                                   ExtraModalGuardFn modalCb) {
   m_hwnd       = hwnd;
   m_session    = session;
-  m_garage     = garageCtrl;
   m_gunkFw     = gunkFwCtrl;
   m_setStatus  = std::move(statusCb);
   m_modalGuard = std::move(modalCb);
@@ -173,26 +232,7 @@ bool ExtraFactoryController::isSelectedModuleUnlocked() const {
 }
 
 bool ExtraFactoryController::isAutoDetectedOgPin8() const {
-  if (m_gunkFw) {
-    for (int i = 0; i < 4; ++i) {
-      if (m_gunkFw->isModuleGunked(i)) return false; // Live 9440 GMLAN module verified -> 9440!
-    }
-  }
-  if (!m_garage) return false;
-  const auto veh = m_garage->getActiveVehicle();
-  if (veh.vin.size() >= 4U) {
-    if (veh.vin.compare(0, 4, "YS3F") == 0 || veh.vin.compare(0, 4, "ys3f") == 0) return false;
-    if (!veh.is_template &&
-        (veh.vin.compare(0, 4, "YS3D") == 0 || veh.vin.compare(0, 4, "YS3E") == 0 ||
-         veh.vin.compare(0, 4, "ys3d") == 0 || veh.vin.compare(0, 4, "ys3e") == 0)) {
-      return true;
-    }
-  }
-  if (!veh.is_template &&
-      (veh.platform == garage::PLAT_OG95_98_10 || veh.platform == garage::PLAT_OG93_98_02)) {
-    return true;
-  }
-  return false; // Default to 2003-2011 9-3 (9440) when offline with no active OG car!
+  return false; // 9-3NG & BLS Suite Edition targets 9440 / 9460 GMLAN by default
 }
 
 bool ExtraFactoryController::isEffectiveOgPin8Platform() const {
@@ -224,21 +264,16 @@ void ExtraFactoryController::launchTask(std::function<void()> fn) {
 void ExtraFactoryController::openModuleDropdownMenu(int screenX, int screenY) {
   if (!m_hwnd) return;
   if (m_modalGuard) m_modalGuard(true);
-  HMENU hMenu = CreatePopupMenu();
+  std::vector<ownerdraw_ui::ThemedMenuItem> items;
   for (int i = 0; i < 5; ++i) {
-    UINT fl = MF_STRING | ((m_selModule == i) ? MF_CHECKED : 0U);
     std::wstring tag = kModuleDropdownNames[i];
     if (i < 4 && m_gunkFw) {
-      tag += (m_gunkFw->isModuleGunked(i) ? L"   [GUNK v2.5]" :
-              (m_gunkFw->isBenchMode()    ? L"   [BENCH UNLOCKED]" : L"   [LOCKED \u2014 STOCK]"));
+      tag += (m_gunkFw->isModuleGunked(i) ? L"   [GUNKED (v3)]" :
+              (m_gunkFw->isBenchMode()    ? L"   [BENCH UNLOCKED]" : L"   [LOCKED \u2014 FACTORY STOCK]"));
     }
-    AppendMenuW(hMenu, fl, 2000 + i, tag.c_str());
+    items.push_back({2000 + i, tag, (m_selModule == i), true});
   }
-  POINT pt{screenX, screenY};
-  ClientToScreen(m_hwnd, &pt);
-  const int cmd = TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
-                                 pt.x, pt.y, 0, m_hwnd, nullptr);
-  DestroyMenu(hMenu);
+  const int cmd = ownerdraw_ui::showThemedPopupMenu(m_hwnd, screenX, screenY, items);
   if (m_modalGuard) m_modalGuard(false);
   if (cmd >= 2000 && cmd < 2005) {
     m_selModule = cmd - 2000;
@@ -249,30 +284,25 @@ void ExtraFactoryController::openModuleDropdownMenu(int screenX, int screenY) {
 void ExtraFactoryController::openWheelButtonDropdownMenu(bool isShiftUp, int screenX, int screenY) {
   if (!m_hwnd) return;
   if (m_modalGuard) m_modalGuard(true);
-  HMENU hMenu = CreatePopupMenu();
   const uint8_t curId   = isShiftUp ? m_cimMautoUpBtn : m_cimMautoDnBtn;
   const uint8_t otherId = isShiftUp ? m_cimMautoDnBtn : m_cimMautoUpBtn;
+  std::vector<ownerdraw_ui::ThemedMenuItem> items;
   for (size_t i = 0; i < 13U; ++i) {
     const uint8_t bid = kGunkWheelBtnChoices[i].id;
     std::wstring lbl(kGunkWheelBtnChoices[i].label);
-    UINT fl = MF_STRING;
-    if (bid == curId) fl |= MF_CHECKED;
+    bool en = true;
     if (bid != CIM_WBTN_OFF && bid == otherId) {
-      fl |= MF_GRAYED;
+      en = false;
       lbl += isShiftUp ? L"  [Assigned to Shift DOWN]" : L"  [Assigned to Shift UP]";
     }
-    AppendMenuW(hMenu, fl, 2100 + (int)i, lbl.c_str());
+    items.push_back({2100 + (int)i, lbl, (bid == curId), en});
   }
-  POINT pt{screenX, screenY};
-  ClientToScreen(m_hwnd, &pt);
-  const int cmd = TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
-                                 pt.x, pt.y, 0, m_hwnd, nullptr);
-  DestroyMenu(hMenu);
+  const int cmd = ownerdraw_ui::showThemedPopupMenu(m_hwnd, screenX, screenY, items);
   if (m_modalGuard) m_modalGuard(false);
   if (cmd >= 2100 && cmd < 2113) {
     const uint8_t picked = kGunkWheelBtnChoices[cmd - 2100].id;
     if (picked != CIM_WBTN_OFF && picked == otherId) {
-      notify(L"Shift UP (+) and Shift DOWN (-) must use distinct steering-wheel buttons (P0826 guard).", COL_AMBER);
+      notify(L"Shift UP (+) and Shift DOWN (-) must use distinct steering-wheel buttons.", COL_AMBER);
       return;
     }
     if (isShiftUp) m_cimMautoUpBtn = picked;
@@ -329,9 +359,9 @@ void ExtraFactoryController::actionBindLiveWheelButton(bool isShiftUp) {
       else           m_cimMautoDnBtn = got;
     }
 
-    notify(std::wstring(L"Captured live 0x290 steering-wheel button -> ") +
+    notify(std::wstring(L"Captured steering-wheel button -> ") +
                (isShiftUp ? L"Shift UP (+): " : L"Shift DOWN (-): ") + wheelBtnLabelW(got) +
-               L" \u2014 click [APPLY CIM OPTIONS (<1 SEC)] to write $3B F7!",
+               L" \u2014 click [SAVE SETTINGS] to apply!",
            COL_EMERALD);
   });
 }
@@ -353,7 +383,7 @@ void ExtraFactoryController::actionReadLiveGunkOption(int modIdx0To3) {
     if (!m_session->transceiveHwIsotp(bus, txId, txId + 0x400U, reqF7, 2U, rx, 800U) ||
         rx.size() < 18U || rx[0] != 0x5AU || rx[1] != kGunkOptDid ||
         !validateGunkOptionBlock(&rx[2], 16U, &blk)) {
-      notify(L"Module did not return a valid $1A F7 GunkModOptionBlock \u2014 Gunk this module once in Tab 1 (Gunk Modules) first.", COL_AMBER);
+      notify(L"Module does not have Custom Upgrade active yet \u2014 run Install Custom Upgrade in [Module Upgrades] first.", COL_AMBER);
       return;
     }
 
@@ -371,6 +401,8 @@ void ExtraFactoryController::actionReadLiveGunkOption(int modIdx0To3) {
         if (blk.param2 <= 2U) m_cimTapMode = blk.param2;
         m_cimOppCancel    = (blk.flags & kCimOptFlagOppCancel) != 0U;
         m_cimUnpluggedScl = isCimUnpluggedSclEnabled(blk);
+        m_cimPushStart    = (blk.param8 == 0U) || ((blk.param8 & kCimOptP8PushStartEn) != 0U);
+        m_cimFob4Start    = (blk.param8 == 0U) || ((blk.param8 & kCimOptP8Fob4thStartEn) != 0U);
         m_cimNoIcm        = (blk.param3 & kCimOptP3NoIcm) != 0U;
         m_cimDriveChime   = (blk.param3 & kCimOptP3DriveChime) != 0U;
         m_cimMautoUpBtn   = blk.param4;
@@ -411,12 +443,18 @@ void ExtraFactoryController::actionReadLiveGunkOption(int modIdx0To3) {
         m_recReverseWiper = ((val[0] & 0x02U) != 0U);
       }
     }
-    notify(std::wstring(L"Read live $1A F7 Gunk v2.5 option block from ") + kModuleShortPills[modIdx0To3] + L"!", COL_EMERALD);
+    notify(std::wstring(L"Read live Custom Upgrade settings from ") + kModuleShortPills[modIdx0To3] + L"!", COL_EMERALD);
   });
 }
 
 void ExtraFactoryController::actionApplyLiveGunkOption(int modIdx0To3) {
-  if (!m_session || !m_session->isConnected()) return;
+  const uint8_t targetBus   = (modIdx0To3 == 0) ? GD_BUS_PBUS_500K : GD_BUS_IBUS_33K3;
+  const uint16_t targetTxId = (modIdx0To3 == 0) ? 0x245U : ((modIdx0To3 == 1) ? 0x249U : ((modIdx0To3 == 2) ? 0x24FU : 0x245U));
+  std::wstring preGateErr;
+  if (!m_session || !m_session->requireLiveVehicleReady(targetBus, targetTxId, targetTxId + 0x400U, true, false, preGateErr)) {
+    notify(preGateErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preGateErr, COL_DANGER);
+    return;
+  }
   if (modIdx0To3 == 3 && m_hwnd && IsWindow(m_hwnd)) {
     Acc2StageConfig snap{};
     bool useF = true;
@@ -434,9 +472,9 @@ void ExtraFactoryController::actionApplyLiveGunkOption(int modIdx0To3) {
     static const wchar_t *kWinW[5]  = {L"OFF", L"10% Crack", L"25% Vent", L"50% Half", L"100% Full"};
     wchar_t msg[640]{};
     swprintf(msg, 640,
-             L"Write staged 2-Stage Coolant-Driven ACC Start config to 16_ACC EEPROM 0x0FE0 ($3B F7)?\n\n"
-             L"\u2022 ACC Start Override: %ls (Touch-to-Cancel: %ls)\n"
-             L"\u2022 Stage 1 (>900 RPM, Cold): Temp %ls | Fan %ls | %ls | Seats %u Bar(s)\n"
+             L"Save 2-Stage Coolant-Driven Climate & Heated Seat settings to Climate Unit (ACC)?\n\n"
+             L"\u2022 Automatic Start Preset: %ls (Touch-to-Cancel: %ls)\n"
+             L"\u2022 Stage 1 (Cold Start): Temp %ls | Fan %ls | %ls | Seats %u Bar(s)\n"
              L"\u2022 Stage 2 (Coolant >= %ls): Temp %ls | Fan %ls | %ls\n"
              L"\u2022 Warmup Windows: %ls (%ls, %ls)",
              snap.masterEnable ? L"ON" : L"OFF",
@@ -447,11 +485,26 @@ void ExtraFactoryController::actionApplyLiveGunkOption(int modIdx0To3) {
              (snap.winDoorMask == 0x0FU) ? L"All 4" : ((snap.winDoorMask == 0x01U) ? L"Driver" : L"Front L+R"),
              snap.parkedOnlyWindows ? L"Parked 0 mph" : L"<15 mph");
     if (m_modalGuard) m_modalGuard(true);
-    const int ans = MessageBoxW(m_hwnd, msg, L"Confirm Apply to 16_ACC (<1s $3B F7)", MB_OKCANCEL | MB_ICONQUESTION);
+    const int ans = ownerdraw_ui::showThemedModalDialog(
+        m_hwnd,
+        L"Confirm Climate & Heated Seat Settings",
+        msg,
+        {
+          {IDOK,     L"SAVE TO CLIMATE UNIT", ownerdraw_ui::OBTN_EMERALD},
+          {IDCANCEL, L"CANCEL",               ownerdraw_ui::OBTN_NEUTRAL},
+        });
     if (m_modalGuard) m_modalGuard(false);
     if (ans != IDOK) return;
   }
   launchTask([this, modIdx0To3]() {
+    ScopedStudioExclusiveWriteLock exLock(m_session, false);
+    const uint8_t targetBus   = (modIdx0To3 == 0) ? GD_BUS_PBUS_500K : GD_BUS_IBUS_33K3;
+    const uint16_t targetTxId = (modIdx0To3 == 0) ? 0x245U : ((modIdx0To3 == 1) ? 0x249U : ((modIdx0To3 == 2) ? 0x24FU : 0x245U));
+    std::wstring commitErr;
+    if (!m_session->requireLiveVehicleReady(targetBus, targetTxId, targetTxId + 0x400U, true, false, commitErr)) {
+      notify(commitErr, COL_DANGER);
+      return;
+    }
     GunkModOptionBlock blk{};
     {
       std::lock_guard<std::mutex> lk(m_mtx);
@@ -465,6 +518,9 @@ void ExtraFactoryController::actionApplyLiveGunkOption(int modIdx0To3) {
                                         m_cimMautoUpBtn, m_cimMautoDnBtn, m_cimMautoMute,
                                         m_cimNoIcm, false, m_cimTcmBtnMode, m_cimDriveChime,
                                         m_cimUnpluggedScl);
+        blk.param8 = static_cast<uint8_t>((m_cimPushStart ? kCimOptP8PushStartEn : 0U) |
+                                          (m_cimFob4Start ? (kCimOptP8Fob4thStartEn | 0x50U) : 0U));
+        blk.crc8 = computeGunkOptCrc8(reinterpret_cast<const uint8_t *>(&blk));
       } else if (modIdx0To3 == 1) {
         blk = gunk_fw::makeRecOptionBlock(m_recStrobeEn, m_recPulses, m_recSpeedMode,
                                           m_recCooldownS, m_recBulbMode, m_recBulbMode, m_recVoltMode);
@@ -518,17 +574,17 @@ void ExtraFactoryController::actionApplyLiveGunkOption(int modIdx0To3) {
       return;
     }
 
-    // Also sync standard factory UEC ($04) / REC ($05) DID if on REC/UEC
+    // Also sync standard factory UEC / REC options if on REC/UEC
     if (modIdx0To3 == 1 || modIdx0To3 == 2) {
       std::vector<uint8_t> val;
       if (modIdx0To3 == 2 && (readIbusDid(*m_session, 0x250U, 0x04U, val) || readIbusDid(*m_session, 0x24FU, 0x04U, val)) && !val.empty()) {
-        if (m_garage) m_garage->saveOriginalCodingHex("UEC_04", val, false);
+        saveOrigCodingBackupHex(m_session, "UEC_04", val);
         const uint8_t fIdx = (m_fmhTimerSec >= 90U) ? 2U : ((m_fmhTimerSec >= 60U) ? 1U : 0U);
         val[0] = (uint8_t)((val[0] & 0xD0U) | (m_uecDrlMode & 0x03U) | ((fIdx & 0x03U) << 2) | (m_headlampWasherTear ? 0x20U : 0x00U));
         (void)writeIbusDid27(*m_session, 0x24FU, 0x04U, val);
       }
       if (modIdx0To3 == 1 && (readIbusDid(*m_session, 0x251U, 0x05U, val) || readIbusDid(*m_session, 0x249U, 0x05U, val)) && !val.empty()) {
-        if (m_garage) m_garage->saveOriginalCodingHex("REC_05", val, false);
+        saveOrigCodingBackupHex(m_session, "REC_05", val);
         if (m_recReverseWiper) val[0] |= 0x02U; else val[0] &= (uint8_t)~0x02U;
         (void)writeIbusDid27(*m_session, 0x249U, 0x05U, val);
       }
@@ -539,9 +595,25 @@ void ExtraFactoryController::actionApplyLiveGunkOption(int modIdx0To3) {
       m_accBase = m_accCfg;
     }
     if (m_gunkFw) m_gunkFw->markModuleGunked(modIdx0To3, true, blk.schema_ver);
+    {
+      const uint16_t regBit = (modIdx0To3 == 0) ? kGunkRegBitCim
+                            : (modIdx0To3 == 1) ? kGunkRegBitRec
+                            : (modIdx0To3 == 2) ? kGunkRegBitUec
+                                                : kGunkRegBitAcc;
+      const int fmodIdx     = (modIdx0To3 == 0) ? GD_FMOD_CIM
+                            : (modIdx0To3 == 1) ? GD_FMOD_REC
+                            : (modIdx0To3 == 2) ? GD_FMOD_UEC
+                                                : GD_FMOD_ACC;
+      (void)m_session->syncPostWriteRegistryF8(
+          regBit, 0U, fmodIdx, encodeModuleRevAndOpts(3U, &blk),
+          [](uint16_t a, uint16_t s, uint16_t &k) {
+            (void)sec_local::ensureLocalVaultReady(true, nullptr);
+            return sec_local::computeSeedKey16Internal(s, a, k, nullptr) && (s == 0U || k != 0U);
+          });
+    }
     const DWORD dt = GetTickCount() - t0;
     wchar_t okBuf[180];
-    swprintf(okBuf, 180, L"Applied %ls options via $3B F7 in %u ms (<1 sec \u2014 zero reflash, zero DTCs)!",
+    swprintf(okBuf, 180, L"Saved %ls settings in %u ms (<1 sec \u2014 zero reflash, zero fault codes)!",
              kModuleShortPills[modIdx0To3], (unsigned)dt);
     notify(okBuf, COL_EMERALD);
   });
@@ -556,7 +628,7 @@ void ExtraFactoryController::actionRead93BcmAndDoors() {
     uint16_t bcmTx = 0x242U;
     if (!readIbusDid(*m_session, bcmTx, 0x08U, val)) { bcmTx = 0x241U; (void)readIbusDid(*m_session, bcmTx, 0x08U, val); }
     if (!val.empty()) {
-      if (m_garage) m_garage->saveOriginalCodingHex("BCM_08", val, false);
+      saveOrigCodingBackupHex(m_session, "BCM_08", val);
       std::lock_guard<std::mutex> lk(m_mtx);
       m_euFobComfortClose  = ((val[0] & 0x04U) != 0U);
       m_autoSpeedLock12kph = ((val[0] & 0x10U) != 0U);
@@ -568,22 +640,32 @@ void ExtraFactoryController::actionRead93BcmAndDoors() {
     const char *doorKeys[4]     = {"DDM_62", "PDM_62", "RLDM_62", "RRDM_62"};
     for (int d = 0; d < 4; ++d) {
       if (readIbusDid(*m_session, doorTxs[d], 0x62U, val) && !val.empty()) {
-        if (m_garage) m_garage->saveOriginalCodingHex(doorKeys[d], val, false);
+        saveOrigCodingBackupHex(m_session, doorKeys[d], val);
         std::lock_guard<std::mutex> lk(m_mtx);
         m_doorPinchOn[d] = ((val[0] | (val.size() > 1 ? val[1] : 0)) != 0U);
         okCnt++;
       }
     }
     notify(okCnt > 0U
-               ? L"Read & backed up 9-3 BCM + 4 Door Module DIDs into Garage\\<VIN>.json!"
-               : L"No response from 9-3 BCM/Doors on 33.3k I-Bus \u2014 verify Key ON.",
+               ? L"Read & backed up Body & Locks (BCM) + 4 Door Module settings to Backup Vault!"
+               : L"No response from Body & Locks / Doors \u2014 verify Key ON.",
            okCnt > 0U ? COL_EMERALD : COL_AMBER);
   });
 }
 
 void ExtraFactoryController::actionApply93BcmAndDoors() {
-  if (!m_session || !m_session->isConnected()) return;
+  std::wstring preErr;
+  if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, preErr)) {
+    notify(preErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preErr, COL_DANGER);
+    return;
+  }
   launchTask([this]() {
+    ScopedStudioExclusiveWriteLock exLock(m_session, false);
+    std::wstring commitErr;
+    if (!m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x245U + 0x400U, true, false, commitErr)) {
+      notify(commitErr, COL_DANGER);
+      return;
+    }
     wakeIbusHvwu(*m_session);
     bool fob = true, spd = false, keyOut = false, pinch[4] = {true, true, true, true};
     {
@@ -599,7 +681,7 @@ void ExtraFactoryController::actionApply93BcmAndDoors() {
     uint16_t bcmTx = 0x242U;
     if (!readIbusDid(*m_session, bcmTx, 0x08U, val)) { bcmTx = 0x241U; (void)readIbusDid(*m_session, bcmTx, 0x08U, val); }
     if (!val.empty()) {
-      if (m_garage) m_garage->saveOriginalCodingHex("BCM_08", val, false);
+      saveOrigCodingBackupHex(m_session, "BCM_08", val);
       if (fob)    val[0] |= 0x04U; else val[0] &= (uint8_t)~0x04U;
       if (spd)    val[0] |= 0x10U; else val[0] &= (uint8_t)~0x10U;
       if (keyOut) val[0] |= 0x20U; else val[0] &= (uint8_t)~0x20U;
@@ -610,7 +692,7 @@ void ExtraFactoryController::actionApply93BcmAndDoors() {
     const char *doorKeys[4]   = {"DDM_62", "PDM_62", "RLDM_62", "RRDM_62"};
     for (int d = 0; d < 4; ++d) {
       if (readIbusDid(*m_session, doorTxs[d], 0x62U, val) && !val.empty()) {
-        if (m_garage) m_garage->saveOriginalCodingHex(doorKeys[d], val, false);
+        saveOrigCodingBackupHex(m_session, doorKeys[d], val);
         if (pinch[d]) {
           if (val[0] == 0U) val[0] = 0x01U;
         } else {
@@ -620,15 +702,20 @@ void ExtraFactoryController::actionApply93BcmAndDoors() {
       }
     }
     notify(wrCnt > 0U
-               ? L"Applied 9-3 BCM & Door options (~1 sec \u2014 original bytes backed up to Garage)!"
-               : L"Failed writing 9-3 BCM/Doors \u2014 check Key ON & Offline Security Vault.",
+               ? L"Saved Body & Locks (BCM) & Door settings (~1 sec \u2014 original coding backed up)!"
+               : L"Failed writing Body & Locks / Doors \u2014 check Key ON & Security Access Vault.",
            wrCnt > 0U ? COL_EMERALD : COL_DANGER);
   });
 }
 
 void ExtraFactoryController::actionTestMiuSportWinterIndicators() {
-  if (!m_session || !m_session->isConnected()) return;
+  std::wstring preErr;
+  if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, preErr)) {
+    notify(preErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preErr, COL_DANGER);
+    return;
+  }
   launchTask([this]() {
+    ScopedStudioExclusiveWriteLock exLock(m_session, false);
     GunkHelloInfoRsp h{};
     GunkDongTelemetryRsp t{};
     if (m_session->pollTelemetry(&h, &t) && (t.rpm > 0U || t.speed_kph10 > 0U)) {
@@ -684,8 +771,18 @@ void ExtraFactoryController::actionReadOg95DiceTwice() {
 }
 
 void ExtraFactoryController::actionApplyOg95DiceTwice() {
-  if (!m_session || !m_session->isConnected()) return;
+  if (!m_session || !m_session->isConnected()) {
+    notify(L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON", COL_DANGER);
+    return;
+  }
+  GunkHelloInfoRsp hi{};
+  GunkDongTelemetryRsp tl{};
+  if (!m_session->pollTelemetry(&hi, &tl) || tl.vbat_mv < 10500U) {
+    notify(L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON", COL_DANGER);
+    return;
+  }
   launchTask([this]() {
+    ScopedStudioExclusiveWriteLock exLock(m_session, false);
     og95_kw82::Og95DiceTwiceCoding c{};
     {
       std::lock_guard<std::mutex> lk(m_mtx);
@@ -701,8 +798,18 @@ void ExtraFactoryController::actionApplyOg95DiceTwice() {
 }
 
 void ExtraFactoryController::actionRestoreOriginalCarCoding() {
-  if (!m_session || !m_session->isConnected() || !m_garage) return;
+  std::wstring preErr;
+  if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, preErr)) {
+    notify(preErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preErr, COL_DANGER);
+    return;
+  }
   launchTask([this]() {
+    ScopedStudioExclusiveWriteLock exLock(m_session, false);
+    std::wstring commitErr;
+    if (!m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, commitErr)) {
+      notify(commitErr, COL_DANGER);
+      return;
+    }
     wakeIbusHvwu(*m_session);
     uint32_t restCnt = 0U;
     struct MapEntry { const char *key; uint16_t tx; uint8_t did; };
@@ -713,14 +820,114 @@ void ExtraFactoryController::actionRestoreOriginalCarCoding() {
     };
     for (const auto &e : entries) {
       std::vector<uint8_t> orig;
-      if (m_garage->loadOriginalCodingHex(e.key, orig) && !orig.empty()) {
+      if (loadOrigCodingBackupHex(m_session, e.key, orig) && !orig.empty()) {
         if (writeIbusDid27(*m_session, e.tx, e.did, orig)) restCnt++;
       }
     }
     notify(restCnt > 0U
-               ? L"Restored original factory car DID coding from Garage\\<VIN>.json!"
-               : L"No original DID backup records matched or module offline.",
+               ? L"Restored original factory car settings from Backup Vault!"
+               : L"No original coding backup records matched or module offline.",
            restCnt > 0U ? COL_EMERALD : COL_AMBER);
+  });
+}
+
+void ExtraFactoryController::actionReadClusterHudConfig() {
+  if (!m_session || !m_session->isConnected()) {
+    notify(L"Connect Gunk Dongle first to read Cluster Info HUD configuration.", COL_AMBER);
+    return;
+  }
+  launchTask([this]() {
+    GdClusterHudCfg cfg{};
+    if (!m_session->getClusterHudConfig(cfg)) {
+      notify(L"Could not read Cluster Info HUD state from Gunk Dongle.", COL_AMBER);
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> lk(m_mtx);
+      m_clusterHudEnable  = (cfg.hud_enable != 0U);
+      m_clusterHudPage    = cfg.active_page % GD_CHUD_PAGE_COUNT;
+      m_clusterHudBlinks  = (cfg.comfort_blinks >= 3U && cfg.comfort_blinks <= 5U) ? cfg.comfort_blinks : 3U;
+      m_clusterHudUsUnits = (cfg.units_flags & GD_CHUD_UNIT_PSI) != 0U;
+      if (cfg.hud_line_preview[0]) {
+        m_clusterHudPreview = utf8ToW(cfg.hud_line_preview);
+      }
+    }
+    notify(L"Read live Cluster Info HUD configuration from Gunk Dongle!", COL_EMERALD);
+  });
+}
+
+void ExtraFactoryController::actionApplyClusterHudConfig() {
+  std::wstring preErr;
+  if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, preErr)) {
+    notify(preErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preErr, COL_DANGER);
+    return;
+  }
+  launchTask([this]() {
+    GdClusterHudCfg req{};
+    {
+      std::lock_guard<std::mutex> lk(m_mtx);
+      req.hud_enable     = m_clusterHudEnable ? 1U : 0U;
+      req.active_page    = m_clusterHudPage % GD_CHUD_PAGE_COUNT;
+      req.comfort_blinks = m_clusterHudBlinks;
+      req.units_flags    = m_clusterHudUsUnits
+                               ? static_cast<uint8_t>(GD_CHUD_UNIT_FAHRENHEIT | GD_CHUD_UNIT_PSI | GD_CHUD_UNIT_HP_LBFT)
+                               : 0U;
+    }
+    GdClusterHudCfg ack{};
+    if (!m_session->setClusterHudConfig(req, &ack)) {
+      notify(L"Failed applying Cluster Info HUD configuration to Gunk Dongle.", COL_DANGER);
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> lk(m_mtx);
+      if (ack.hud_line_preview[0]) {
+        m_clusterHudPreview = utf8ToW(ack.hud_line_preview);
+      }
+    }
+    notify(ack.hud_enable
+               ? L"Cluster Info HUD ENABLED (use steering-wheel CLR / SET / thumbwheel to cycle Boost, Coolant, Volts, Power & Ethanol/DPF)!"
+               : L"Cluster Info HUD set to OFF.",
+           COL_EMERALD);
+  });
+}
+
+void ExtraFactoryController::actionUnlockFaceliftIpcFeatures() {
+  std::wstring preErr;
+  if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_IBUS_33K3, 0x246U, 0x646U, true, false, preErr)) {
+    notify(preErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preErr, COL_DANGER);
+    return;
+  }
+  launchTask([this]() {
+    ScopedStudioExclusiveWriteLock exLock(m_session, false);
+    const auto gateSt = m_session->buildLiveGateState();
+    bool enTurbo = true, enShift = true;
+    {
+      std::lock_guard<std::mutex> lk(m_mtx);
+      enTurbo = m_ipcTurboGaugeEn;
+      enShift = m_ipcShiftLightEn;
+    }
+    const auto keySolverFn = [](uint16_t algo, uint16_t seed, uint16_t &outKey) {
+      (void)sec_local::ensureLocalVaultReady(true, nullptr);
+      return sec_local::computeSeedKey16Internal(seed, algo, outKey, nullptr) && (seed == 0U || outKey != 0U);
+    };
+    std::string outMsg;
+    const bool ok = gunk_vtis::executeFaceliftIpcFeatureUnlock(
+        gateSt,
+        [this](uint8_t bus, uint16_t txId, uint16_t rxId, const uint8_t *tx, uint16_t txLen,
+               std::vector<uint8_t> &rxOut, uint8_t *outNrc, uint32_t tms) {
+          if (bus == GD_BUS_IBUS_33K3) wakeIbusHvwu(*m_session);
+          return m_session->transceiveHwIsotp(bus, txId, rxId, tx, txLen, rxOut, tms, true, outNrc);
+        },
+        keySolverFn,
+        [](uint32_t ms) { Sleep(ms); },
+        enTurbo,
+        enShift,
+        1U,
+        outMsg);
+    if (ok) {
+      (void)m_session->syncPostWriteRegistryF8(kGunkRegBitMiu, 0U, GD_FMOD_MIU, 0x61U, keySolverFn);
+    }
+    notify(gunk_vtis::utf8ToWideStr(outMsg), ok ? COL_EMERALD : COL_DANGER);
   });
 }
 
@@ -735,10 +942,19 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
   auto S = [&](float v) { return v * scale; };
   float y = startY;
   const bool busy = m_busy.load();
-  const bool hasUndo = m_garage && m_garage->hasAnyOriginalCodingBackup();
+  const bool carUnlocked = m_session && m_session->hasActiveCarProfile();
+  if (!carUnlocked) {
+    y += ownerdraw_ui::renderReadCarLockBanner(
+        g, fonts.fBodyBold, fonts.fSub, contentX, y, contentW, scale, dongleConnected, busy, regHit,
+        [this]() {
+          if (m_gunkFw) m_gunkFw->actionCheckCarAndModuleStatus();
+        });
+  }
+  dongleConnected = dongleConnected && carUnlocked;
+  const bool hasUndo = hasAnyOrigCodingBackup(m_session);
   const bool modUnlocked = isSelectedModuleUnlocked();
 
-  // Top Module Dropdown Bar: [Module: CIM ▾ | REC | UEC | ACC | BCM & Doors] + 1-Click Garage Undo
+  // Top Module Dropdown Bar: [Module: CIM ▾ | REC | UEC | ACC | BCM & Doors] + 1-Click Backup Undo
   {
     Gdiplus::RectF rcHero(contentX, y, contentW, S(118.0f));
     fillCard(g, rcHero, S(10.0f), COL_BG_CARD, COL_BORDER_CARD, S(1.3f));
@@ -879,11 +1095,11 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
             [this]() { m_cimMautoMute = CIM_MAUTO_MUTE_ALWAYS; });
     y += S(258.0f);
 
-    // Card B: CIM -> AW55 TCM Drive Mode Button (Sport & Winter) + Comfort Blinkers + No-ICM Clean Delete
-    Gdiplus::RectF rcC(contentX, y, contentW, S(278.0f));
+    // Card B: CIM -> AW55 TCM Drive Mode Button (Sport & Winter) + Comfort Blinkers + Push-to-Start + No-ICM
+    Gdiplus::RectF rcC(contentX, y, contentW, S(312.0f));
     fillCard(g, rcC, S(10.0f), COL_BG_CARD, COL_BORDER_CARD, S(1.2f));
     cy = y + S(12.0f);
-    drawTxt(g, L"CIM -> AW55 TCM SPORT / WINTER BUTTON, COMFORT BLINKERS & NO-ICM CLEAN DELETE  \u2022  <1s $3B F7",
+    drawTxt(g, L"CIM -> AW55 TCM SPORT / WINTER, COMFORT BLINKERS, PUSH-TO-START & NO-ICM",
             fonts.fHdr, Gdiplus::RectF(cx, cy, cw, S(26)), COL_TEXT_PRIMARY);
     cy += S(32.0f);
 
@@ -938,16 +1154,24 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
     drawChk(g, fonts.fBodyBold, Gdiplus::RectF(cx + cw * 0.51f, cy, cw * 0.49f, S(28)),
             L"No-ICM Radio Delete (0x045 Spoof \u2014 Default OFF)",
             m_cimNoIcm, scale, ctrlEn, regHit, [this]() { m_cimNoIcm = !m_cimNoIcm; });
+    cy += S(34.0f);
+
+    drawChk(g, fonts.fBodyBold, Gdiplus::RectF(cx, cy, cw * 0.50f, S(28)),
+            L"Push-to-Start ([Start Engine] Button when Key ON)",
+            m_cimPushStart, scale, ctrlEn, regHit, [this]() { m_cimPushStart = !m_cimPushStart; });
+    drawChk(g, fonts.fBodyBold, Gdiplus::RectF(cx + cw * 0.51f, cy, cw * 0.49f, S(28)),
+            L"Key Fob 4th-Button Hold Start (~5s Hold, Mutes Panic)",
+            m_cimFob4Start, scale, ctrlEn, regHit, [this]() { m_cimFob4Start = !m_cimFob4Start; });
     cy += S(38.0f);
 
     const float halfW = (cw - S(12)) * 0.5f;
     drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx, cy, halfW, S(38)),
-            L"READ LIVE CIM OPTIONS ($1A F7)", COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY,
+            L"READ LIVE CIM OPTIONS", COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY,
             scale, dongleConnected && !busy, regHit, [this]() { actionReadLiveGunkOption(0); });
     drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(cx + halfW + S(12), cy, halfW, S(38)),
-            L"APPLY CIM OPTIONS (<1 SEC \u2014 $3B F7)", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
+            L"SAVE CIM SETTINGS (<1 SEC)", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
             scale, dongleConnected && ctrlEn, regHit, [this]() { actionApplyLiveGunkOption(0); });
-    y += S(290.0f);
+    y += S(324.0f);
   }
 
   // ===========================================================================
@@ -1323,7 +1547,7 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
       fillCard(g, rcB, S(10.0f), COL_BG_CARD, COL_EMERALD, S(1.3f));
       float cy = y + S(12.0f);
 
-      drawTxt(g, L"2003\u20132011 SAAB 9-3 (9440) BCM & DOORS (DDM 0x243 \u2022 PDM 0x248 \u2022 RLDM 0x24A \u2022 RRDM 0x24B)",
+      drawTxt(g, L"2003\u20132011 9440 BODY & DOORS (DDM 0x243 \u2022 PDM 0x248 \u2022 RLDM 0x24A \u2022 RRDM 0x24B)",
               fonts.fHdr, Gdiplus::RectF(cx, cy, cw, S(26)), COL_TEXT_PRIMARY);
       cy += S(34.0f);
 
@@ -1359,6 +1583,55 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
               L"APPLY BCM & DOOR OPTIONS (~1 SEC)", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
               scale, dongleConnected && !busy, regHit, [this]() { actionApply93BcmAndDoors(); });
       y += S(230.0f);
+
+      // 2007-2011 Saab 9-3 & 2006-2010 Cadillac BLS Facelift Instrument Cluster:
+      // Active SW-CAN Cluster Info HUD + Facelift Gauge Cluster Feature Unlock
+      Gdiplus::RectF rcHud(contentX, y, contentW, S(186.0f));
+      fillCard(g, rcHud, S(10.0f), COL_BG_CARD, COL_CYAN, S(1.3f));
+      float hy = y + S(12.0f);
+      drawTxt(g, L"2007\u20132011 9440 & 9460 \u2014 CLUSTER INFO HUD & GAUGE CLUSTER UNLOCKS",
+              fonts.fHdr, Gdiplus::RectF(cx, hy, cw, S(26)), COL_TEXT_PRIMARY);
+      hy += S(32.0f);
+
+      static const wchar_t *kHudPages[5] = {
+        L"Page 1: Boost", L"Page 2: Coolant", L"Page 3: Battery", L"Page 4: Torque / HP", L"Page 5: Ethanol / DPF"
+      };
+      drawChk(g, fonts.fBodyBold, Gdiplus::RectF(cx, hy, cw * 0.36f, S(28)),
+              L"Active Cluster Info HUD (Wheel CLR/SET)",
+              m_clusterHudEnable, scale, !busy, regHit, [this]() { m_clusterHudEnable = !m_clusterHudEnable; });
+      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx + cw * 0.37f, hy, cw * 0.28f, S(28)),
+              kHudPages[m_clusterHudPage % 5], COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY,
+              scale, !busy, regHit, [this]() { m_clusterHudPage = (uint8_t)((m_clusterHudPage + 1U) % 5U); });
+      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx + cw * 0.66f, hy, cw * 0.16f, S(28)),
+              m_clusterHudUsUnits ? L"PSI / \u00B0F / HP" : L"Bar / \u00B0C / Nm",
+              COL_BG_CTRL_HOVER, COL_TEAL, COL_TEXT_PRIMARY, scale, !busy, regHit,
+              [this]() { m_clusterHudUsUnits = !m_clusterHudUsUnits; });
+      wchar_t blinkHudLbl[32];
+      swprintf(blinkHudLbl, 32, L"Comfort: %ux", (unsigned)m_clusterHudBlinks);
+      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx + cw * 0.83f, hy, cw * 0.17f, S(28)),
+              blinkHudLbl, COL_BG_CTRL_HOVER, COL_EMERALD, COL_TEXT_PRIMARY, scale, !busy, regHit,
+              [this]() { m_clusterHudBlinks = (m_clusterHudBlinks >= 5U) ? 3U : (uint8_t)(m_clusterHudBlinks + 1U); });
+      hy += S(34.0f);
+
+      drawChk(g, fonts.fSubBold, Gdiplus::RectF(cx, hy, cw * 0.48f, S(26)),
+              L"Facelift Cluster Turbo Boost Needle & BioPower Display",
+              m_ipcTurboGaugeEn, scale, !busy, regHit, [this]() { m_ipcTurboGaugeEn = !m_ipcTurboGaugeEn; });
+      drawChk(g, fonts.fSubBold, Gdiplus::RectF(cx + cw * 0.50f, hy, cw * 0.50f, S(26)),
+              L"Facelift Cluster Eco Shift-Up Indicator",
+              m_ipcShiftLightEn, scale, !busy, regHit, [this]() { m_ipcShiftLightEn = !m_ipcShiftLightEn; });
+      hy += S(34.0f);
+
+      const float thirdHudW = (cw - S(16)) / 3.0f;
+      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx, hy, thirdHudW, S(36)),
+              L"READ CLUSTER HUD STATE", COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY,
+              scale, dongleConnected && !busy, regHit, [this]() { actionReadClusterHudConfig(); });
+      drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(cx + thirdHudW + S(8), hy, thirdHudW, S(36)),
+              L"APPLY CLUSTER INFO HUD", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
+              scale, dongleConnected && !busy, regHit, [this]() { actionApplyClusterHudConfig(); });
+      drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(cx + 2.0f * (thirdHudW + S(8)), hy, thirdHudW, S(36)),
+              L"UNLOCK FACELIFT CLUSTER", COL_CYAN_BG, COL_CYAN, COL_TEXT_PRIMARY,
+              scale, dongleConnected && !busy, regHit, [this]() { actionUnlockFaceliftIpcFeatures(); });
+      y += S(198.0f);
     } else {
       // OG Pin-8 Mode: Show ONLY Pin-8 TWICE & DICE rows (9440 GMLAN CAN rows completely hidden!)
       const float bw = (cw - S(12)) * 0.5f;

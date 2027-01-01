@@ -3,8 +3,7 @@
 // -----------------------------------------------------------------------------
 // Supports plaintext ($23 RAM shadow) and physical chip (0x0FC004 32-byte XOR)
 // 512-byte images, 16-block descriptor table (0x0D1CB3..0x0D1D92),
-// CRC-16/MCRF4XX (0x0D5FEF, 24 total copies), BFS XOR auto-solver, and
-// factory-default provisioning transform.
+// CRC-16/MCRF4XX (0x0D5FEF, 24 total copies), and BFS XOR auto-solver.
 // =============================================================================
 #ifndef S3_MASTER_SAAB_DIAG_CIM_93LC66_CODEC_H
 #define S3_MASTER_SAAB_DIAG_CIM_93LC66_CODEC_H
@@ -63,7 +62,6 @@ struct Report {
 };
 
 extern const BlockDesc kBlocks[TOTAL_BLOCKS];
-extern const uint8_t   kBlk0BDefault[6];
 
 uint16_t crc16Mcrf4xx(const uint8_t* data, size_t len);
 uint8_t  countValidCrcs24(const uint8_t buf[EEPROM_SIZE]);
@@ -85,14 +83,6 @@ bool assembleFromLive23(const uint8_t* hdr27,
                         uint8_t plainOut512[EEPROM_SIZE],
                         Report& out);
 
-// Applies factory-default provisioning transform on a canonical plaintext 512B image.
-// Preserves Blocks 01 (SAS), 03, 05, 08 (Part/Cal), 0C, 0F (ECU masks); heals 01/0F (and 0D if keepScl).
-// Clears 17B VIN + write counter in Block 00 unless keepVin. Zeros 02,04,06(KeyCount=0),07,09,0A,0E (+0D unless keepScl).
-// Sets Block 0B to 01 02 03 00 05 06 and recomputes all CRC-16/MCRF4XX trailers (24/24 valid).
-bool provisionDefaultImage(const uint8_t plainIn512[EEPROM_SIZE],
-                           uint8_t plainOut512[EEPROM_SIZE],
-                           bool keepVin,
-                           bool keepScl);
 
 // Re-encodes canonical plaintext back into chip byte order / XOR-32 mask.
 void encodeForChip(const uint8_t plain512[EEPROM_SIZE],

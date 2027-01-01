@@ -93,9 +93,13 @@ void drawBtn(Gdiplus::Graphics &g, Gdiplus::Font *font, const Gdiplus::RectF &rc
              const std::wstring &label, Gdiplus::ARGB bgCol, Gdiplus::ARGB bdrCol,
              Gdiplus::ARGB txtCol, float scale, bool enabled,
              TcmRegisterHitFn &regHit, std::function<void()> onClick) {
-  fillCardRect(g, rc, 7.0f * scale, enabled ? bgCol : 0xFF14191D,
-               enabled ? bdrCol : COL_BORDER_SUBTLE, 1.2f * scale);
-  drawTxt(g, label, font, rc, enabled ? txtCol : COL_TEXT_MUTED,
+  const bool hov = enabled && theme_v246::isCanvasRectHovered(rc, false);
+  const Gdiplus::ARGB fill = enabled
+      ? (hov ? theme_v246::computeHoveredFill(bgCol, theme_v246::isStudioThemeLight()) : bgCol)
+      : COL_BG_DISABLED;
+  fillCardRect(g, rc, 7.0f * scale, fill,
+               enabled ? bdrCol : COL_BORDER_DISABLED, 1.2f * scale);
+  drawTxt(g, label, font, rc, enabled ? txtCol : COL_TEXT_DISABLED,
           Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
   if (enabled && onClick && regHit) {
     regHit(rc, std::move(onClick));
@@ -2273,11 +2277,11 @@ void TcmSuiteController::startFlashCalJob(bool fromWalRecovery, bool flashGolden
           m_hwnd, L"02_TCM \u2014 AW55-50SN Transmission Control Module", liveHw, liveSw,
           false, m_modalGuard, latestEnt, latestZip);
       if (dec == globaltis_import::SpsGateDecision::CANCELLED) {
-        notifyUi(L"TCM flash cancelled at Latest OEM SPS Firmware Gate.", COL_AMBER);
+        notifyUi(L"TCM flash cancelled at Latest Stock Calibration Gate.", COL_AMBER);
         return;
       }
       if (dec == globaltis_import::SpsGateDecision::UPGRADE_LATEST_STOCK_ONLY) {
-        notifyUi(L"Latest stock TCM SPS package (" + latestEnt.zip_file_name + L") ready in [Diagnostics & SPS] -> All-Module SPS Flasher!", COL_CYAN);
+        notifyUi(L"Latest stock TCM calibration package (" + latestEnt.zip_file_name + L") ready in [Diagnostics & Flashing] -> All-Module Calibration Flasher!", COL_CYAN);
         return;
       }
     }
@@ -2394,11 +2398,21 @@ void TcmSuiteController::startFlashCalJob(bool fromWalRecovery, bool flashGolden
         GunkHelloInfoRsp h = {};
         GunkDongTelemetryRsp t = {};
         if (!m_session || !m_session->isConnected() || !m_session->pollTelemetry(&h, &t)) {
-          setProgressStatus(0, L"USB-C REQUIRED", L"Wired USB-C Gunk Dongle connection is required for flashing.");
+          setProgressStatus(0, L"VEHICLE REQUIRED", L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON");
           m_workerState.store(TCM_WK_IDLE);
-          notifyUi(L"Flash blocked: connect Gunk Dongle over USB-C.", COL_DANGER);
+          notifyUi(L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON", COL_DANGER);
           return;
         }
+        if (!fromWalRecovery) {
+          std::wstring liveGateErr;
+          if (!m_session->requireLiveVehicleReady(0U, 0x7E1U, 0x7E9U, true, true, liveGateErr)) {
+            setProgressStatus(0, L"VEHICLE GATE BLOCKED", liveGateErr);
+            m_workerState.store(TCM_WK_IDLE);
+            notifyUi(liveGateErr, COL_DANGER);
+            return;
+          }
+        }
+        ScopedStudioExclusiveWriteLock exWriteLock(m_session, true);
         const std::wstring activePort = m_session->connectedPort();
 
         uint16_t txId = 0, rxId = 0;
@@ -4125,6 +4139,27 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
 
   const int wkState = m_workerState.load();
   const bool busy   = (wkState != TCM_WK_IDLE);
+  const bool carUnlocked = m_session && m_session->hasActiveCarProfile();
+  if (!carUnlocked) {
+    y += ownerdraw_ui::renderReadCarLockBanner(
+        g, fonts.fBodyBold, fonts.fSub, contentX, y, contentW, scale, dongleConnected, busy, regHit,
+        [this]() {
+          if (!m_session || !m_session->isConnected()) {
+            if (m_setStatus) m_setStatus(L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON", COL_DANGER);
+            return;
+          }
+          gunk_vtis::FastCarManifestResult mf{};
+          std::wstring sum;
+          const auto ks = [](uint16_t algo, uint16_t seed, uint16_t &outKey) {
+            (void)sec_local::ensureLocalVaultReady(true, nullptr);
+            return sec_local::computeSeedKey16Internal(seed, algo, outKey, nullptr) && (seed == 0U || outKey != 0U);
+          };
+          const bool ok = m_session->runFastReadCarAndManifest(true, ks, mf, sum);
+          if (m_setStatus) m_setStatus(sum, ok ? COL_EMERALD : COL_DANGER);
+          if (m_hwnd && IsWindow(m_hwnd)) InvalidateRect(m_hwnd, nullptr, FALSE);
+        });
+  }
+  dongleConnected = dongleConnected && carUnlocked;
 
   TcmRecoveryBannerMode recModeSnap = TCM_REC_NONE;
   uint32_t recOffSnap = 0, recTpSnap = 0;
@@ -4455,7 +4490,7 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
 
     // Row 0: Drive Mode Target Selector (For 2003–2006 Saabs Without a Sport Button)
     if (drawPass) {
-      drawTxt(g, L"DRIVE MODE TARGET (FOR 2003\u20132006 SAAB 9-3 WITHOUT PHYSICAL SPORT BUTTON):",
+      drawTxt(g, L"DRIVE MODE TARGET (FOR 2003\u20132006 9440 WITHOUT PHYSICAL SPORT BUTTON):",
               fonts.fSubBold, Gdiplus::RectF(cx, cy, cw, S(18)), COL_CYAN);
     }
     cy += S(20.0f);

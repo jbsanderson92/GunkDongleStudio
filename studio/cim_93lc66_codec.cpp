@@ -28,7 +28,6 @@ const BlockDesc kBlocks[TOTAL_BLOCKS] = {
     { 0x0F,  4, 0x13E1, 0x1F3, 0x1F9, false, "MARRIED MASKS" }
 };
 
-const uint8_t kBlk0BDefault[6] = { 0x01, 0x02, 0x03, 0x00, 0x05, 0x06 };
 
 namespace {
 
@@ -388,70 +387,6 @@ bool assembleFromLive23(const uint8_t* hdr27,
     }
     fillReportFromPlain(plainOut512, out);
     return (out.validCrcs24 == TOTAL_CRC_COPIES);
-}
-
-bool provisionDefaultImage(const uint8_t plainIn512[EEPROM_SIZE],
-                           uint8_t plainOut512[EEPROM_SIZE],
-                           bool keepVin,
-                           bool keepScl) {
-    memcpy(plainOut512, plainIn512, EEPROM_SIZE);
-
-    // Auto-heal mirrored Block 01 (SAS), Block 0F (ECU masks), and Block 0D (SCL when kept)
-    const uint8_t healList[3] = { 0x01, 0x0F, 0x0D };
-    for (int h = 0; h < 3; ++h) {
-        const uint8_t idx = healList[h];
-        if (idx == 0x0D && !keepScl) continue;
-        const BlockDesc& d = kBlocks[idx];
-        const bool ok1 = blockCopyValid(plainOut512, d.ee1, d.len);
-        const bool ok2 = blockCopyValid(plainOut512, d.ee2, d.len);
-        if (ok1 && !ok2) {
-            memcpy(&plainOut512[d.ee2], &plainOut512[d.ee1], d.len + 2U);
-        } else if (!ok1 && ok2) {
-            memcpy(&plainOut512[d.ee1], &plainOut512[d.ee2], d.len + 2U);
-        }
-        refreshBlockCrc(plainOut512, d);
-    }
-
-    // Refresh preserved single/mirrored blocks (03, 05, 08, 0C) to guarantee 24/24 valid CRCs
-    const uint8_t keepRefresh[4] = { 0x03, 0x05, 0x08, 0x0C };
-    for (int k = 0; k < 4; ++k) {
-        refreshBlockCrc(plainOut512, kBlocks[keepRefresh[k]]);
-    }
-
-    // Block 00: clear 17B VIN + write counter unless keepVin
-    if (!keepVin) {
-        const BlockDesc& b0 = kBlocks[0];
-        int vinOff = -1;
-        for (int off = 0; off + 17 <= static_cast<int>(b0.len); ++off) {
-            if (isPrintableVin17(&plainOut512[b0.ee1 + off], 17U)) {
-                vinOff = off;
-                break;
-            }
-        }
-        if (vinOff >= 0) {
-            const size_t clrLen = (static_cast<size_t>(vinOff) + 18U <= b0.len) ? 18U : 17U;
-            memset(&plainOut512[b0.ee1 + vinOff], 0x00, clrLen);
-        } else {
-            memset(&plainOut512[b0.ee1], 0x00, 18U);
-        }
-    }
-    refreshBlockCrc(plainOut512, kBlocks[0]);
-
-    // Clear Blocks 02, 04, 06 (KeyCount=0), 07, 09, 0A, 0E (and 0D unless keepScl)
-    const uint8_t zeroBlocks[8] = { 0x02, 0x04, 0x06, 0x07, 0x09, 0x0A, 0x0D, 0x0E };
-    for (int i = 0; i < 8; ++i) {
-        const uint8_t id = zeroBlocks[i];
-        if (id == 0x0D && keepScl) continue;
-        const BlockDesc& d = kBlocks[id];
-        memset(&plainOut512[d.ee1], 0x00, d.len);
-        refreshBlockCrc(plainOut512, d);
-    }
-
-    // Set Block 0B to verified factory init seed {01, 02, 03, 00, 05, 06}
-    memcpy(&plainOut512[kBlocks[0x0B].ee1], kBlk0BDefault, 6U);
-    refreshBlockCrc(plainOut512, kBlocks[0x0B]);
-
-    return (countValidCrcs24(plainOut512) == TOTAL_CRC_COPIES);
 }
 
 void encodeForChip(const uint8_t plain512[EEPROM_SIZE],

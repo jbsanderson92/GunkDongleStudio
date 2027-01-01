@@ -800,7 +800,7 @@ bool extractAllSaab1998To2011FromGlobalTis(const std::wstring &globalTisRootOrEm
     outSummary = g_catSum;
   }
 
-  if (onProgress) onProgress(100, L"GlobalTIS 1998\u20132011 Extraction Complete!");
+  if (onProgress) onProgress(100, L"Local 1998\u20132011 Calibration Extraction Complete!");
   wchar_t msg[260];
   swprintf(msg, 260,
            L"Extracted %u Saab 1998\u20132011 SPS .zip packages (%u HW supersessions, %u blobs) + cached offline $27 vault!",
@@ -918,40 +918,46 @@ SpsGateDecision evaluateLatestOemSpsGate(HWND hwnd,
   outLatestEntry       = latest;
   outLatestZipFullPath = zPath;
 
-  std::wstring prompt = L"OUTDATED FACTORY FIRMWARE DETECTED\n\n";
-  prompt += L"Target Module:   " + moduleTitle + L"\n";
-  prompt += L"Hardware ($1A CB):  " + utf8ToWideLocal(normHw) + L"\n";
-  prompt += L"Current SW ($1A C1): " + utf8ToWideLocal(normSw) + L"\n";
-  prompt += L"Latest OEM SPS SW:  " + utf8ToWideLocal(latest.latest_sw_pn);
+  std::wstring prompt = L"OUTDATED FACTORY SOFTWARE DETECTED\n\n";
+  prompt += L"Target Module:     " + moduleTitle + L"\n";
+  prompt += L"Hardware Part No:  " + utf8ToWideLocal(normHw) + L"\n";
+  prompt += L"Current Software:  " + utf8ToWideLocal(normSw) + L"\n";
+  prompt += L"Latest Factory SW: " + utf8ToWideLocal(latest.latest_sw_pn);
   if (latest.release_date > 0U) {
     wchar_t dbuf[32];
     swprintf(dbuf, 32, L"  (Rel %u)", (unsigned)latest.release_date);
     prompt += dbuf;
   }
-  prompt += L"\nLocal SPS Package:  " + latest.zip_file_name + L"\n\n";
+  prompt += L"\nLocal Package:     " + latest.zip_file_name + L"\n\n";
 
   if (canOnePassGunkMod) {
-    prompt += L"Choose how to proceed:\n"
-              L"  \u2022 [YES] = 1-Pass Upgrade to Latest Local SPS + Apply Gunk Mod in RAM\n"
-              L"  \u2022 [NO]  = Update to Latest Stock SPS Firmware Only\n"
-              L"  \u2022 [CANCEL] = Abort Flash";
+    prompt += L"Choose how to proceed:";
     if (modalGuard) modalGuard(true);
-    const int ans = MessageBoxW(hwnd, prompt.c_str(),
-                                L"Outdated Factory Firmware Detected \u2014 Latest OEM SPS Gate",
-                                MB_ICONWARNING | MB_YESNOCANCEL | MB_DEFBUTTON1);
+    const int ans = ownerdraw_ui::showThemedModalDialog(
+        hwnd,
+        L"Outdated Factory Software Detected",
+        prompt,
+        {
+          {IDYES,    L"UPDATE + CUSTOM UPGRADE", ownerdraw_ui::OBTN_EMERALD},
+          {IDNO,     L"FACTORY STOCK ONLY",      ownerdraw_ui::OBTN_CYAN},
+          {IDCANCEL, L"CANCEL",                  ownerdraw_ui::OBTN_NEUTRAL},
+        });
     if (modalGuard) modalGuard(false);
     if (ans == IDYES) return SpsGateDecision::UPGRADE_LATEST_WITH_GUNKMOD;
     if (ans == IDNO)  return SpsGateDecision::UPGRADE_LATEST_STOCK_ONLY;
     return SpsGateDecision::CANCELLED;
   } else {
-    prompt += L"Gunk binary mods are fail-closed to exact verified stock revisions.\n"
-              L"Would you like to update this module to Latest Stock OEM SPS Firmware first?\n\n"
-              L"  \u2022 [YES] = Update to Latest Stock SPS Only\n"
-              L"  \u2022 [NO]  = Abort Flash";
+    prompt += L"Custom binary upgrades require the latest verified factory software baseline.\n"
+              L"Would you like to update this module to the Latest Factory Stock Software first?";
     if (modalGuard) modalGuard(true);
-    const int ans = MessageBoxW(hwnd, prompt.c_str(),
-                                L"Outdated Factory Firmware Detected \u2014 Latest OEM SPS Gate",
-                                MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON1);
+    const int ans = ownerdraw_ui::showThemedModalDialog(
+        hwnd,
+        L"Outdated Factory Software Detected",
+        prompt,
+        {
+          {IDYES,    L"UPDATE TO FACTORY STOCK", ownerdraw_ui::OBTN_EMERALD},
+          {IDCANCEL, L"CANCEL",                  ownerdraw_ui::OBTN_NEUTRAL},
+        });
     if (modalGuard) modalGuard(false);
     if (ans == IDYES) return SpsGateDecision::UPGRADE_LATEST_STOCK_ONLY;
     return SpsGateDecision::CANCELLED;

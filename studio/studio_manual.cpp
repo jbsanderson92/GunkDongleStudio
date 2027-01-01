@@ -44,12 +44,12 @@ static const ManualSectionItem kCh1Items[] = {
     L"Technical: Driven by ESP32-C6 TWAI0 at 500.0 kbps (Pin 6 CAN-H, Pin 14 CAN-L) with hardware ISO 15765-2 multi-frame segmentation (up to 4,128 B PDUs, automatic STmin floor >= 1,500 us)."
   },
   {
-    L"Saab SW-CAN I-Bus (OBD-II Pin 1 \u2014 33.333 kbps + 12V HVWU)",
+    L"Single-Wire CAN I-Bus (OBD-II Pin 1 \u2014 33.333 kbps + 12V HVWU)",
     L"Plain English: Single-Wire Body CAN talks to Saab climate control (ACC), exterior lighting (UEC/REC), steering wheel buttons, SID, and door modules \u2014 even waking sleeping modules cleanly.",
     L"Technical: Driven by TWAI1 + high-voltage SW-CAN transceiver on OBD Pin 1. Supports 33.333 kbps Normal Mode, 83.333 kbps High-Speed Mode, Sleep, and timed +12V High-Voltage Wake-Up (HVWU, 5 ms pulse + 150 ms settle on CAN ID 0x100)."
   },
   {
-    L"Dual K-Line Routing Profiles (OBD-II Pin 7 & Saab Pin 8)",
+    L"Dual Isolated K-Line Routing Profiles (OBD-II Pin 7 & Pin 8)",
     L"Plain English: Older Saabs (OG 9-3, OG 9-5, 9000) use single-wire K-Line on Pin 7 for engine/OBD and Saab-specific Pin 8 for body, SRS, TWICE, and MIU diagnostics.",
     L"Technical: Dual TLIN1027 transceivers support ISO 9141-2 and ISO 14230 (KWP2000) at 10,400 / 9,600 baud with hardware TX echo-stripping, 25 ms/25 ms KWP Fast-Init, 5-Baud Slow-Init (0x33), and Tech2Win J1962 pin-switching profiles (Auto, Force Pin 7, Force Saab Pin 8)."
   },
@@ -79,7 +79,7 @@ static const ManualSectionItem kCh2Items[] = {
   {
     L"All 8 Active Protocol Colors",
     L"Plain English: The instant any app talks through Gunk Dongle, the LED switches to that protocol's signature color so you can tell at a glance what mode is active.",
-    L"Technical: 8 individually customizable protocol slots in proto_rgb[8]: [0] COBS USB (Studio native), [1] COBS BLE (GunkDiag wireless), [2] SAE J2534 / Tech2Win D-PDU, [3] SLCAN / Lawicel, [4] Mobile ELM327 BLE, [5] SavvyCAN GVRET, [6] ISO 9141 / KWP K-Line, [7] Dual-CAN Raw Passthrough."
+    L"Technical: 8 individually customizable protocol slots in proto_rgb[8]: [0] COBS USB (Studio native), [1] COBS BLE (GunkDiag wireless), [2] SAE J2534 / ISO 22900-2 D-PDU, [3] SLCAN / Lawicel, [4] Mobile ELM327 BLE, [5] SavvyCAN GVRET, [6] ISO 9141 / KWP K-Line, [7] Dual-CAN Raw Passthrough."
   },
   {
     L"Universal MAIN LED SEND / RECEIVE STATUS & Pickable TX/RX Strobe Color",
@@ -105,7 +105,7 @@ static const ManualSectionItem kCh3Items[] = {
     L"Technical: 150 ms after USB-C VBUS/session closes, the ESP32-C6 re-arms BLE 5.0 advertising ('Gunk Dongle-##') exposing GATT service 0xFFF0 (Notify 0xFFF1 / Write 0xFFF2) for Car Scanner ELM OBD2, Torque Pro, and OBD Fusion, alongside Nordic/COBS UUID 6E400001 for 1-to-1 bonded GunkDiag\u2122 handhelds."
   },
   {
-    L"Automatic < 25 ms COM Port Yielding for Tech2Win & J2534",
+    L"Automatic < 25 ms COM Port Yielding for ISO 22900-2 D-PDU & SAE J2534",
     L"Plain English: You never have to close Studio before launching Tech2Win, TrionicCANFlasher, or SPS \u2014 Studio lets go of the USB port automatically and reconnects when you're done.",
     L"Technical: GunkDongleJ2534.dll and GunkDongleDPDU.dll pulse the named Win32 event Local\\GunkDongleYieldComPort inside PassThruOpen / PDUConstruct. Studio's high-priority watcher thread releases the COM handle in < 25 ms (and suppresses yielding whenever a TCM flash or unplug-recovery job is active!)."
   }
@@ -159,12 +159,12 @@ static const ManualSectionItem kCh5Items[] = {
 
 static const ManualSectionItem kCh6Items[] = {
   {
-    L"100% Passive Offline Local TIS / GlobalTIS / Tech2Win Import",
+    L"100% Passive Offline Local Calibration & Security Archive Import",
     L"Plain English: Gunk Dongle Studio ships with zero GM/Saab files inside it and never connects to the internet \u2014 instead, it quietly reads your own existing TIS or Tech2Win installation on your PC.",
     L"Technical: Uses passive CreateFileW / ReadFile + clean-room in-memory ZIP/DEFLATE .jar extraction to locate contiguous 3x256x13 (9,984 B) 11-opcode security step tables and 33,554,432 B Tech 2 PCMCIA channel/SAS records. NEVER calls LoadLibrary on OEM DLLs, NEVER accepts manual keys or external calculators, and NEVER logs or displays raw $27 seed/key hex."
   },
   {
-    L"Machine-Salted Vault Cache & Deduplicated SPS .zip Packages",
+    L"Machine-Salted Vault Cache & Deduplicated Calibration .zip Packages",
     L"Plain English: Once scanned, your security vault is encrypted to your Windows PC so you only have to set it up once, and any messy SPS calibration folders are neatly packed into clean .zip archives.",
     L"Technical: Caches a machine-salted obfuscated SCV1 blob + IEEE CRC-32 at %LOCALAPPDATA%\\GunkDongleStudio\\Vault\\sec_vault.bin. SPS folder indexing packs deduplicated .gbf / .utl modules into %LOCALAPPDATA%\\GunkDongleStudio\\Packages\\*.zip while automatically skipping *ghidra* directories and *.rep project files."
   },
@@ -208,12 +208,12 @@ static const ManualSectionItem kCh8Items[] = {
 
 static const ManualSectionItem kCh9Items[] = {
   {
-    L"18-ECU Saab Dual-Bus + K-Line Scanner & GMW3110 Symptom DTC Decoder",
+    L"18-ECU Dual-Bus + K-Line Scanner & GMW3110 Symptom DTC Decoder",
     L"Plain English: Sweeps every powertrain, chassis, and cabin computer across High-Speed P-Bus, Single-Wire I-Bus, and legacy K-Line \u2014 translating Saab symptom bytes into plain English.",
     L"Technical: Wakes I-Bus via 12V HVWU, reads $1A CB/C1/C2/DB/90/F7 across all 18 Saab 9440 modules, captures 0x5xx UUDT $A9 81 10 streams + OBD Mode $03, enforces an RPM == 0 engine-off interlock on Clear All ($04), and exports full CSV reports."
   },
   {
-    L"All-Module SPS .zip Flasher with Hardware Match ($1A CB) & Mandatory 12V Tender Gate",
+    L"All-Module Calibration .zip Flasher with Hardware Match ($1A CB) & Mandatory 12V Tender Gate",
     L"Plain English: Drag-and-drop any indexed SPS .zip package onto Studio \u2014 it checks your battery charger, verifies the package matches your ECU's hardware number, and protects against mid-flash USB unplugs.",
     L"Technical: Enforces confirmFlashDurationAndBatteryTenderGate (>= 12.0 V recommended, 11.40 V hard floor), Valid-Key Gate, and $1A CB / $1A C1 hardware family verification before $34 erase, backed by sps_zip_flash.wal and GD_CMD_JOB_ARM autonomous 2,000 ms $3E session hold."
   }
@@ -221,14 +221,14 @@ static const ManualSectionItem kCh9Items[] = {
 
 static const ManualSectionItem kCh10Items[] = {
   {
-    L"1998\u20132011 Saab 9-3 & 9-5 Offline GlobalTIS Extractor & 'Latest OEM SPS First' Gate",
+    L"1998\u20132011 Local Calibration Database Importer & 'Latest Factory Stock First' Gate",
     L"Plain English: One click in Local Vault extracts all 1998\u20132011 Saab 9-3 and 9-5 factory updates from your own installed GlobalTIS PC folder \u2014 and warns you automatically if an ECU is on outdated factory software before applying a Gunk mod.",
     L"Technical: Passively queries GlobalTIS Transbase SPS (t2w_spssbdb) & SAS (sas_saabdb) strictly read-only into %LOCALAPPDATA%\\GunkDongleStudio\\Packages\\saab_1998_2011_catalog.json + deduplicated .zip archives across 9400, 9440, 9600, and early 9650. Compares live $1A C1 SW PN against $1A CB HW PN supersessions, offering [Update to Latest Stock SPS Only] or [1-Pass Upgrade to Latest Local SPS + Apply Gunk Mod in RAM]."
   },
   {
-    L"My Garage (<0.6s Auto-Cache), Read-Only 93LC66A Snapshot Viewer & Module Suite \u25BE Dropdown",
-    L"Plain English: Plug into any 1998\u20132011 Saab and Studio remembers its VIN, trim, modules, and backups offline \u2014 letting you inspect key slots safely in read-only mode and filtering the Module Suite \u25BE menu to your exact car.",
-    L"Technical: Probes 500k P-Bus $1A 90 -> fallback Pin 7 / Pin 8 K-Line KWP2000/KW82 in <600 ms, saving %LOCALAPPDATA%\\GunkDongleStudio\\Garage\\<VIN>.json. Clicking the top-bar GARAGE pill opens the Garage Switcher + Read-Only 93LC66A Dual-Bank XOR Viewer (24/24 MCRF4XX CRCs, zero write risk) and filters Module Suite \u25BE across 9-3 (03\u201306), 9-3 Facelift (07\u201311), and OG 9-5 / OG 9-3 (98\u201310)."
+    L"Auto-VIN READ CAR (<250ms), On-CIM Upgrade Registry & Coding Undo Vault",
+    L"Plain English: Connect GunkDong over USB-C or Bluetooth LE with the key ON and the Suite automatically reads your VIN, model year, and module upgrade status in a quarter-second — unlocking vehicle tools only when your live car is ready.",
+    L"Technical: Executes Two-Stage Fast Car Scan (Stage 1 <25ms P-Bus VIN + CIM On-Board Registry; Stage 2 ~200ms pipelined SW-CAN module verification), evaluates onboard .gpack calibrations, and backs up original factory coding bytes before any write."
   }
 };
 
@@ -241,7 +241,7 @@ static const ManualSectionItem kCh11Items[] = {
   {
     L"Extra Factory Options (1-Click Undo) & OG 9-5 Pin-8 KW82 / KWP2000 Suite",
     L"Plain English: Unlock hidden factory comfort options \u2014 EU key-fob window close, per-door anti-pinch, Euro fog DRLs, follow-me-home timers, and OG 9-5 TWICE/DICE alarm chirp & speed-lock \u2014 with original coding backed up for 1-click Undo.",
-    L"Technical: Backs up original $1A / $21 coding bytes into Garage\\<VIN>.json before any $3B write across 9440 33.3k I-Bus (12V HVWU BCM/UEC/REC/DDM/PDM/RLDM/RRDM) and OG 9-5 / OG 9-3 OBD Pin-8 5-baud KW82 (9600/8192 baud) & KWP2000 (10400 baud) TWICE (0x43), DICE (0x41), ACC (0x29), and SID (0x42)."
+    L"Technical: Backs up original factory coding bytes into the local Backup Vault before any settings write across 9440 33.3k I-Bus (12V HVWU BCM/UEC/REC/DDM/PDM/RLDM/RRDM) and OG 9-5 / OG 9-3 OBD Pin-8 5-baud KW82 (9600/8192 baud) & KWP2000 (10400 baud) TWICE (0x43), DICE (0x41), ACC (0x29), and SID (0x42)."
   },
   {
     L"No-ICM Clean Delete, 5 Hz Telemetry Bridge & Multi-Era Custom SID / Trionic 7 OpenSID",
@@ -272,8 +272,8 @@ static const ManualChapterDef kChapters[MAN_CH_COUNT] = {
   { L"6. OFFLINE LOCAL VAULT & WAVESHARE P4 HANDHELD FLASHER",    L"CH343 P4 \u2022 /GUNKYstuff SYNC",    COL_CYAN,    kCh6Items,  sizeof(kCh6Items)  / sizeof(kCh6Items[0])  },
   { L"7. CIM & KEYS SUITE (93LC66A, KEY #1 LOCK, 5-ISK & SAS)",   L"C6 BLKX \u2022 KEY #1 LOCK \u2022 SAS 0\u00B0", COL_EMERALD, kCh7Items,  sizeof(kCh7Items)  / sizeof(kCh7Items[0])  },
   { L"8. ZERO-DTC GUNK FIRMWARE & SMART LED BULB DIAGNOSTICS",    L"$1A/$3B F7 \u2022 SMART LED 75mA",    COL_CYAN,    kCh8Items,  sizeof(kCh8Items)  / sizeof(kCh8Items[0])  },
-  { L"9. ASYNC 18-ECU SAAB SCANNER & STOCK SPS .ZIP FLASHER",     L"18 ECUs \u2022 ECM RO \u2022 .WAL SAFE",   COL_AMBER,   kCh9Items,  sizeof(kCh9Items)  / sizeof(kCh9Items[0])  },
-  { L"10. 1,712-PACKAGE CATALOG & MY GARAGE CODING UNDO",         L"1,712 PKGs \u2022 <200ms SPLASH",     COL_EMERALD, kCh10Items, sizeof(kCh10Items) / sizeof(kCh10Items[0]) },
+  { L"9. ASYNC 18-ECU DUAL-BUS SCANNER & CALIBRATION .ZIP FLASHER",     L"18 ECUs \u2022 ECM RO \u2022 .WAL SAFE",   COL_AMBER,   kCh9Items,  sizeof(kCh9Items)  / sizeof(kCh9Items[0])  },
+  { L"10. MULTI-YEAR .GPACK CATALOG & CODING BACKUP VAULT",       L"SD-FREE .GPACK \u2022 <250ms READ",    COL_EMERALD, kCh10Items, sizeof(kCh10Items) / sizeof(kCh10Items[0]) },
   { L"11. UNPLUGGED-SCL ZERO-DTC CIM & ISM SOLENOID SAFETY",      L"LOCK-ONLY COIL \u2022 U2100 INTACT",  COL_CYAN,    kCh11Items, sizeof(kCh11Items) / sizeof(kCh11Items[0]) },
   { L"12. AIRBAG / SRS (SDM 0x250) SQUIB OHMS & SRS CLEAR",       L"1.8-3.6 \u03A9 \u2022 B0051 LOCKOUT",      COL_EMERALD, kCh12Items, sizeof(kCh12Items) / sizeof(kCh12Items[0]) },
 };
@@ -333,9 +333,13 @@ void drawBtn(Gdiplus::Graphics &g, Gdiplus::Font *font, const Gdiplus::RectF &rc
              const std::wstring &label, Gdiplus::ARGB bgCol, Gdiplus::ARGB borderCol,
              Gdiplus::ARGB txtCol, float scale, bool enabled,
              ManualRegisterHitFn &regHit, std::function<void()> onClick) {
-  fillCardRect(g, rc, 7.0f * scale, enabled ? bgCol : 0xFF13191E,
-               enabled ? borderCol : COL_BORDER_SUBTLE, 1.25f * scale);
-  drawTxt(g, label, font, rc, enabled ? txtCol : COL_TEXT_MUTED,
+  const bool hov = enabled && theme_v246::isCanvasRectHovered(rc, false);
+  const Gdiplus::ARGB fill = enabled
+      ? (hov ? theme_v246::computeHoveredFill(bgCol, theme_v246::isStudioThemeLight()) : bgCol)
+      : COL_BG_DISABLED;
+  fillCardRect(g, rc, 7.0f * scale, fill,
+               enabled ? borderCol : COL_BORDER_DISABLED, 1.25f * scale);
+  drawTxt(g, label, font, rc, enabled ? txtCol : COL_TEXT_DISABLED,
           Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
   if (enabled && onClick && regHit) {
     regHit(rc, std::move(onClick));
@@ -467,8 +471,8 @@ bool ManualGuideController::exportAndOpenPrintableHtml(bool openInBrowser, std::
           "</style>\n</head>\n<body>\n<div class=\"wrap\">\n"
           "<header>\n"
           "  <button class=\"print-btn\" onclick=\"window.print()\">Print / Save PDF</button>\n"
-          "  <h1>Gunk Dongle&trade; &amp; Gunk Dongle Studio&trade; v2.4 User Manual</h1>\n"
-          "  <p class=\"subtitle\">Complete 1998&ndash;2011 Saab 9-3 &amp; 9-5 Offline GlobalTIS, Unplugged-SCL CIM, My Garage, Extra Factory Options, Custom SID, Trionic 8 / MCP R1.1 &amp; AW55 TCM Reference</p>\n"
+          "  <h1>Gunk Dongle&trade; 9-3NG &amp; BLS Suite v3.0.0 User Manual</h1>\n"
+          "  <p class=\"subtitle\">Complete 2003&ndash;2014 Saab 9-3NG &amp; Cadillac BLS Offline Calibration (.gpack), Unplugged-SCL CIM, Auto-VIN Read Car, Module Settings, Cluster Info HUD &amp; AW55 TCM Reference</p>\n"
           "</header>\n"
           "<nav class=\"toc\"><h2>Chapters</h2><ol>\n";
 
@@ -586,7 +590,7 @@ float ManualGuideController::renderTab(Gdiplus::Graphics &g,
     float cy = y + S(16.0f);
     if (drawPass) {
       fillCardRect(g, Gdiplus::RectF(cx, cy + S(3), S(4.5f), S(24.0f)), S(2), COL_CYAN);
-      drawTxt(g, L"GUNK DONGLE & STUDIO v2.4 REFERENCE MANUAL (1998\u20132011 SAAB 9-3 & 9-5)",
+      drawTxt(g, L"GUNK DONGLE SUITE v3.0 REFERENCE MANUAL (9440 / 9460 / 9600 / 9400)",
               fonts.fHdr, Gdiplus::RectF(cx + S(14), cy, cw - S(290), S(28)), COL_TEXT_PRIMARY);
       drawTxt(g, L"Click any chapter below to expand, type to filter topics instantly, or open the printable single-file HTML manual.",
               fonts.fSub, Gdiplus::RectF(cx + S(14), cy + S(28), cw - S(290), S(20)), COL_TEXT_SECONDARY);
@@ -634,7 +638,7 @@ float ManualGuideController::renderTab(Gdiplus::Graphics &g,
       L"CH 6: P4 & VAULT",
       L"CH 7: CIM & KEYS",
       L"CH 8: SMART LED FW",
-      L"CH 9: 18-ECU & SPS",
+      L"CH 9: 18-ECU & FLASH",
       L"CH 10: 1,712 CATALOG",
       L"CH 11: UNPLUGGED-SCL",
       L"CH 12: SDM 0x250 SRS"

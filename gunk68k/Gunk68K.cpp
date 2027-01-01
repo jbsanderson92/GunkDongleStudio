@@ -8,17 +8,20 @@
  *  - ZERO embedded GM/Saab ROMs, tech2.bin bytes, .gbf calibrations, or step tables
  *  - Non-destructive 32 MB tech2.bin import -> %LOCALAPPDATA%\GunkSuite\tech2\gunk_tech2_work.bin
  *    with instant-reset 4 KB Copy-on-Write (.cow) sector delta overlay
- *  - Crisp Win32 / GDI+ 320x240 scaled VFD display (Saab Green / Amber / Nordic Blue)
+ *  - Crisp Win32 / GDI+ 320x240 scaled VFD display (Night Panel Green / Amber / Nordic Blue)
  *  - Full mouse + keyboard Tech 2 keypad (SF1..SF4, F0..F9, Arrows, ENTER, EXIT, MORE, PWR)
  *  - Top-right USB / BLE link pill + dual-color Amber TX (#FF9F0A) / Emerald RX (#30FF70) P/I/K HUD
  *  - Direct GunkDong COBS hardware transport (--port COMx & --ble) + In-Process Virtual TIS
- *    (Zero-Click Automatic Offline SAS + Offline GunkSPS with GDJ2 4 MB blkx_stage handoff)
+ *    (Zero-Click Automatic Offline SAS + Standalone Programmer with GDJ2 4 MB blkx_stage handoff)
  * ============================================================================
  */
+#include "gunk68k_res.h"
 #include "gunk_virtual_tis.h"
+#include "gunk_workspace_prep.h"
 #include "studio_backend.h"
 #include "studio_globaltis_import.h"
 #include "studio_local_vault_ui.h"
+#include "studio_ownerdraw_ui.h"
 #include "studio_sec_local.h"
 
 extern "C" {
@@ -50,7 +53,7 @@ extern "C" {
 namespace {
 
 // ============================================================================
-// VFD Color Palettes (Saab Green / Saab Amber / Nordic Blue)
+// VFD Color Palettes (Night Panel Green / Cockpit Amber / Nordic Blue)
 // ============================================================================
 struct VfdPalette {
   const wchar_t *name;
@@ -60,19 +63,19 @@ struct VfdPalette {
 };
 
 static constexpr VfdPalette kPalettes[3] = {
-  { L"Saab Green",  0x18FF78UL, 0x061A0EUL, 0xFF18D860UL },
-  { L"Saab Amber",  0xFF9F0AUL, 0x1A0E03UL, 0xFFFF9F0AUL },
+  { L"Night Panel Green",  0x18FF78UL, 0x061A0EUL, 0xFF18D860UL },
+  { L"Cockpit Amber",  0xFF9F0AUL, 0x1A0E03UL, 0xFFFF9F0AUL },
   { L"Nordic Blue", 0xECFAFFUL, 0x00205EUL, 0xFF00C8FFUL },
 };
 
-static constexpr Gdiplus::ARGB kColBgMain    = 0xFF0B1014UL;
-static constexpr Gdiplus::ARGB kColBgHeader  = 0xFF10171DUL;
-static constexpr Gdiplus::ARGB kColBgCard    = 0xFF131C23UL;
-static constexpr Gdiplus::ARGB kColBgBtn     = 0xFF1B2730UL;
-static constexpr Gdiplus::ARGB kColBgBtnHov  = 0xFF253542UL;
-static constexpr Gdiplus::ARGB kColBdrCard   = 0xFF2A3946UL;
-static constexpr Gdiplus::ARGB kColTxtPri    = 0xFFECF2F6UL;
-static constexpr Gdiplus::ARGB kColTxtSec    = 0xFF9FB0BFUL;
+static constexpr Gdiplus::ARGB kColBgMain    = 0xFF000000UL; // True Black AMOLED
+static constexpr Gdiplus::ARGB kColBgHeader  = 0xFF0A0A0EUL;
+static constexpr Gdiplus::ARGB kColBgCard    = 0xFF14141CUL;
+static constexpr Gdiplus::ARGB kColBgBtn     = 0xFF1B1B26UL;
+static constexpr Gdiplus::ARGB kColBgBtnHov  = 0xFF282838UL;
+static constexpr Gdiplus::ARGB kColBdrCard   = 0xFF2A2A38UL;
+static constexpr Gdiplus::ARGB kColTxtPri    = 0xFFF4F7FAUL;
+static constexpr Gdiplus::ARGB kColTxtSec    = 0xFFA2ABB8UL;
 static constexpr Gdiplus::ARGB kColAmberTx   = 0xFFFF9F0AUL; // TX Amber
 static constexpr Gdiplus::ARGB kColEmeraldRx = 0xFF30FF70UL; // RX Emerald
 static constexpr Gdiplus::ARGB kColCyanBle   = 0xFF00C8FFUL;
@@ -1052,8 +1055,11 @@ struct Gunk68kVm {
              (static_cast<uint32_t>(p[2]) << 16U) | (static_cast<uint32_t>(p[3]) << 24U);
     };
 
+    static constexpr uint8_t kBusSubRomSig[17] = {
+        0x43U, 0x41U, 0x4EU, 0x64U, 0x69U, 0x20U, 0x41U, 0x70U, 0x70U,
+        0x6CU, 0x69U, 0x63U, 0x61U, 0x74U, 0x69U, 0x6FU, 0x6EU};
     const uint8_t *stored = raw.data() + 8U;
-    if (rdBe32(&stored[4]) != CANDI_ENTRY_PC || std::memcmp(&stored[0x48], "CANdi Application", 17U) != 0) {
+    if (rdBe32(&stored[4]) != CANDI_ENTRY_PC || std::memcmp(&stored[0x48], kBusSubRomSig, 17U) != 0) {
       return false;
     }
     std::fill(candi_rom.begin(), candi_rom.end(), 0U);
@@ -1465,7 +1471,7 @@ int runCliOfflineSelfTest() {
   assertGate(pingOk && sasOk && shaUntouched && resetRestored,
              "3. Virtual TIS Framing, Auto-SAS Grant & 32 MB Source SHA-256 Zero-Mutation");
 
-  // 4. Offline GunkSPS Cross-Flash Shield Verification
+  // 4. Standalone Programmer Cross-Flash Shield Verification
   gunk_vtis::LiveEcuSpsInfo ok2006{};
   ok2006.online = true; ok2006.model_year = 2006U; ok2006.hw_pn = 12803038UL; ok2006.sw_pn = 12771440UL;
   std::strcpy(ok2006.vin, "YS3FH49Y661012345");
@@ -1482,7 +1488,7 @@ int runCliOfflineSelfTest() {
   const auto v2004 = gunk_vtis::evaluateCimCrossFlashShield(bad2004);
   const auto v2010 = gunk_vtis::evaluateCimCrossFlashShield(bad2010);
   assertGate(v2006.allowed && !v2004.allowed && !v2010.allowed,
-             "4. Offline GunkSPS Cross-Flash Shield (2006 ALLOWED; 2004 & 2010 12821667 BLOCKED)");
+             "4. Standalone Programmer Cross-Flash Shield (2006 ALLOWED; 2004 & 2010 12821667 BLOCKED)");
 
   char summary[256];
   std::snprintf(summary, sizeof(summary),
@@ -1506,7 +1512,11 @@ struct HitBtn {
 
 struct AppUiState {
   HWND                     hwnd           = nullptr;
+  HICON                    hIconBig       = nullptr;
+  HICON                    hIconSmall     = nullptr;
   float                    scale          = 1.0f;
+  float                    mouseX         = -1000.0f;
+  float                    mouseY         = -1000.0f;
   int                      paletteIdx     = 0;
   std::wstring             reqPort;
   bool                     wantBleMode    = false;
@@ -1519,7 +1529,7 @@ struct AppUiState {
   std::wstring             workBinPath;
   std::wstring             workCowPath;
   std::wstring             epromPath;
-  std::wstring             statusBanner   = L"Ready \u2014 Import 32 MB tech2.bin (protected .COW working copy) or connect GunkDong.";
+  std::wstring             statusBanner   = L"Ready \u2014 Import 32 MB PCMCIA card image (protected .COW working copy) or connect GunkDong.";
   std::wstring             overlayToast;
   double                   overlayUntilMs = 0.0;
 
@@ -1593,20 +1603,42 @@ void connectGunkDongHardware() {
     }
   });
 
+  auto armC6Buses = [](const std::wstring &linkTag, bool onBle) {
+    g_ui.bleLinkActive  = onBle;
+    g_ui.activeLinkName = linkTag;
+    (void)g_ui.session.configureCanBus(0U, 500000UL, true, false, true);
+    (void)g_ui.session.setSwcanMode(1U, false, 5U, 150U, 0x100U);
+    (void)g_ui.session.configureCanBus(1U, 33333UL, true, false, true);
+    setToast(L"Connected to GunkDong (" + g_ui.activeLinkName + L") \u2022 P-Bus 500k + SW-CAN 33.3k + K-Line Ready");
+  };
+
+  if (g_ui.wantBleMode) {
+    uint64_t btAddr = 0ULL;
+    if (!g_ui.reqPort.empty() && _wcsicmp(g_ui.reqPort.c_str(), L"AUTO") != 0) {
+      std::wstring mac = g_ui.reqPort;
+      if (_wcsnicmp(mac.c_str(), L"BLE:", 4) == 0) mac = mac.substr(4U);
+      (void)gd_studio::winrt_ble::parseBleMacAddressW(mac, btAddr);
+    }
+    std::wstring bleErr;
+    if (g_ui.session.connectBle(btAddr, &bleErr)) {
+      wchar_t bTag[64];
+      swprintf(bTag, 64, L"BLE (%d dBm)", (int)g_ui.session.liveBleRssiDbm());
+      armC6Buses(bTag, true);
+      return;
+    }
+    g_ui.bleLinkActive  = false;
+    g_ui.activeLinkName = L"BLE OFFLINE";
+    setToast(L"Bluetooth LE: " + (bleErr.empty() ? L"No GunkDong advertisement nearby." : bleErr));
+    return;
+  }
+
   const auto ports = gd_studio::enumerateComPorts();
   std::wstring chosenPort;
   if (!g_ui.reqPort.empty() && _wcsicmp(g_ui.reqPort.c_str(), L"AUTO") != 0) {
     chosenPort = g_ui.reqPort;
   } else {
     for (const auto &pe : ports) {
-      if (g_ui.wantBleMode) {
-        std::wstring low = pe.display;
-        for (auto &c : low) c = static_cast<wchar_t>(towlower(c));
-        if (low.find(L"bluetooth") != std::wstring::npos || low.find(L"gunk") != std::wstring::npos) {
-          chosenPort = pe.port;
-          break;
-        }
-      } else if (pe.is_vid_303a) {
+      if (pe.is_vid_303a) {
         chosenPort = pe.port;
         break;
       }
@@ -1614,16 +1646,15 @@ void connectGunkDongHardware() {
   }
 
   if (!chosenPort.empty() && g_ui.session.connect(chosenPort)) {
-    g_ui.bleLinkActive  = g_ui.wantBleMode;
-    g_ui.activeLinkName = (g_ui.wantBleMode ? L"BLE " : L"USB ") + chosenPort;
-    (void)g_ui.session.configureCanBus(0U, 500000UL, true, false, true);
-    (void)g_ui.session.setSwcanMode(1U, false, 5U, 150U, 0x100U);
-    (void)g_ui.session.configureCanBus(1U, 33333UL, true, false, true);
-    setToast(L"Connected to GunkDong (" + g_ui.activeLinkName + L") \u2022 P-Bus 500k + SW-CAN 33.3k + K-Line Ready");
-  } else if (g_ui.wantBleMode) {
-    g_ui.bleLinkActive  = false;
-    g_ui.activeLinkName = L"BLE SCAN (OFFLINE)";
-    setToast(L"BLE Mode Selected \u2014 Pair GunkDong in Windows Bluetooth or attach USB-C (--port COMx).");
+    armC6Buses(L"USB " + chosenPort, false);
+  } else if (g_ui.reqPort.empty()) {
+    // Automatic wireless WinRT BLE discovery fallback when no USB-C cable is plugged in!
+    std::wstring bleErr;
+    if (g_ui.session.connectBle(0ULL, &bleErr)) {
+      wchar_t bTag[64];
+      swprintf(bTag, 64, L"BLE (%d dBm)", (int)g_ui.session.liveBleRssiDbm());
+      armC6Buses(bTag, true);
+    }
   }
 }
 
@@ -1638,7 +1669,7 @@ bool loadEpromAndWorkingCard(const std::wstring &optImportSrcCard) {
             gunk_vtis::wideToUtf8Str(g_ui.workBinPath).c_str(),
             gunk_vtis::wideToUtf8Str(g_ui.workCowPath).c_str(),
             true, &err)) {
-      setToast(L"tech2.bin Import Error: " + gunk_vtis::utf8ToWideStr(err));
+      setToast(L"32 MB Card Import Error: " + gunk_vtis::utf8ToWideStr(err));
       return false;
     }
   }
@@ -1702,7 +1733,7 @@ bool loadEpromAndWorkingCard(const std::wstring &optImportSrcCard) {
     m68k_pulse_reset();
     m68k_get_context(g_vm.ctx_t2.data());
     g_vm.running.store(true);
-    setToast(L"Booting Tech 2 VM on protected working clone gunk_tech2_work.bin (.COW overlay active)");
+    setToast(L"Booting 68EC020 Card Emulator on protected working clone gunk_tech2_work.bin (.COW overlay active)");
     return true;
   }
   return false;
@@ -1797,23 +1828,23 @@ void emulationWorkerLoop() {
 }
 
 // ============================================================================
-// UI Actions: Import tech2.bin, Copy to Handheld SD, Auto-SAS, Offline GunkSPS
+// UI Actions: Import 32 MB Card, Copy to Handheld SD, Auto-SAS, Standalone Programmer
 // ============================================================================
 void actionImportTech2Bin() {
   wchar_t fileBuf[MAX_PATH]{};
   OPENFILENAMEW ofn{};
   ofn.lStructSize = sizeof(ofn);
   ofn.hwndOwner   = g_ui.hwnd;
-  ofn.lpstrFilter = L"Tech 2 32 MB PCMCIA Image (*.bin)\0*.bin\0All Files (*.*)\0*.*\0";
+  ofn.lpstrFilter = L"32 MB 68EC020 PCMCIA Card Image (*.bin)\0*.bin\0All Files (*.*)\0*.*\0";
   ofn.lpstrFile   = fileBuf;
   ofn.nMaxFile    = MAX_PATH;
   ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-  ofn.lpstrTitle  = L"Select Master 32 MB tech2.bin (Read-Only \u2014 Cloned to Protected Working Copy)";
+  ofn.lpstrTitle  = L"Select Master 32 MB PCMCIA Card Image (Read-Only \u2014 Cloned to Protected Working Copy)";
   if (!GetOpenFileNameW(&ofn)) return;
 
   g_vm.running.store(false);
   if (loadEpromAndWorkingCard(fileBuf)) {
-    setToast(L"Cloned master tech2.bin -> %LOCALAPPDATA%\\GunkSuite\\tech2\\gunk_tech2_work.bin (source untouched!)");
+    setToast(L"Cloned master 32 MB card image into protected .COW working workspace (source untouched!).");
   }
 }
 
@@ -1822,11 +1853,11 @@ void actionLoadEpromBin() {
   OPENFILENAMEW ofn{};
   ofn.lStructSize = sizeof(ofn);
   ofn.hwndOwner   = g_ui.hwnd;
-  ofn.lpstrFilter = L"Tech 2 256 KB Boot EPROM (eprom.bin)\0*.bin\0All Files (*.*)\0*.*\0";
+  ofn.lpstrFilter = L"256 KB 68K Boot ROM (eprom.bin)\0*.bin\0All Files (*.*)\0*.*\0";
   ofn.lpstrFile   = fileBuf;
   ofn.nMaxFile    = MAX_PATH;
   ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
-  ofn.lpstrTitle  = L"Select 256 KB Tech 2 Boot Flash (eprom.bin)";
+  ofn.lpstrTitle  = L"Select 256 KB 68K Boot ROM (eprom.bin)";
   if (!GetOpenFileNameW(&ofn)) return;
 
   const std::wstring dst = gunk_vtis::getWindowsWorkingTech2Dir(true) + L"\\eprom.bin";
@@ -1838,7 +1869,7 @@ void actionLoadEpromBin() {
 
 void actionCopyWorkingBinToHandheldSd() {
   if (g_ui.workBinPath.empty() || GetFileAttributesW(g_ui.workBinPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
-    setToast(L"Import a 32 MB tech2.bin first before copying to Handheld MicroSD.");
+    setToast(L"Import a 32 MB card image first before copying to Handheld MicroSD.");
     return;
   }
   wchar_t foundDrive[16]{};
@@ -1870,7 +1901,7 @@ void actionCopyWorkingBinToHandheldSd() {
 
 void actionManualAutoSas() {
   if (!g_vm.cow_card.isOpen()) {
-    setToast(L"Load a 32 MB tech2.bin working card first.");
+    setToast(L"Load a 32 MB working card image first.");
     return;
   }
   gunk_vtis::SasGrantSummary sum{};
@@ -1884,18 +1915,20 @@ void actionManualAutoSas() {
 void actionRunOfflineGunkSps() {
   if (g_ui.spsBusy.load()) return;
   if (!g_ui.session.isConnected()) {
-    setToast(L"Connect GunkDong (--port COMx or USB-C) before running Offline GunkSPS.");
+    setToast(L"Connect GunkDong (--port COMx or USB-C) before running Standalone Programmer.");
     return;
   }
-  const int choice = MessageBoxW(
+  const int choice = gd_studio::ownerdraw_ui::showThemedModalDialog(
       g_ui.hwnd,
-      L"GunkSPS (Gunk Standalone Programming System) \u2014 Direct 4 MB C6 blkx_stage Hardware Flash\n\n"
-      L"Choose target calibration mode for 03_CIM (12842079AA + MOD749):\n"
-      L"  \u2022 Click [YES] for [1] Latest Factory Stock .gbf (CRC32 0x9EDE969F)\n"
-      L"  \u2022 Click [NO]  for [2] Gunk Enhanced .gbf (Unplugged-SCL + 5-ISK + Comfort + 3-Bank CRCs)\n"
-      L"  \u2022 Click [CANCEL] to abort.",
-      L"Offline GunkSPS \u2014 Select Stock vs Gunk Enhanced",
-      MB_YESNOCANCEL | MB_ICONQUESTION);
+      L"Standalone Programmer \u2014 Select Stock vs Custom Upgrade",
+      L"Background Calibrator & Standalone Programmer \u2014 Direct Dongle Staged Flash\n\n"
+      L"Choose target calibration mode for Steering Lock & Keys (CIM):",
+      {
+        {IDYES,    L"FACTORY STOCK SOFTWARE",  gd_studio::ownerdraw_ui::OBTN_CYAN},
+        {IDNO,     L"CUSTOM UPGRADE SOFTWARE", gd_studio::ownerdraw_ui::OBTN_EMERALD},
+        {IDCANCEL, L"CANCEL",                  gd_studio::ownerdraw_ui::OBTN_NEUTRAL},
+      },
+      g_ui.scale);
   if (choice == IDCANCEL) return;
   const auto mode = (choice == IDYES) ? gunk_vtis::GunkSpsCalMode::FACTORY_STOCK
                                       : gunk_vtis::GunkSpsCalMode::GUNK_ENHANCED;
@@ -1912,7 +1945,7 @@ void actionRunOfflineGunkSps() {
 
     gunk_vtis::ResolvedSpsCalibration cal{};
     if (!gunk_vtis::resolveCim12842079FromDirectories(dirs, mode, nullptr, cal)) {
-      setToast(L"Offline GunkSPS: " + gunk_vtis::utf8ToWideStr(cal.error));
+      setToast(L"Standalone Programmer: " + gunk_vtis::utf8ToWideStr(cal.error));
       g_ui.spsBusy.store(false);
       return;
     }
@@ -1958,7 +1991,7 @@ void actionRunOfflineGunkSps() {
           [](uint32_t ms) { Sleep(ms); },
           [](int pct, const char *txt) {
             wchar_t wbuf[128];
-            swprintf(wbuf, 128, L"[GunkSPS %d%%] %hs", pct, txt);
+            swprintf(wbuf, 128, L"[Background Calibrator %d%%] %hs", pct, txt);
             setToast(wbuf, 8000.0);
           },
           st);
@@ -1978,12 +2011,12 @@ void actionRunOfflineGunkSps() {
         cal, false, 10700U,
         [](int pct, const char *txt) {
           wchar_t wbuf[128];
-          swprintf(wbuf, 128, L"[GunkSPS %d%%] %hs", pct, txt);
+          swprintf(wbuf, 128, L"[Background Calibrator %d%%] %hs", pct, txt);
           setToast(wbuf, 8000.0);
         },
         keySolverFn);
 
-    setToast(L"Offline GunkSPS: " + gunk_vtis::utf8ToWideStr(res.message), 9000.0);
+    setToast(L"Standalone Programmer: " + gunk_vtis::utf8ToWideStr(res.message), 9000.0);
     g_ui.spsBusy.store(false);
   });
 }
@@ -2030,9 +2063,10 @@ void renderGunk68kWindow(Gdiplus::Graphics &g, int cw, int ch) {
   { Gdiplus::SolidBrush bg((Gdiplus::Color(kColBgMain))); g.FillRectangle(&bg, 0, 0, cw, ch); }
   { Gdiplus::SolidBrush hb((Gdiplus::Color(kColBgHeader))); g.FillRectangle(&hb, 0.0f, 0.0f, (float)cw, 84.0f * s); }
 
-  // Row 1: Title + Top-Right USB/BLE Link Pill + Dual-Color Amber TX / Emerald RX P/I/K Squares
-  drawText(g, L"GUNK68K TECH 2 WORKSTATION  \u2022  68332 + CANdi + OFFLINE VIRTUAL TIS", &fTitle,
-           Gdiplus::RectF(18.0f * s, 8.0f * s, 680.0f * s, 30.0f * s), kColTxtPri, Gdiplus::StringAlignmentNear);
+  // Row 1: Blue Square GUNK / 68K Badge + Title + Top-Right USB/BLE Link Pill + Dual-Color Amber TX / Emerald RX P/I/K Squares
+  gd_studio::ownerdraw_ui::drawGunk68kBlueTileBadge(g, Gdiplus::RectF(18.0f * s, 7.0f * s, 32.0f * s, 32.0f * s));
+  drawText(g, L"GUNK68K  \u2022  68EC020 DIAGNOSTIC CARD EMULATOR & BACKGROUND CALIBRATOR", &fTitle,
+           Gdiplus::RectF(58.0f * s, 8.0f * s, 660.0f * s, 30.0f * s), kColTxtPri, Gdiplus::StringAlignmentNear);
 
   const double nowMs = gd_studio::qpcNowMs();
   float hudRight = static_cast<float>(cw) - 18.0f * s;
@@ -2062,34 +2096,58 @@ void renderGunk68kWindow(Gdiplus::Graphics &g, int cw, int ch) {
   }
 
   const bool isLive = g_ui.session.isConnected();
-  const float pillW = 148.0f * s;
+  const float pillW = 178.0f * s;
   hudRight -= pillW;
   Gdiplus::RectF rLink(hudRight, 10.0f * s, pillW, 26.0f * s);
-  const Gdiplus::ARGB linkBg  = isLive ? (g_ui.bleLinkActive ? 0xFF0B2E3DUL : 0xFF0E3322UL) : kColBgBtn;
+  const Gdiplus::ARGB linkBg  = isLive ? (g_ui.bleLinkActive ? 0xFF0B2538UL : 0xFF0E2B1EUL) : kColBgBtn;
   const Gdiplus::ARGB linkBdr = isLive ? (g_ui.bleLinkActive ? kColCyanBle : kColEmeraldRx) : kColBdrCard;
   fillRoundRect(g, rLink, 6.0f * s, linkBg, linkBdr, 1.3f * s);
-  drawText(g, isLive ? g_ui.activeLinkName : g_ui.activeLinkName, &fHud, rLink, kColTxtPri);
+  if (isLive && g_ui.bleLinkActive) {
+    gd_studio::ownerdraw_ui::drawBleSignalBars(
+        g, Gdiplus::RectF(rLink.X + 8.0f * s, rLink.Y + 6.0f * s, 18.0f * s, 14.0f * s),
+        g_ui.session.liveBleSignalBars(), kColCyanBle, kColBdrCard);
+    wchar_t btLbl[64];
+    swprintf(btLbl, 64, L"BLE %d dBm", (int)g_ui.session.liveBleRssiDbm());
+    drawText(g, btLbl, &fHud, Gdiplus::RectF(rLink.X + 30.0f * s, rLink.Y, rLink.Width - 34.0f * s, rLink.Height), kColTxtPri);
+  } else {
+    drawText(g, isLive ? g_ui.activeLinkName : L"CLICK TO CONNECT USB/BLE", &fHud, rLink, kColTxtPri);
+  }
+  g_ui.hits.push_back({rLink, L"ConnectToggle", false, []() {
+    if (g_ui.session.isConnected()) {
+      g_ui.session.disconnect();
+      g_ui.bleLinkActive  = false;
+      g_ui.activeLinkName = L"OFFLINE";
+      setToast(L"Disconnected from GunkDong.");
+    } else {
+      g_ui.wantBleMode = false;
+      g_ui.reqPort.clear();
+      connectGunkDongHardware();
+    }
+  }});
 
   // Row 2: Action Toolbar
   auto addBtn = [&](float x, float y, float w, float h, const std::wstring &lbl, bool accent, std::function<void()> fn) {
     Gdiplus::RectF rc(x, y, w, h);
-    fillRoundRect(g, rc, 6.0f * s, accent ? 0xFF143526UL : kColBgBtn,
-                  accent ? kColEmeraldRx : kColBdrCard, 1.2f * s);
+    const bool hov = rc.Contains(g_ui.mouseX, g_ui.mouseY);
+    Gdiplus::ARGB fill = accent ? (hov ? 0xFF1D4A36UL : 0xFF143526UL)
+                                : (hov ? kColBgBtnHov : kColBgBtn);
+    fillRoundRect(g, rc, 6.0f * s, fill,
+                  accent ? kColEmeraldRx : (hov ? kColCyanBle : kColBdrCard), 1.2f * s);
     drawText(g, lbl, &fBtn, rc, kColTxtPri);
     g_ui.hits.push_back({rc, lbl, accent, std::move(fn)});
   };
 
   float tx = 18.0f * s;
   const float ty = 44.0f * s, th = 30.0f * s, gap = 8.0f * s;
-  addBtn(tx, ty, 138.0f * s, th, L"Import tech2.bin", true, actionImportTech2Bin); tx += 138.0f * s + gap;
+  addBtn(tx, ty, 138.0f * s, th, L"Import 32 MB Card", true, actionImportTech2Bin); tx += 138.0f * s + gap;
   addBtn(tx, ty, 126.0f * s, th, L"Load eprom.bin", false, actionLoadEpromBin); tx += 126.0f * s + gap;
   addBtn(tx, ty, 108.0f * s, th, L"Reset .COW", false, []() {
     (void)g_vm.cow_card.resetCowOverlay(nullptr);
-    setToast(L"Reset Copy-on-Write (.COW) overlay cleanly in <1 ms (master tech2.bin untouched).");
+    setToast(L"Reset Copy-on-Write (.COW) overlay cleanly in <1 ms (master 32 MB card untouched).");
   }); tx += 108.0f * s + gap;
-  addBtn(tx, ty, 168.0f * s, th, L"Copy to SD (/tech2/)", false, actionCopyWorkingBinToHandheldSd); tx += 168.0f * s + gap;
+  addBtn(tx, ty, 168.0f * s, th, L"Copy Card to SD", false, actionCopyWorkingBinToHandheldSd); tx += 168.0f * s + gap;
   addBtn(tx, ty, 108.0f * s, th, L"Auto-SAS", true, actionManualAutoSas); tx += 108.0f * s + gap;
-  addBtn(tx, ty, 138.0f * s, th, L"Offline GunkSPS", true, actionRunOfflineGunkSps); tx += 138.0f * s + gap;
+  addBtn(tx, ty, 138.0f * s, th, L"Standalone Programmer", true, actionRunOfflineGunkSps); tx += 138.0f * s + gap;
   const std::wstring palLbl = std::wstring(L"VFD: ") + kPalettes[g_ui.paletteIdx].name;
   addBtn(tx, ty, 156.0f * s, th, palLbl, false, []() {
     g_ui.paletteIdx = (g_ui.paletteIdx + 1) % 3;
@@ -2133,7 +2191,7 @@ void renderGunk68kWindow(Gdiplus::Graphics &g, int cw, int ch) {
   g.SetInterpolationMode(prevInterp);
 
   if (!g_vm.eprom_loaded || !g_vm.card_loaded) {
-    drawText(g, L"TECH 2 VFD STANDBY \u2014 IMPORT 32 MB tech2.bin & 256 KB eprom.bin", &fTitle,
+    drawText(g, L"68K VFD STANDBY \u2014 IMPORT 32 MB CARD IMAGE & 256 KB BOOT ROM", &fTitle,
              Gdiplus::RectF(vfdX, vfdY + vfdH * 0.42f, vfdW, 36.0f * s), 0xFF000000UL | pal.fg_rgb);
   }
   if (!g_ui.overlayToast.empty() && nowMs < g_ui.overlayUntilMs) {
@@ -2222,6 +2280,11 @@ LRESULT CALLBACK Gunk68kWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     }
 
+    case WM_MOUSEMOVE:
+      g_ui.mouseX = static_cast<float>(GET_X_LPARAM(lp));
+      g_ui.mouseY = static_cast<float>(GET_Y_LPARAM(lp));
+      return 0;
+
     case WM_LBUTTONDOWN: {
       const float mx = static_cast<float>(GET_X_LPARAM(lp));
       const float my = static_cast<float>(GET_Y_LPARAM(lp));
@@ -2286,12 +2349,17 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
   int argc = 0;
   LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
   bool wantSelfTest = false;
+  bool wantVerifyWsGate = false;
+  std::wstring verifyWsRootArg;
   std::wstring importCardArg;
 
   if (argv) {
     for (int i = 1; i < argc; ++i) {
       if (_wcsicmp(argv[i], L"--selftest") == 0) {
         wantSelfTest = true;
+      } else if (_wcsicmp(argv[i], L"--verify-workspace-gate") == 0) {
+        wantVerifyWsGate = true;
+        if (i + 1 < argc && argv[i + 1][0] != L'-') verifyWsRootArg = argv[++i];
       } else if (_wcsicmp(argv[i], L"--port") == 0 && (i + 1 < argc)) {
         g_ui.reqPort = argv[++i];
       } else if (_wcsicmp(argv[i], L"--ble") == 0) {
@@ -2309,27 +2377,52 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
   if (wantSelfTest) {
     return runCliOfflineSelfTest();
   }
+  if (wantVerifyWsGate) {
+    const auto rep = gd_studio::workspace_prep::verifyGunk68kWorkspaceReady(verifyWsRootArg);
+    HANDLE hStd = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (hStd && hStd != INVALID_HANDLE_VALUE) {
+      const std::string line = rep.ready
+          ? ("[WS_GATE_READY] cals=" + std::to_string(rep.gpack_cal_count) + " gpack_sha=" + rep.gpack_sha256 + "\n")
+          : ("[WS_GATE_BLOCKED] " + gd_studio::wideToUtf8(rep.missing_reason) + "\n");
+      DWORD wr = 0;
+      WriteFile(hStd, line.data(), static_cast<DWORD>(line.size()), &wr, nullptr);
+    }
+    return rep.ready ? 0 : 3;
+  }
 
   SetProcessDPIAware();
+  gd_studio::theme_v246::loadPersistedStudioTheme();
   Gdiplus::GdiplusStartupInput gsi;
   ULONG_PTR gdiToken = 0;
   Gdiplus::GdiplusStartup(&gdiToken, &gsi, nullptr);
-
-  g_vm.allocate();
-  m68k_set_int_ack_callback(gunk68k_int_ack);
 
   HDC hdcScreen = GetDC(nullptr);
   const int dpi = hdcScreen ? GetDeviceCaps(hdcScreen, LOGPIXELSX) : 96;
   if (hdcScreen) ReleaseDC(nullptr, hdcScreen);
   g_ui.scale = static_cast<float>(dpi) / 96.0f;
 
+  // Mandatory Workspace Prep Gate BEFORE Gunk68K can launch (even if double-clicked in Explorer!)
+  if (!gd_studio::workspace_prep::ensureGunk68kWorkspaceOrRunWizard(nullptr, g_ui.scale)) {
+    Gdiplus::GdiplusShutdown(gdiToken);
+    return 2;
+  }
+
+  g_vm.allocate();
+  m68k_set_int_ack_callback(gunk68k_int_ack);
+
+  g_ui.hIconBig   = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(IDI_GUNK68K_ICON), IMAGE_ICON,
+                                                  GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0));
+  g_ui.hIconSmall = static_cast<HICON>(LoadImageW(hInst, MAKEINTRESOURCEW(IDI_GUNK68K_ICON), IMAGE_ICON,
+                                                  GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
+
   WNDCLASSEXW wc{};
   wc.cbSize        = sizeof(wc);
   wc.style         = CS_HREDRAW | CS_VREDRAW;
   wc.lpfnWndProc   = Gunk68kWndProc;
   wc.hInstance     = hInst;
-  wc.hCursor       = LoadCursorW(nullptr, IDC_ARROW);
-  wc.hIcon         = LoadIconW(nullptr, IDI_APPLICATION);
+  wc.hCursor       = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+  wc.hIcon         = g_ui.hIconBig ? g_ui.hIconBig : LoadIconW(nullptr, IDI_APPLICATION);
+  wc.hIconSm       = g_ui.hIconSmall ? g_ui.hIconSmall : LoadIconW(nullptr, IDI_APPLICATION);
   wc.lpszClassName = L"Gunk68KTech2WorkstationWnd";
   RegisterClassExW(&wc);
 
@@ -2337,13 +2430,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
   const int winH = static_cast<int>(730.0f * g_ui.scale);
   g_ui.hwnd = CreateWindowExW(
       0, wc.lpszClassName,
-      L"Gunk68K Tech 2 Workstation v3.0.0  \u2014  Virtual TIS, Auto-SAS & GunkSPS (Gunk Standalone Programming System)",
+      L"Gunk68K \u2014 68EC020 Diagnostic Card Emulator v3.0.0",
       WS_OVERLAPPEDWINDOW,
       CW_USEDEFAULT, CW_USEDEFAULT, winW, winH,
       nullptr, nullptr, hInst, nullptr);
 
-  BOOL dark = TRUE;
-  DwmSetWindowAttribute(g_ui.hwnd, 20, &dark, sizeof(dark));
+  if (g_ui.hIconBig)   SendMessageW(g_ui.hwnd, WM_SETICON, ICON_BIG,   reinterpret_cast<LPARAM>(g_ui.hIconBig));
+  if (g_ui.hIconSmall) SendMessageW(g_ui.hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(g_ui.hIconSmall));
+  gd_studio::ownerdraw_ui::applyImmersiveDarkWindowChrome(g_ui.hwnd);
 
   (void)loadEpromAndWorkingCard(importCardArg);
   connectGunkDongHardware();
@@ -2358,6 +2452,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     DispatchMessageW(&m);
   }
 
+  if (g_ui.hIconBig)   DestroyIcon(g_ui.hIconBig);
+  if (g_ui.hIconSmall) DestroyIcon(g_ui.hIconSmall);
   Gdiplus::GdiplusShutdown(gdiToken);
   return static_cast<int>(m.wParam);
 }

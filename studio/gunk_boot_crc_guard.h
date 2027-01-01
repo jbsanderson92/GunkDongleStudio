@@ -25,11 +25,13 @@ namespace boot_guard {
 
 enum GunkGuardEcuId : uint8_t {
   GUNK_GUARD_ECU_GENERIC = 0x00U,
-  GUNK_GUARD_ECU_TCM     = 0x02U, // 02_TCM AW55-50SN (Renesas SH7055)
-  GUNK_GUARD_ECU_CIM     = 0x03U, // 03_CIM 12842079AA (Renesas M16C/6N4)
+  GUNK_GUARD_ECU_TCM     = 0x02U, // 02_TCM AW55-50SN / AF40-6
+  GUNK_GUARD_ECU_CIM     = 0x03U, // 03_CIM 2003-2011 9440 & 9460 (Renesas M16C/6N4)
   GUNK_GUARD_ECU_UEC     = 0x04U, // 04_UEC 12783250BE (NEC 78K0)
-  GUNK_GUARD_ECU_REC     = 0x05U, // 05_REC 12772126AE (NEC 78K0)
-  GUNK_GUARD_ECU_ACC     = 0x16U, // 16_ACC 12758248CA (Freescale MC9S12DG128)
+  GUNK_GUARD_ECU_REC     = 0x05U, // 05_REC 12772126AE / 12764433AD (NEC 78K0)
+  GUNK_GUARD_ECU_BCM     = 0x06U, // 06_BCM 2003-2011 9440 & 9460
+  GUNK_GUARD_ECU_MIU     = 0x08U, // 08_MIU / IPC 2003-2011 9440 & 9460 (MC9S12)
+  GUNK_GUARD_ECU_ACC     = 0x16U, // 16_ACC 12758248CA / 12772896AA / 12765900EA (MC9S12)
 };
 
 enum GunkFlashGuardMode : uint8_t {
@@ -55,12 +57,16 @@ inline GunkGuardEcuId inferGuardEcuId(uint16_t txCanId, bool isPbus, const char 
     if (std::strstr(shortTag, "CIM") || std::strstr(shortTag, "cim")) return GUNK_GUARD_ECU_CIM;
     if (std::strstr(shortTag, "UEC") || std::strstr(shortTag, "uec")) return GUNK_GUARD_ECU_UEC;
     if (std::strstr(shortTag, "REC") || std::strstr(shortTag, "rec")) return GUNK_GUARD_ECU_REC;
+    if (std::strstr(shortTag, "BCM") || std::strstr(shortTag, "bcm")) return GUNK_GUARD_ECU_BCM;
+    if (std::strstr(shortTag, "MIU") || std::strstr(shortTag, "miu") || std::strstr(shortTag, "IPC") || std::strstr(shortTag, "ipc")) return GUNK_GUARD_ECU_MIU;
     if (std::strstr(shortTag, "ACC") || std::strstr(shortTag, "acc")) return GUNK_GUARD_ECU_ACC;
   }
   if (txCanId == 0x7E1U) return GUNK_GUARD_ECU_TCM;
   if (txCanId == 0x245U) return isPbus ? GUNK_GUARD_ECU_CIM : GUNK_GUARD_ECU_ACC;
   if (txCanId == 0x24FU) return GUNK_GUARD_ECU_UEC;
   if (txCanId == 0x249U && !isPbus) return GUNK_GUARD_ECU_REC;
+  if ((txCanId == 0x241U || txCanId == 0x242U) && !isPbus) return GUNK_GUARD_ECU_BCM;
+  if ((txCanId == 0x246U || txCanId == 0x247U) && !isPbus) return GUNK_GUARD_ECU_MIU;
   return GUNK_GUARD_ECU_GENERIC;
 }
 
@@ -135,7 +141,7 @@ inline bool verifyNoBootloaderOverlap(uint8_t ecuId,
       // 05_REC & 04_UEC (NEC 78K0):
       //   - Permanent Primary Bootloader 0x0000..0x28FF and 0xF800..0xFFFF are HARD-BLOCKED!
       //   - Application Flash allowed strictly in 0x2900..0xEC5F.
-      //   - Calibration 0xF000..0xF7FF allowed ONLY in stock SPS CAL .gbf mode.
+      //   - Calibration 0xF000..0xF7FF allowed ONLY in stock STOCK CAL .gbf mode.
       if (segAddr <= 0x28FFUL || segEnd >= 0xF800UL) {
         setGuardErr(outReason, outReasonCap, "BOOTLOADER GUARD [78K0 UEC/REC]: Overlap with Primary Bootloader (0x0000..0x28FF / 0xF800..0xFFFF) BLOCKED!");
         return false;
@@ -146,12 +152,37 @@ inline bool verifyNoBootloaderOverlap(uint8_t ecuId,
       return false;
     }
 
-    case GUNK_GUARD_ECU_ACC: {
-      // 16_ACC (Freescale MC9S12DG128):
-      //   - Unbanked fixed boot/reset-vector block (0xF000..0xFFFF / PPAGE 0x3F) & protected EEPROM 0x080A..0x0BE6 HARD-BLOCKED!
+    case GUNK_GUARD_ECU_MIU: {
+      // 08_MIU / IPC (MC9S12 2003-2011 9440 & 9460):
+      //   - Odometer EEPROM 0x0800..0x0FFF & Reset Vector Block 0xFF00..0xFFFF / 0x3FFF00..0x3FFFFF HARD-BLOCKED!
       if (mode == GUNK_GUARD_MODE_RAM_LOADER) {
-        if (segAddr >= 0x000500UL && segEnd <= 0x000FFFUL) return true;
-        setGuardErr(outReason, outReasonCap, "BOOTLOADER GUARD [16_ACC]: RAM loader outside MC9S12 volatile RAM 0x0500..0x0FFF!");
+        if (segAddr >= 0x001000UL && segEnd <= 0x003FFFUL) return true;
+        setGuardErr(outReason, outReasonCap, "BOOTLOADER GUARD [08_MIU]: RAM loader outside MC9S12 SRAM 0x1000..0x3FFF!");
+        return false;
+      }
+      if (segEnd >= 0x000800UL && segAddr <= 0x000FFFUL) {
+        setGuardErr(outReason, outReasonCap, "BOOTLOADER GUARD [08_MIU]: Odometer EEPROM 0x0800..0x0FFF PERMANENTLY WRITE-PROTECTED!");
+        return false;
+      }
+      if (segAddr < 0x004000UL || (segAddr <= 0x00FFFFUL && segEnd >= 0x00FF00UL) ||
+          (segEnd >= 0x3FFF00UL && segAddr <= 0x3FFFFFUL)) {
+        setGuardErr(outReason, outReasonCap, "BOOTLOADER GUARD [08_MIU]: Overlap with MC9S12 Boot/Vectors BLOCKED!");
+        return false;
+      }
+      return true;
+    }
+
+    case GUNK_GUARD_ECU_ACC: {
+      // 16_ACC (Freescale MC9S12DG128 03-06 2-Zone & 07-11/9460 3-Knob):
+      //   - Unbanked fixed boot/reset-vector block (0xF000..0xFFFF / PPAGE 0x3F / 0xFFC000..0xFFFFFF)
+      //     & protected EEPROM 0x080A..0x0BE6 HARD-BLOCKED!
+      if (mode == GUNK_GUARD_MODE_RAM_LOADER) {
+        // MOD122 loads @ 0x0500 (482 B); facelift MOD3262 loads @ 0x0190 (832 B -> 0x04CF, below 0x0800 EEPROM!)
+        if ((segAddr >= 0x000500UL && segEnd <= 0x000FFFUL) ||
+            (segAddr >= 0x000190UL && segEnd <= 0x0007FFUL)) {
+          return true;
+        }
+        setGuardErr(outReason, outReasonCap, "BOOTLOADER GUARD [16_ACC]: RAM loader outside MC9S12 volatile RAM!");
         return false;
       }
       if (mode == GUNK_GUARD_MODE_OPTION_DID) {
@@ -163,6 +194,10 @@ inline bool verifyNoBootloaderOverlap(uint8_t ecuId,
       if (segEnd >= 0x000800UL && segAddr <= 0x000FDFUL) {
         setGuardErr(outReason, outReasonCap, "BOOTLOADER GUARD [16_ACC]: Protected MC9S12 EEPROM 0x080A..0x0BE6 BLOCKED!");
         return false;
+      }
+      // Facelift 07-11 & 9460 3-Knob ACC (12772896AA / 12765900EA): linear flash 0xFC0000..0xFFBFFF (Fixed Boot 0xFFC000..0xFFFFFF blocked!)
+      if (mode == GUNK_GUARD_MODE_STOCK_SPS && segAddr >= 0xFC0000UL && segEnd <= 0xFFBFFFUL) {
+        return true;
       }
       // Block unbanked fixed flash 0x4000..0x7FFF, 0xC000..0xFFFF, and PPAGE 0x3F (0x3F8000..0x3FFFFF)
       const uint8_t ppage = static_cast<uint8_t>((segAddr >> 16) & 0xFFU);

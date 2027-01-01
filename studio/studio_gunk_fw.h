@@ -71,7 +71,8 @@ public:
             DongleSession *session,
             cim_suite::CimSuiteController *cimCtrl,
             GunkFwSetStatusFn statusCb,
-            GunkFwModalGuardFn modalCb);
+            GunkFwModalGuardFn modalCb,
+            std::function<void(int)> jumpSettingsModCb = nullptr);
   void shutdown();
   void setAllCardsCollapsed(bool collapsed);
 
@@ -137,6 +138,7 @@ private:
   cim_suite::CimSuiteController  *m_cimCtrl = nullptr;
   GunkFwSetStatusFn               m_setStatus;
   GunkFwModalGuardFn              m_modalGuard;
+  std::function<void(int)>        m_jumpSettingsMod;
 
   mutable std::mutex              m_mtx;
   std::thread                     m_worker;
@@ -146,11 +148,14 @@ private:
   std::atomic<int>                m_progressPct{0};
   std::wstring                    m_progressStage = L"Idle";
 
-  // 4 Module Cards (0=CIM, 1=REC, 2=UEC, 3=ACC)
-  bool                            m_collapseCim = false;
-  bool                            m_collapseRec = false;
-  bool                            m_collapseUec = false;
-  bool                            m_collapseAcc = false;
+  // 7 Module Cards (0=CIM, 1=REC, 2=UEC, 3=ACC, 4=BCM, 5=Doors, 6=MIU)
+  bool                            m_collapseCim   = false;
+  bool                            m_collapseRec   = false;
+  bool                            m_collapseUec   = false;
+  bool                            m_collapseAcc   = false;
+  bool                            m_collapseBcm   = true;
+  bool                            m_collapseDoors = true;
+  bool                            m_collapseMiu   = true;
 
   // Live detected Car & Module Status ($1A CB/C1 + $1A F7 probe)
   bool                            m_probed[4]     = {false, false, false, false};

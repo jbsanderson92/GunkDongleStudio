@@ -1,5 +1,5 @@
 /*
- * GunkDongleStudio(TM) v2.3 - 18-ECU Saab Dual-Bus Scanner, DTC Reader & All-Module SPS .zip Flasher
+ * GunkDongleStudio(TM) v2.3 - 18-ECU Saab Dual-Bus Scanner, DTC Reader & All-Module Calibration .zip Flasher
  * Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC.
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
@@ -104,9 +104,13 @@ void drawBtn(Gdiplus::Graphics &g, Gdiplus::Font *font, const Gdiplus::RectF &rc
              const std::wstring &label, Gdiplus::ARGB bgCol, Gdiplus::ARGB bdrCol,
              Gdiplus::ARGB txtCol, float scale, bool enabled,
              DiagSpsRegisterHitFn &regHit, std::function<void()> onClick) {
-  fillCardRect(g, rc, 7.0f * scale, enabled ? bgCol : 0xFF14191D,
-               enabled ? bdrCol : COL_BORDER_SUBTLE, 1.2f * scale);
-  drawTxt(g, label, font, rc, enabled ? txtCol : COL_TEXT_MUTED,
+  const bool hov = enabled && theme_v246::isCanvasRectHovered(rc, false);
+  const Gdiplus::ARGB fill = enabled
+      ? (hov ? theme_v246::computeHoveredFill(bgCol, theme_v246::isStudioThemeLight()) : bgCol)
+      : COL_BG_DISABLED;
+  fillCardRect(g, rc, 7.0f * scale, fill,
+               enabled ? bdrCol : COL_BORDER_DISABLED, 1.2f * scale);
+  drawTxt(g, label, font, rc, enabled ? txtCol : COL_TEXT_DISABLED,
           Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
   if (enabled && onClick && regHit) regHit(rc, std::move(onClick));
 }
@@ -182,7 +186,7 @@ void DiagSpsController::initDefault18EcuRowsLocked() {
     {L"10_ICM",  L"ICM2 / Entertainment Head Unit",   GD_BUS_IBUS_33K3, 0x247, 0x647, 0x547, 0x258},
     {L"11_MIU",  L"Main Instrument Unit (Cluster)",   GD_BUS_IBUS_33K3, 0x246, 0x646, 0x546, 0},
     {L"12_SDM",  L"Airbag & Seatbelt SRS",         GD_BUS_IBUS_33K3, 0x250, 0x650, 0x550, 0x257},
-    {L"13_SPA",  L"Saab Parking Assistance / TPMS",   GD_BUS_IBUS_33K3, 0x25B, 0x65B, 0x55B, 0x25F},
+    {L"13_SPA",  L"Parking Assistance / TPMS",   GD_BUS_IBUS_33K3, 0x25B, 0x65B, 0x55B, 0x25F},
     {L"14_SRM",  L"Sunroof / Convertible Soft-Top",   GD_BUS_IBUS_33K3, 0x24D, 0x64D, 0x54D, 0x24E},
     {L"16_ACC",  L"Automatic Climate Control",        GD_BUS_IBUS_33K3, 0x245, 0x645, 0x545, 0},
     {L"17_DDM",  L"Driver Door Module",               GD_BUS_IBUS_33K3, 0x243, 0x643, 0x543, 0},
@@ -263,7 +267,7 @@ void DiagSpsController::notifyStatus(const std::wstring &msg, Gdiplus::ARGB col)
 
 void DiagSpsController::launchWorker(std::function<void()> fn, DiagSpsWorkerState st) {
   if (isWorkerBusy()) {
-    notifyStatus(L"Another Diagnostic or SPS Flash job is currently active.", COL_AMBER);
+    notifyStatus(L"Another Diagnostic or Flash job is currently active.", COL_AMBER);
     return;
   }
   if (m_worker.joinable()) m_worker.join();
@@ -580,7 +584,7 @@ bool DiagSpsController::loadSpsZipPackage(const std::wstring &zipPath) {
   std::wstring err;
   SpsPackageItem pkg;
   if (!parseSpsZipFile(zipPath, pkg, &err)) {
-    notifyStatus(L"SPS .zip rejected: " + err, COL_DANGER);
+    notifyStatus(L"Calibration .zip rejected: " + err, COL_DANGER);
     return false;
   }
   const std::wstring pkgDir = local_vault_ui::getLocalPackagesDir(true);
@@ -601,7 +605,7 @@ bool DiagSpsController::loadSpsZipPackage(const std::wstring &zipPath) {
     }
   }
   wchar_t msg[200];
-  swprintf(msg, 200, L"Loaded SPS Package [%ls -> %ls, PN %u%ls] ready for hardware-matched flashing.",
+  swprintf(msg, 200, L"Loaded Calibration Package [%ls -> %ls, PN %u%ls] ready for hardware-matched flashing.",
            pkg.display_name.c_str(), pkg.target_tag.c_str(), (unsigned)pkg.app_pn, pkg.alpha.c_str());
   notifyStatus(msg, COL_EMERALD);
   return true;
@@ -627,7 +631,7 @@ void DiagSpsController::actionRunFull18EcuScan() {
       m_lastScanBanner.clear();
     }
     dtcStoreBeginScan();
-    notifyStatus(L"Sweeping 500k P-Bus + 12V HVWU 33.3k I-Bus + Dual K-Line across all 18 Saab ECUs...", COL_CYAN);
+    notifyStatus(L"Sweeping 500k P-Bus + 12V HVWU 33.3k I-Bus + Dual K-Line across all 18 vehicle ECUs...", COL_CYAN);
 
     (void)m_session->configureCanBus(GD_BUS_PBUS_500K, 500000UL, true, false, true);
     (void)m_session->setSwcanMode(3U, true);
@@ -736,7 +740,7 @@ void DiagSpsController::actionRunFull18EcuScan() {
         for (const auto &p : pkgs) {
           if (p.target_tag == r.tag) {
             if (p.app_pn != 0U && p.app_pn == r.sw_pn_num) r.pkg_badge = L"PKG CURRENT";
-            else r.pkg_badge = L"SPS .ZIP READY";
+            else r.pkg_badge = L"CAL .ZIP READY";
             break;
           }
         }
@@ -901,9 +905,16 @@ void DiagSpsController::actionRunFull18EcuScan() {
 }
 
 void DiagSpsController::actionClearAllDtcs() {
+  std::wstring preErr;
+  if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, preErr)) {
+    notifyStatus(preErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preErr, COL_DANGER);
+    return;
+  }
   launchWorker([this]() {
-    if (!m_session || !m_session->isConnected()) {
-      notifyStatus(L"Connect GunkDong via wired USB-C first.", COL_AMBER);
+    ScopedStudioExclusiveWriteLock exLock(m_session, false);
+    std::wstring commitErr;
+    if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, false, commitErr)) {
+      notifyStatus(commitErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : commitErr, COL_DANGER);
       return;
     }
     GunkHelloInfoRsp h{};
@@ -1088,14 +1099,14 @@ void DiagSpsController::actionExportScanCsv() {
 }
 
 // =============================================================================
-// All-Module SPS .zip Flasher (enforceHwMatch $1A CB + .wal Unplug Recovery)
+// All-Module Calibration .zip Flasher (enforceHwMatch $1A CB + .wal Unplug Recovery)
 // =============================================================================
 void DiagSpsController::actionBrowseSpsZip() {
   wchar_t fileBuf[MAX_PATH] = {};
   OPENFILENAMEW ofn{};
   ofn.lStructSize = sizeof(ofn);
   ofn.hwndOwner   = m_hwnd;
-  ofn.lpstrFilter = L"Saab SPS Module Package (*.zip)\0*.zip\0";
+  ofn.lpstrFilter = L"Module Calibration Package (*.zip)\0*.zip\0";
   ofn.lpstrFile   = fileBuf;
   ofn.nMaxFile    = MAX_PATH;
   ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
@@ -1172,7 +1183,7 @@ void DiagSpsController::actionStartSpsZipFlash(bool isResume) {
   if (isResume) {
     uint32_t walCrc = 0;
     if (!loadWal(pkg, walCrc)) {
-      notifyStatus(L"No valid SPS .zip WAL found on disk to resume.", COL_DANGER);
+      notifyStatus(L"No valid flash resume journal found on disk.", COL_DANGER);
       return;
     }
     if (m_session && m_session->isConnected()) {
@@ -1186,7 +1197,7 @@ void DiagSpsController::actionStartSpsZipFlash(bool isResume) {
     {
       std::lock_guard<std::mutex> lk(m_mtx);
       if (m_packages.empty()) {
-        notifyStatus(L"No SPS .zip packages indexed yet \u2014 drop a .zip onto Studio or index your SPS folder in [Local Vault].", COL_AMBER);
+        notifyStatus(L"No calibration .zip packages indexed yet \u2014 drop a .zip onto the Suite or index your calibration folder in [Local Vault].", COL_AMBER);
         return;
       }
       pkg = m_packages[(size_t)std::clamp(m_selPkgIdx, 0, (int)m_packages.size() - 1)];
@@ -1196,12 +1207,18 @@ void DiagSpsController::actionStartSpsZipFlash(bool isResume) {
     if (pkg.app_gbf.empty()) {
       std::wstring zErr;
       if (!parseSpsZipFile(pkg.zip_path, pkg, &zErr)) {
-        notifyStatus(L"SPS .zip rejected: " + zErr, COL_DANGER);
+        notifyStatus(L"Calibration .zip rejected: " + zErr, COL_DANGER);
         return;
       }
     }
     if (pkg.target_tag == L"01_ECM") {
-      notifyStatus(L"BLOCKED: 01_ECM is read-only ($1A ID & DTCs only in v2.4.5).", COL_DANGER);
+      notifyStatus(L"BLOCKED: 01_ECM is read-only ($1A ID & DTCs only in v3.0.0).", COL_DANGER);
+      return;
+    }
+
+    std::wstring preErr;
+    if (!m_session || !m_session->requireLiveVehicleReady(pkg.bus, pkg.tx_id, pkg.rx_id, true, true, preErr)) {
+      notifyStatus(preErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preErr, COL_DANGER);
       return;
     }
 
@@ -1216,7 +1233,7 @@ void DiagSpsController::actionStartSpsZipFlash(bool isResume) {
                                  : L"~1.5 \u2013 3.5 minutes (33.3 kbps I-Bus 12V HVWU GBF Stream + Unplug $3E Hold-Alive)";
     if (!confirmFlashDurationAndBatteryTenderGate(
             m_hwnd,
-            L"All-Module SPS .zip Flash: " + pkg.display_name + L" -> " + pkg.target_tag,
+            L"All-Module Calibration .zip Flash: " + pkg.display_name + L" -> " + pkg.target_tag,
             dur,
             vbatMv,
             m_modalGuard)) {
@@ -1231,9 +1248,17 @@ void DiagSpsController::actionStartSpsZipFlash(bool isResume) {
 
 void DiagSpsController::executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isResume, uint32_t resumeOff) {
   if (!m_session || !m_session->isConnected()) {
-    notifyStatus(L"Connect GunkDong via wired USB-C first.", COL_DANGER);
+    notifyStatus(L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON", COL_DANGER);
     return;
   }
+  if (!isResume || resumeOff == 0U) {
+    std::wstring commitErr;
+    if (!m_session->requireLiveVehicleReady(pkg.bus, pkg.tx_id, pkg.rx_id, true, true, commitErr)) {
+      notifyStatus(commitErr, COL_DANGER);
+      return;
+    }
+  }
+  ScopedStudioExclusiveWriteLock exWriteLock(m_session, true);
 
   GunkHelloInfoRsp hello{};
   GunkDongTelemetryRsp telem{};
@@ -1242,8 +1267,8 @@ void DiagSpsController::executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isRe
     notifyStatus(L"ABORTED: Engine must be OFF (RPM == 0) and Speed == 0.", COL_DANGER);
     return;
   }
-  if (telem.vbat_mv > 0U && telem.vbat_mv < 11400U) {
-    notifyStatus(L"ABORTED: Live VBAT below 11.40 V hard floor \u2014 connect 12V battery tender!", COL_DANGER);
+  if (telem.vbat_mv < 10700U) {
+    notifyStatus(L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON", COL_DANGER);
     return;
   }
 
@@ -1292,7 +1317,7 @@ void DiagSpsController::executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isRe
           (pkg.app_pn / 10000UL) != (liveCb / 10000UL)) {
         wchar_t mbuf[200];
         swprintf(mbuf, 200,
-                 L"HARDWARE MATCH GATE ($1A CB) BLOCKED: Live ECU PN (%u / %u) family differs from SPS package PN (%u)!",
+                 L"HARDWARE MATCH GATE ($1A CB) BLOCKED: Live ECU PN (%u / %u) family differs from calibration package PN (%u)!",
                  (unsigned)liveCb, (unsigned)liveC1, (unsigned)pkg.app_pn);
         notifyStatus(mbuf, COL_DANGER);
         return;
@@ -1431,7 +1456,7 @@ void DiagSpsController::executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isRe
     if (!unlocked) {
       (void)m_session->disarmPowerlossJob();
       (void)m_session->setDiagLock(false, false);
-      notifyStatus(L"SPS $27 unlock failed: " + secErr, COL_DANGER);
+      notifyStatus(L"Security $27 unlock failed: " + secErr, COL_DANGER);
       return;
     }
 
@@ -1449,7 +1474,7 @@ void DiagSpsController::executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isRe
           rx.empty() || rx[0] != 0x74U) {
         (void)m_session->disarmPowerlossJob();
         (void)m_session->setDiagLock(false, false);
-        notifyStatus(L"SPS RAM driver $34 rejected.", COL_DANGER);
+        notifyStatus(L"RAM flash driver $34 rejected.", COL_DANGER);
         return;
       }
 
@@ -1461,7 +1486,7 @@ void DiagSpsController::executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isRe
             rx.empty() || rx[0] != 0x76U) {
           (void)m_session->disarmPowerlossJob();
           (void)m_session->setDiagLock(false, false);
-          notifyStatus(L"SPS RAM driver GBF header rejected.", COL_DANGER);
+          notifyStatus(L"RAM flash driver GBF header rejected.", COL_DANGER);
           return;
         }
       }
@@ -1479,7 +1504,7 @@ void DiagSpsController::executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isRe
             rx.empty() || rx[0] != 0x76U) {
           (void)m_session->disarmPowerlossJob();
           (void)m_session->setDiagLock(false, false);
-          notifyStatus(L"SPS RAM driver $36 transfer failed.", COL_DANGER);
+          notifyStatus(L"RAM flash driver $36 transfer failed.", COL_DANGER);
           return;
         }
         doff += take;
@@ -1501,7 +1526,7 @@ void DiagSpsController::executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isRe
         rx.empty() || rx[0] != 0x74U) {
       (void)m_session->disarmPowerlossJob();
       (void)m_session->setDiagLock(false, false);
-      notifyStatus(L"SPS Application $34 erase request rejected.", COL_DANGER);
+      notifyStatus(L"Application calibration $34 erase request rejected.", COL_DANGER);
       return;
     }
 
@@ -1513,7 +1538,7 @@ void DiagSpsController::executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isRe
           rx.empty() || rx[0] != 0x76U) {
         (void)m_session->disarmPowerlossJob();
         (void)m_session->setDiagLock(false, false);
-        notifyStatus(L"SPS Application GBF header rejected.", COL_DANGER);
+        notifyStatus(L"Application calibration GBF header rejected.", COL_DANGER);
         return;
       }
     }
@@ -1553,7 +1578,7 @@ void DiagSpsController::executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isRe
         notifyStatus(m_progressStage, COL_AMBER);
         return;
       }
-      notifyStatus(L"SPS $36 block transfer failed (WAL preserved for recovery).", COL_DANGER);
+      notifyStatus(L"Block $36 transfer failed (WAL preserved for recovery).", COL_DANGER);
       return;
     }
 
@@ -1609,9 +1634,9 @@ void DiagSpsController::executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isRe
   {
     std::lock_guard<std::mutex> lk(m_mtx);
     m_hasRecoveryWal = false;
-    m_progressStage  = L"SPS .zip Flash Complete & Zero-DTC Swept!";
+    m_progressStage  = L"Calibration .zip Flash Complete & Zero-DTC Swept!";
   }
-  notifyStatus(L"SPS .zip Package Flash Complete & Verified: " + pkg.display_name + L" \u2014 " + sweepNote, COL_EMERALD);
+  notifyStatus(L"Calibration .zip Package Flash Complete & Verified: " + pkg.display_name + L" \u2014 " + sweepNote, COL_EMERALD);
 }
 
 // =============================================================================
@@ -1948,18 +1973,35 @@ void DiagSpsController::actionReadSdmAirbagOhmsAndDtcs() {
 }
 
 void DiagSpsController::actionClearSdmNonCrashSrsLight() {
+  std::wstring preErr;
+  if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_IBUS_33K3, 0x250U, 0x650U, true, false, preErr)) {
+    const std::wstring msg = preErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preErr;
+    {
+      std::lock_guard<std::mutex> lk(m_mtx);
+      m_collapseSdmAirbag = false;
+      m_sdmBannerNote     = msg;
+    }
+    notifyStatus(msg, COL_DANGER);
+    return;
+  }
   {
     std::lock_guard<std::mutex> lk(m_mtx);
     m_collapseSdmAirbag = false;
   }
   launchWorker([this]() {
+    ScopedStudioExclusiveWriteLock exLock(m_session, false);
+    std::wstring commitErr;
+    if (!m_session->requireLiveVehicleReady(GD_BUS_IBUS_33K3, 0x250U, 0x650U, true, false, commitErr)) {
+      notifyStatus(commitErr, COL_DANGER);
+      return;
+    }
     (void)probeAndReadSdmInWorker(true);
   }, DSPS_WK_SCANNING);
 }
 
 void DiagSpsController::actionGatherOfflineGunkSpsInfo() {
   if (!m_session || !m_session->isConnected()) {
-    notifyStatus(L"Connect GunkDong first to gather live $1A SPS module info.", COL_AMBER);
+    notifyStatus(L"Connect GunkDong first to gather live $1A module calibration info.", COL_AMBER);
     return;
   }
   launchWorker([this]() {
@@ -1992,12 +2034,19 @@ void DiagSpsController::actionGatherOfflineGunkSpsInfo() {
 }
 
 void DiagSpsController::actionRunOfflineGunkSpsProgram() {
-  if (!m_session || !m_session->isConnected()) {
-    notifyStatus(L"Connect GunkDong first to run Offline GunkSPS.", COL_AMBER);
+  std::wstring preErr;
+  if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, true, preErr)) {
+    notifyStatus(preErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preErr, COL_DANGER);
     return;
   }
   const auto mode = m_gunkSpsMode;
   launchWorker([this, mode]() {
+    ScopedStudioExclusiveWriteLock exLock(m_session, true);
+    std::wstring commitErr;
+    if (!m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, true, true, commitErr)) {
+      notifyStatus(commitErr, COL_DANGER);
+      return;
+    }
     std::vector<std::string> dirs;
     dirs.push_back(gunk_vtis::wideToUtf8Str(gunk_vtis::getWindowsGunkSuiteSpsCacheDir(true)));
     dirs.push_back(gunk_vtis::wideToUtf8Str(local_vault_ui::getLocalPackagesDir(false)));
@@ -2006,8 +2055,28 @@ void DiagSpsController::actionRunOfflineGunkSpsProgram() {
     }
 
     gunk_vtis::ResolvedSpsCalibration cal{};
-    if (!gunk_vtis::resolveCim12842079FromDirectories(dirs, mode, nullptr, cal)) {
-      notifyStatus(L"Offline GunkSPS: " + gunk_vtis::utf8ToWideStr(cal.error), COL_DANGER);
+    bool resolvedFromGpack = false;
+    {
+      gunk_gpack::GpackReader gp;
+      const std::wstring gpPathW = gunk_vtis::getWindowsGunkSuiteSpsCacheDir(false) + L"\\gunk_my03_11.gpack";
+      if (gp.openStdioFile(gunk_vtis::wideToUtf8Str(gpPathW).c_str(), false, nullptr)) {
+        const auto mf = m_session->getActiveCarManifest();
+        const int calIdx = gp.findMatchingCalForModule(
+            GD_FMOD_CIM,
+            mf.scan.platform_code ? mf.scan.platform_code : 1U,
+            mf.scan.model_year ? mf.scan.model_year : 2006U,
+            false,
+            mf.scan.mods[GD_FMOD_CIM].hw_pn,
+            mf.scan.mods[GD_FMOD_CIM].sw_pn,
+            0U);
+        std::vector<uint8_t> ldr, app;
+        if (calIdx >= 0 && gp.resolveModuleCalibration(calIdx, mode, nullptr, ldr, app, &cal, nullptr) && cal.ready) {
+          resolvedFromGpack = true;
+        }
+      }
+    }
+    if (!resolvedFromGpack && !gunk_vtis::resolveCim12842079FromDirectories(dirs, mode, nullptr, cal)) {
+      notifyStatus(L"Standalone Programmer: " + gunk_vtis::utf8ToWideStr(cal.error), COL_DANGER);
       return;
     }
 
@@ -2087,7 +2156,7 @@ void DiagSpsController::actionRunOfflineGunkSpsProgram() {
       std::lock_guard<std::mutex> lk(m_mtx);
       m_gunkSpsInfoLine = gunk_vtis::utf8ToWideStr(res.message);
     }
-    notifyStatus(L"Offline GunkSPS: " + gunk_vtis::utf8ToWideStr(res.message),
+    notifyStatus(L"Standalone Programmer: " + gunk_vtis::utf8ToWideStr(res.message),
                  res.ok ? COL_EMERALD : COL_DANGER);
   }, DSPS_WK_FLASHING);
 }
@@ -2110,16 +2179,38 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
   const float gap = 12.0f * scale;
   float curY      = startY;
   const bool busy = isWorkerBusy();
+  const bool carUnlocked = m_session && m_session->hasActiveCarProfile();
+  if (!carUnlocked) {
+    curY += ownerdraw_ui::renderReadCarLockBanner(
+        g, fonts.fBodyBold, fonts.fSub, contentX, curY, contentW, scale, dongleConnected, busy, regHit,
+        [this]() {
+          launchWorker([this]() {
+            if (!m_session || !m_session->isConnected()) {
+              notifyStatus(L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON", COL_DANGER);
+              return;
+            }
+            gunk_vtis::FastCarManifestResult mf{};
+            std::wstring sum;
+            const auto ks = [](uint16_t algo, uint16_t seed, uint16_t &outKey) {
+              (void)sec_local::ensureLocalVaultReady(true, nullptr);
+              return sec_local::computeSeedKey16Internal(seed, algo, outKey, nullptr) && (seed == 0U || outKey != 0U);
+            };
+            const bool ok = m_session->runFastReadCarAndManifest(true, ks, mf, sum);
+            notifyStatus(sum, ok ? COL_EMERALD : COL_DANGER);
+          }, DSPS_WK_SCANNING);
+        });
+  }
+  const bool vehWriteReady = dongleConnected && carUnlocked;
 
   if (m_hasRecoveryWal) {
     const float banH = 58.0f * scale;
     fillCardRect(g, Gdiplus::RectF(contentX, curY, contentW, banH), 10.0f * scale, COL_AMBER_BG, COL_AMBER, 1.5f * scale);
-    drawTxt(g, L"SPS .ZIP UNPLUG RECOVERY READY \u2014 GunkDong C6 $3E Session Hold + WAL Checkpoint",
+    drawTxt(g, L"FLASH UNPLUG RECOVERY READY \u2014 GunkDong C6 $3E Session Hold + WAL Checkpoint",
             fonts.fBodyBold, Gdiplus::RectF(contentX + pad, curY + 8.0f * scale, contentW - 230.0f * scale, 22.0f * scale), COL_AMBER);
-    drawTxt(g, L"Replug USB-C and click [RESUME SPS FLASH] to continue from last acknowledged block.",
+    drawTxt(g, L"Replug USB-C and click [RESUME MODULE FLASH] to continue from last acknowledged block.",
             fonts.fSub, Gdiplus::RectF(contentX + pad, curY + 30.0f * scale, contentW - 230.0f * scale, 20.0f * scale), COL_TEXT_PRIMARY);
     drawBtn(g, fonts.fSubBold, Gdiplus::RectF(contentX + contentW - 210.0f * scale, curY + 12.0f * scale, 194.0f * scale, 34.0f * scale),
-            L"RESUME SPS FLASH", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale,
+            L"RESUME MODULE FLASH", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale,
             dongleConnected && !busy, regHit, [this]() { actionStartSpsZipFlash(true); });
     curY += banH + gap;
   }
@@ -2127,7 +2218,7 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
   // 1. Top Launcher & Summary Bar
   const float heroH = ((busy || m_lastScanOutcome != 0) ? 132.0f : 102.0f) * scale;
   fillCardRect(g, Gdiplus::RectF(contentX, curY, contentW, heroH), 10.0f * scale, COL_BG_CARD, COL_BORDER_CARD, 1.4f * scale);
-  drawTxt(g, L"18-ECU SAAB DUAL-BUS DIAGNOSTICS, GMW3110 DTCs & ALL-MODULE SPS .ZIP FLASHER",
+  drawTxt(g, L"FULL CAR FAULT SCANNER, AIRBAG & SEATBELT SRS, AND FACTORY PACKAGE FLASHER",
           fonts.fHdr, Gdiplus::RectF(contentX + pad, curY + 10.0f * scale, contentW * 0.78f, 24.0f * scale), COL_TEXT_PRIMARY);
 
   const bool anyOpen = !(m_collapseScanner && m_collapseDtcs && m_collapseSdmAirbag && m_collapseSpsFlasher);
@@ -2141,19 +2232,19 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
   const float bw = (contentW - 2.0f * pad - 4.0f * 8.0f * scale) / 5.0f;
   const float by = curY + 46.0f * scale;
   drawBtn(g, fonts.fSubBold, Gdiplus::RectF(contentX + pad, by, bw, 36.0f * scale),
-          L"SCAN 18 GMLAN ECUs", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale,
-          dongleConnected && !busy, regHit, [this]() { actionRunFull18EcuScan(); });
+          L"SCAN ALL CAR MODULES", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale,
+          vehWriteReady && !busy, regHit, [this]() { actionRunFull18EcuScan(); });
   drawBtn(g, fonts.fSubBold, Gdiplus::RectF(contentX + pad + (bw + 8.0f * scale), by, bw, 36.0f * scale),
-          L"SCAN OG 9-5 PIN 7+8", 0xFF102A38, COL_CYAN, COL_TEXT_PRIMARY, scale,
-          dongleConnected && !busy, regHit, [this]() { actionRunOg95Pin7And8Scan(); });
+          L"SCAN K-LINE MODULES", COL_CYAN_BG, COL_CYAN, COL_TEXT_PRIMARY, scale,
+          vehWriteReady && !busy, regHit, [this]() { actionRunOg95Pin7And8Scan(); });
   drawBtn(g, fonts.fSubBold, Gdiplus::RectF(contentX + pad + 2.0f * (bw + 8.0f * scale), by, bw, 36.0f * scale),
-          L"CLEAR ALL DTCs (RPM=0)", COL_DANGER_BG, COL_DANGER, COL_DANGER, scale,
-          dongleConnected && !busy && telem.rpm == 0U, regHit, [this]() { actionClearAllDtcs(); });
+          L"CLEAR ALL FAULTS (KEY ON)", COL_DANGER_BG, COL_DANGER, COL_DANGER, scale,
+          vehWriteReady && !busy && telem.rpm == 0U, regHit, [this]() { actionClearAllDtcs(); });
   drawBtn(g, fonts.fSubBold, Gdiplus::RectF(contentX + pad + 3.0f * (bw + 8.0f * scale), by, bw, 36.0f * scale),
           L"EXPORT REPORT (.CSV)...", COL_CYAN_BG, COL_CYAN, COL_CYAN, scale,
           !busy, regHit, [this]() { actionExportScanCsv(); });
   drawBtn(g, fonts.fSubBold, Gdiplus::RectF(contentX + pad + 4.0f * (bw + 8.0f * scale), by, bw, 36.0f * scale),
-          L"BROWSE / DROP SPS .ZIP...", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_PRIMARY, scale,
+          L"BROWSE / DROP CALIBRATION .ZIP...", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_PRIMARY, scale,
           !busy, regHit, [this]() { actionBrowseSpsZip(); });
 
   if (busy) {
@@ -2205,12 +2296,14 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
     const float rowH  = 28.0f * scale;
     const float bodyH = (float)(m_ecus.size() + 1U) * rowH + 12.0f * scale;
     Gdiplus::RectF body = drawCardHdr(
-        L"18-ECU Saab Dual-Bus (500k P-Bus + 12V HVWU 33.3k I-Bus + K-Line) Inventory",
+        L"18-ECU Dual-Bus (500k P-Bus + 12V HVWU 33.3k I-Bus + K-Line) Inventory",
         b1, m_onlineEcuCount > 0 ? COL_EMERALD : COL_TEXT_SECONDARY,
         m_collapseScanner, bodyH);
     if (!m_collapseScanner) {
       float ry = body.Y + 2.0f * scale;
-      drawTxt(g, L"MODULE            BUS            HW ($1A CB)      SW ($1A C1/C2)     ALPHA      PACKAGE / FW         DTCs",
+      drawTxt(g, isStudioTechHexView()
+                     ? L"MODULE            BUS            HW ($1A CB)      SW ($1A C1/C2)     ALPHA      PACKAGE / FW         DTCs"
+                     : L"MODULE            BUS            HARDWARE PART    SOFTWARE PART      REV        STATUS               FAULTS",
               fonts.fSubBold, Gdiplus::RectF(body.X + 8.0f * scale, ry, body.Width, rowH), COL_TEXT_SECONDARY);
       ry += rowH;
       for (size_t i = 0; i < m_ecus.size(); ++i) {
@@ -2303,8 +2396,8 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
       const float sbw = (body.Width - 10.0f * scale) * 0.5f;
       drawBtn(g, fonts.fSubBold, Gdiplus::RectF(body.X, sy, sbw, 34.0f * scale),
               L"SCAN AIRBAG & VIEW LIVE IGNITER WIRING (OHMS)", COL_CYAN_BG, COL_CYAN, COL_TEXT_PRIMARY, scale,
-              dongleConnected && !busy, regHit, [this]() { actionReadSdmAirbagOhmsAndDtcs(); });
-      const bool allowClearBtn = dongleConnected && !busy && !m_sdmCrashB0051 && (telem.rpm == 0U);
+              vehWriteReady && !busy, regHit, [this]() { actionReadSdmAirbagOhmsAndDtcs(); });
+      const bool allowClearBtn = vehWriteReady && !busy && !m_sdmCrashB0051 && (telem.rpm == 0U);
       drawBtn(g, fonts.fSubBold, Gdiplus::RectF(body.X + sbw + 10.0f * scale, sy, sbw, 34.0f * scale),
               m_sdmCrashB0051 ? L"LOCKED: CRASH DATA LATCHED (REPLACE MODULE)"
                               : L"RESET AIRBAG LIGHT (KEY ON, ENGINE OFF)",
@@ -2343,9 +2436,15 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
         const auto &d = m_sdmDtcs[i];
         const bool isCrash = (d.dtc_raw == 0x8051U || d.dtc_raw == 0x8052U || d.dtc_raw == 0x8053U);
         wchar_t dline[240];
-        swprintf(dline, 240, L"[SDM 0x%03X]  %ls-%02X (%ls)  \u2022  %ls \u2014 %ls",
-                 (unsigned)m_sdmActiveTx, utf8ToWide(d.code).c_str(), (unsigned)d.failure_type,
-                 utf8ToWide(d.stateStr).c_str(), utf8ToWide(d.desc).c_str(), utf8ToWide(d.symptom).c_str());
+        if (isStudioTechHexView()) {
+          swprintf(dline, 240, L"[SDM 0x%03X]  %ls-%02X (%ls)  \u2022  %ls \u2014 %ls",
+                   (unsigned)m_sdmActiveTx, utf8ToWide(d.code).c_str(), (unsigned)d.failure_type,
+                   utf8ToWide(d.stateStr).c_str(), utf8ToWide(d.desc).c_str(), utf8ToWide(d.symptom).c_str());
+        } else {
+          swprintf(dline, 240, L"[Airbag SRS]  %ls (%ls)  \u2022  %ls \u2014 %ls",
+                   utf8ToWide(d.code).c_str(),
+                   utf8ToWide(d.stateStr).c_str(), utf8ToWide(d.desc).c_str(), utf8ToWide(d.symptom).c_str());
+        }
         drawTxt(g, dline, fonts.fSubBold, Gdiplus::RectF(body.X + 4.0f * scale, sy, body.Width - 8.0f * scale, 24.0f * scale),
                 isCrash ? COL_DANGER : COL_AMBER);
         sy += 26.0f * scale;
@@ -2354,7 +2453,7 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
   }
 
   // =========================================================================
-  // Card 3 — All-Module SPS .zip Flasher (%LOCALAPPDATA%\GunkDongleStudio\Packages\*.zip)
+  // Card 3 — All-Module Calibration .zip Flasher (%LOCALAPPDATA%\GunkDongleStudio\Packages\*.zip)
   // =========================================================================
   {
     wchar_t b3[96];
@@ -2362,7 +2461,7 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
     const size_t listRows = std::max<size_t>(1U, std::min<size_t>(6U, m_packages.size()));
     const float bodyH     = (float)listRows * 34.0f * scale + 136.0f * scale;
     Gdiplus::RectF body   = drawCardHdr(
-        L"All-Module SPS .zip Package Flasher ($1A CB Hardware Match + .wal Unplug Recovery)",
+        L"Factory Software Package (.zip) Flasher (Hardware Part Match + Unplug Recovery)",
         b3, COL_CYAN, m_collapseSpsFlasher, bodyH);
     if (!m_collapseSpsFlasher) {
       Gdiplus::RectF rcCaut(body.X, body.Y + 2.0f * scale, body.Width, 26.0f * scale);
@@ -2372,7 +2471,7 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
 
       const float row0Y = body.Y + 34.0f * scale;
       drawCheckbox(g, fonts.fBodyBold, Gdiplus::RectF(body.X, row0Y, body.Width * 0.72f, 26.0f * scale),
-                   L"Enforce Live Hardware Part Number Match ($1A CB / $1A C1) Before Erase (Recommended)",
+                   L"Enforce Live Hardware Part Number Match Before Erase (Recommended)",
                    m_enforceHwMatch, scale, !busy, regHit, [this]() {
                      m_enforceHwMatch = !m_enforceHwMatch;
                      requestUiRefresh();
@@ -2385,7 +2484,7 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
 
       float py = body.Y + 68.0f * scale;
       if (m_packages.empty()) {
-        drawTxt(g, L"No .zip packages in %LOCALAPPDATA%\\GunkDongleStudio\\Packages\\ \u2014 drop any SPS .zip onto Studio or index your SPS folder in [Local Vault].",
+        drawTxt(g, L"No .zip packages in %LOCALAPPDATA%\\GunkDongleStudio\\Packages\\ \u2014 drop any calibration .zip onto the Suite or index your calibration folder in [Local Vault].",
                 fonts.fSub, Gdiplus::RectF(body.X, py, body.Width, 30.0f * scale), COL_TEXT_MUTED);
         py += 34.0f * scale;
       } else {
@@ -2418,21 +2517,21 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
       }
 
       drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(body.X, py + 8.0f * scale, body.Width, 38.0f * scale),
-              L"FLASH SELECTED SPS .ZIP PACKAGE TO VEHICLE (BATTERY TENDER & VALID-KEY GATED)",
+              L"FLASH SELECTED PACKAGE TO VEHICLE (BATTERY CHARGER & KEY ON REQUIRED)",
               COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale,
-              dongleConnected && !m_packages.empty() && !busy, regHit,
+              vehWriteReady && !m_packages.empty() && !busy, regHit,
               [this]() { actionStartSpsZipFlash(false); });
     }
   }
 
   // =========================================================================
-  // Card 4 — Offline GunkSPS (Replaces Online TIS • Cross-Flash Shield • 4 MB blkx_stage)
+  // Card 4 — Standalone Calibration Recovery (Cross-Flash Shield • Dongle Staged Flash)
   // =========================================================================
   {
     const bool isEnh = (m_gunkSpsMode == gunk_vtis::GunkSpsCalMode::GUNK_ENHANCED);
     Gdiplus::RectF body = drawCardHdr(
-        L"GunkSPS (Gunk Standalone Programming System) \u2022 Cross-Flash Shield \u2022 4 MB blkx_stage",
-        isEnh ? L"MODE: [2] GUNK ENHANCED" : L"MODE: [1] FACTORY STOCK",
+        L"Standalone Steering Module Calibration Recovery \u2022 Cross-Flash Hardware Shield",
+        isEnh ? L"MODE: CUSTOM UPGRADE" : L"MODE: FACTORY STOCK",
         COL_EMERALD, m_collapseGunkSps, 128.0f * scale);
     if (!m_collapseGunkSps) {
       drawTxt(g, m_gunkSpsInfoLine, fonts.fSubBold,
@@ -2441,14 +2540,14 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
       const float halfW = (body.Width - 10.0f * scale) * 0.5f;
       const float my = body.Y + 34.0f * scale;
       drawBtn(g, fonts.fSubBold, Gdiplus::RectF(body.X, my, halfW, 34.0f * scale),
-              L"[1] Latest Factory Stock .gbf (12842079AA)",
+              L"[1] Latest Factory Stock Software (12842079AA)",
               !isEnh ? COL_EMERALD_DARK : COL_BG_CTRL, !isEnh ? COL_EMERALD : COL_BORDER_CARD,
               COL_TEXT_PRIMARY, scale, !busy, regHit, [this]() {
                 m_gunkSpsMode = gunk_vtis::GunkSpsCalMode::FACTORY_STOCK;
                 requestUiRefresh();
               });
       drawBtn(g, fonts.fSubBold, Gdiplus::RectF(body.X + halfW + 10.0f * scale, my, halfW, 34.0f * scale),
-              L"[2] Gunk Enhanced .gbf (SCL + 5-ISK + 3-Bank CRCs)",
+              L"[2] Custom Upgrade Software (Steering Lock Delete + 5-Car Keys)",
               isEnh ? COL_EMERALD_DARK : COL_BG_CTRL, isEnh ? COL_EMERALD : COL_BORDER_CARD,
               COL_TEXT_PRIMARY, scale, !busy, regHit, [this]() {
                 m_gunkSpsMode = gunk_vtis::GunkSpsCalMode::GUNK_ENHANCED;
@@ -2458,12 +2557,12 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
       const float ay = my + 42.0f * scale;
       const float gW = 240.0f * scale;
       drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(body.X, ay, gW, 38.0f * scale),
-              L"GATHER LIVE $1A INFO", 0xFF102A38, COL_CYAN, COL_TEXT_PRIMARY, scale,
-              dongleConnected && !busy, regHit, [this]() { actionGatherOfflineGunkSpsInfo(); });
+              L"CHECK MODULE PART NO", COL_CYAN_BG, COL_CYAN, COL_TEXT_PRIMARY, scale,
+              vehWriteReady && !busy, regHit, [this]() { actionGatherOfflineGunkSpsInfo(); });
       drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(body.X + gW + 10.0f * scale, ay, body.Width - gW - 10.0f * scale, 38.0f * scale),
-              L"PROGRAM ECU VIA OFFLINE GUNKSPS (512B BACKUP + 4 MB C6 blkx_stage)",
+              L"WRITE STEERING MODULE SOFTWARE (AUTO KEY BACKUP + DONGLE STAGED FLASH)",
               COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale,
-              dongleConnected && !busy, regHit, [this]() { actionRunOfflineGunkSpsProgram(); });
+              vehWriteReady && !busy, regHit, [this]() { actionRunOfflineGunkSpsProgram(); });
     }
   }
 

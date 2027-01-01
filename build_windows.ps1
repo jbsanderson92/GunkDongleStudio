@@ -12,29 +12,35 @@ $DistDir   = Join-Path $RepoRoot "dist"
 New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
 New-Item -ItemType Directory -Force -Path $DistDir  | Out-Null
 
-# Gracefully close any running tray instance of DongleSuite93BLS.exe / GunkDongleStudio.exe / Gunk68K.exe before linking
+# Gracefully close any running tray instance before linking
+Stop-Process -Name "GunkDongleSuite_9440" -Force -ErrorAction SilentlyContinue
 Stop-Process -Name "DongleSuite93BLS" -Force -ErrorAction SilentlyContinue
 Stop-Process -Name "GunkDongleStudio" -Force -ErrorAction SilentlyContinue
 Stop-Process -Name "Gunk68K" -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 150
 
+# Clean obsolete pre-v3 / legacy-named build & dist artifacts
+Get-ChildItem $BuildDir, $DistDir -File -ErrorAction SilentlyContinue | Where-Object {
+    $_.Name -match "^(DongleSuite93BLS|GunkDongleStudio|GunkDongleSetup_v2)"
+} | Remove-Item -Force -ErrorAction SilentlyContinue
+
 # [0/6] Clean-Room Pre-Publish Scanner (zero OEM .gbf/.utl/ROMs/WADs/$27 tables/Duke3D/Private Shop paths)
 Write-Host "[0/6] Running Clean-Room & Commercial IP Pre-Publish Scanner..."
-$ForbiddenExts = @(".gbf", ".utl", ".jar", ".wad", ".grp", ".phd", ".gbc", ".gb")
-$ForbiddenNames = @("rfile000.000", "tech2.bin", "eprom.bin", "sas.bin", "sec_vault.bin", "sec_tables.bin", "dllsecurity_tables.h", "saabofflinesas.h", "buildlic.txt")
+$ForbiddenExts = @(".gbf", ".gpack", ".utl", ".jar", ".wad", ".grp", ".phd", ".gbc", ".gb")
+$ForbiddenNames = @("rfile000.000", "tech2.bin", "eprom.bin", "sas.bin", "sec_vault.bin", "sec_tables.bin", "dllsecurity_tables.h", "saabofflinesas.h", "cim_m16c_applets.h", "tech2_psos_repair.h", "wizard_bridge_reman.cpp", "wizard_cim_reman_private.h", "gunk_my03_11_embedded_private.h", "known_isks.json", "buildlic.txt")
 $SrcScanDirs = @($StudioDir, $Gunk68kDir, $IncDir, $J2534Dir, $DpduDir)
 foreach ($sd in $SrcScanDirs) {
     if (-not (Test-Path $sd)) { continue }
     $badFiles = Get-ChildItem -Path $sd -Recurse -File | Where-Object {
         ($_.Extension.ToLowerInvariant() -in $ForbiddenExts) -or
         ($_.Name.ToLowerInvariant() -in $ForbiddenNames) -or
-        ($_.Name -match "(?i)duke3d|buildlic|wizard_cim_reman_private")
+        ($_.Name -match "(?i)duke3d|buildlic|wizard_cim_reman_private|93lc66a\.bin|\.cow$")
     }
     if ($badFiles) {
         throw ("CLEAN-ROOM VIOLATION: Forbidden file(s) in source tree: " + (($badFiles | Select-Object -ExpandProperty FullName) -join ", "))
     }
 }
-$privPathHits = Select-String -Path "$StudioDir\*.cpp","$StudioDir\*.h","$StudioDir\*.c","$Gunk68kDir\*.cpp","$Gunk68kDir\*.h","$IncDir\*.h" -Pattern "GunkDiag_Private_Shop|dllsecurity_tables" -ErrorAction SilentlyContinue
+$privPathHits = Select-String -Path "$StudioDir\*.cpp","$StudioDir\*.h","$StudioDir\*.c","$Gunk68kDir\*.cpp","$Gunk68kDir\*.h","$IncDir\*.h" -Pattern "GunkDiag_Private_Shop|dllsecurity_tables|SaabOfflineSas|cim_m16c_applets|WIZ_HUB_BENCH_REMAN|Bench Toolbox|Virginize|virginize|\beSID\b|\bESIID\b" -ErrorAction SilentlyContinue
 if ($privPathHits) {
     throw ("CLEAN-ROOM VIOLATION: Private shop reference found in Studio source: " + (($privPathHits | ForEach-Object { "$($_.Path):$($_.LineNumber)" }) -join ", "))
 }
@@ -72,7 +78,7 @@ if ($LASTEXITCODE -ne 0) { throw "i686 j2534 windres failed" }
     -o "$BuildDir\GunkDongleJ2534.dll"
 if ($LASTEXITCODE -ne 0) { throw "GunkDongleJ2534.dll build failed" }
 
-Write-Host "[3/6] Building 32-bit WOW64 J2534 + Native Tech2Win D-PDU Pre-Flight Probe (GunkDongleJ2534Probe32.exe)..."
+Write-Host "[3/7] Building 32-bit WOW64 J2534 + ISO 22900-2 MVCI D-PDU Pre-Flight Probe (GunkDongleJ2534Probe32.exe)..."
 & i686-w64-mingw32-gcc.exe -std=c11 -O2 -Wall -static "-Wl,--kill-at" `
     "$J2534Dir\GunkDongleJ2534Probe32.c" `
     "$J2534Dir\GunkDongleJ2534Probe32.def" `
@@ -80,7 +86,7 @@ Write-Host "[3/6] Building 32-bit WOW64 J2534 + Native Tech2Win D-PDU Pre-Flight
     -o "$BuildDir\GunkDongleJ2534Probe32.exe"
 if ($LASTEXITCODE -ne 0) { throw "GunkDongleJ2534Probe32.exe build failed" }
 
-Write-Host "[4/6] Compiling Win32 resources (Multi-size .ico + 32-bit J2534 + 32-bit DPDU + Probe + High-DPI Manifest)..."
+Write-Host "[4/7] Compiling Win32 resources (Multi-size .ico + 32-bit J2534 + 32-bit DPDU + Probe + High-DPI Manifest)..."
 Push-Location $StudioDir
 try {
     & x86_64-w64-mingw32-windres.exe "studio.rc" -O coff -o "$BuildDir\studio_res.o"
@@ -89,7 +95,7 @@ try {
     Pop-Location
 }
 
-Write-Host "[5/7] Compiling standalone zero-dependency DongleSuite93BLS.exe (v3.0.0)..."
+Write-Host "[5/7] Compiling standalone zero-dependency GunkDongleSuite_9440.exe (v3.0.0)..."
 & x86_64-w64-mingw32-gcc.exe -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter `
     -finput-charset=UTF-8 -fexec-charset=UTF-8 `
     -I"$StudioDir" -I"$IncDir" `
@@ -104,7 +110,6 @@ $StudioSources = @(
     "$StudioDir\dtc_decoder.cpp",
     "$StudioDir\studio_sec_local.cpp",
     "$StudioDir\studio_globaltis_import.cpp",
-    "$StudioDir\studio_garage.cpp",
     "$StudioDir\studio_og95_kw82.cpp",
     "$StudioDir\studio_extra_factory.cpp",
     "$StudioDir\studio_sid_custom.cpp",
@@ -114,7 +119,10 @@ $StudioSources = @(
     "$StudioDir\studio_diag_sps.cpp",
     "$StudioDir\studio_local_vault_ui.cpp",
     "$StudioDir\studio_manual.cpp",
-    "$StudioDir\gunk_virtual_tis.cpp"
+    "$StudioDir\gunk_virtual_tis.cpp",
+    "$StudioDir\gunk_gpack.cpp",
+    "$StudioDir\studio_winrt_ble.cpp",
+    "$StudioDir\gunk_workspace_prep.cpp"
 )
 $StudioLibs = @("-lgdiplus", "-lgdi32", "-luser32", "-lkernel32", "-ladvapi32", "-lsetupapi",
                 "-lshell32", "-lcomdlg32", "-lcomctl32", "-lole32", "-luuid", "-lshlwapi", "-ldwmapi", "-luxtheme", "-lversion", "-lwinhttp")
@@ -126,13 +134,13 @@ $StudioLibs = @("-lgdiplus", "-lgdi32", "-luser32", "-lkernel32", "-ladvapi32", 
     "$BuildDir\cim_nvm_93lc66.o" `
     "$BuildDir\studio_res.o" `
     @StudioLibs `
-    -o "$BuildDir\DongleSuite93BLS.exe"
-if ($LASTEXITCODE -ne 0) { throw "DongleSuite93BLS.exe build failed" }
-Copy-Item "$BuildDir\DongleSuite93BLS.exe" "$DistDir\DongleSuite93BLS.exe" -Force
-Copy-Item "$BuildDir\DongleSuite93BLS.exe" "$BuildDir\GunkDongleStudio.exe" -Force
-Copy-Item "$BuildDir\DongleSuite93BLS.exe" "$DistDir\GunkDongleStudio.exe" -Force
+    -o "$BuildDir\GunkDongleSuite_9440.exe"
+if ($LASTEXITCODE -ne 0) { throw "GunkDongleSuite_9440.exe build failed" }
+Copy-Item "$BuildDir\GunkDongleSuite_9440.exe" "$DistDir\GunkDongleSuite_9440.exe" -Force
+Copy-Item "$BuildDir\GunkDongleJ2534.dll" "$DistDir\GunkDongleJ2534.dll" -Force
+Copy-Item "$BuildDir\GunkDongleDPDU.dll" "$DistDir\GunkDongleDPDU.dll" -Force
 
-Write-Host "[6/7] Compiling commercial Windows installer dist\DongleSuite93BLS_Setup_v3.0.0.exe..."
+Write-Host "[6/7] Compiling commercial Windows installer dist\GunkDongleSuite_9440_Setup_v3.0.0.exe..."
 Push-Location $StudioDir
 try {
     & x86_64-w64-mingw32-windres.exe -DGUNKDONGLE_SETUP_BUILD=1 "studio.rc" -O coff -o "$BuildDir\setup_res.o"
@@ -149,11 +157,18 @@ try {
     "$BuildDir\cim_nvm_93lc66.o" `
     "$BuildDir\setup_res.o" `
     @StudioLibs `
-    -o "$DistDir\DongleSuite93BLS_Setup_v3.0.0.exe"
-if ($LASTEXITCODE -ne 0) { throw "DongleSuite93BLS_Setup_v3.0.0.exe build failed" }
-Copy-Item "$DistDir\DongleSuite93BLS_Setup_v3.0.0.exe" "$DistDir\GunkDongleSetup_v3.0.0.exe" -Force
+    -o "$DistDir\GunkDongleSuite_9440_Setup_v3.0.0.exe"
+if ($LASTEXITCODE -ne 0) { throw "GunkDongleSuite_9440_Setup_v3.0.0.exe build failed" }
 
-Write-Host "[7/7] Compiling standalone zero-dependency Gunk68K.exe (Tech 2 68332 + CANdi + Virtual TIS)..."
+Write-Host "[7/7] Compiling standalone zero-dependency Gunk68K.exe (Blue Square Icon + Workspace Prep Gate + WinRT BLE)..."
+Push-Location $Gunk68kDir
+try {
+    & x86_64-w64-mingw32-windres.exe "gunk68k.rc" -O coff -o "$BuildDir\gunk68k_res.o"
+    if ($LASTEXITCODE -ne 0) { throw "x86_64 gunk68k windres failed" }
+} finally {
+    Pop-Location
+}
+
 & x86_64-w64-mingw32-gcc.exe -std=c11 -O2 -Wno-unused-parameter -Wno-sign-compare `
     -I"$Gunk68kDir\musashi" `
     -c "$Gunk68kDir\musashi\m68kcpu.c" `
@@ -172,6 +187,9 @@ if ($LASTEXITCODE -ne 0) { throw "m68kops.c build failed" }
     -I"$Gunk68kDir" -I"$StudioDir" -I"$IncDir" `
     "$Gunk68kDir\Gunk68K.cpp" `
     "$StudioDir\gunk_virtual_tis.cpp" `
+    "$StudioDir\gunk_gpack.cpp" `
+    "$StudioDir\studio_winrt_ble.cpp" `
+    "$StudioDir\gunk_workspace_prep.cpp" `
     "$StudioDir\cim_93lc66_codec.cpp" `
     "$StudioDir\studio_sec_local.cpp" `
     "$StudioDir\studio_globaltis_import.cpp" `
@@ -179,10 +197,11 @@ if ($LASTEXITCODE -ne 0) { throw "m68kops.c build failed" }
     "$BuildDir\cim_nvm_93lc66.o" `
     "$BuildDir\m68kcpu.o" `
     "$BuildDir\m68kops.o" `
+    "$BuildDir\gunk68k_res.o" `
     @StudioLibs `
     -o "$BuildDir\Gunk68K.exe"
 if ($LASTEXITCODE -ne 0) { throw "Gunk68K.exe build failed" }
 Copy-Item "$BuildDir\Gunk68K.exe" "$DistDir\Gunk68K.exe" -Force
 
 Get-ChildItem $BuildDir, $DistDir -File | Where-Object { $_.Extension -in @(".exe", ".dll") } | Select-Object Name, Length | Format-Table -AutoSize
-Write-Host "[SUCCESS] Built DongleSuite93BLS.exe, Gunk68K.exe, DongleSuite93BLS_Setup_v3.0.0.exe, GunkDongleJ2534.dll, GunkDongleDPDU.dll, and GunkDongleJ2534Probe32.exe cleanly."
+Write-Host "[SUCCESS] Built GunkDongleSuite_9440.exe, Gunk68K.exe, GunkDongleSuite_9440_Setup_v3.0.0.exe, GunkDongleJ2534.dll, GunkDongleDPDU.dll, and GunkDongleJ2534Probe32.exe cleanly."

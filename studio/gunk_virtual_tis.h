@@ -1,5 +1,5 @@
 /*
- * GunkSuite(TM) - Shared Portable Offline Virtual TIS, Auto-SAS & Offline GunkSPS Engine
+ * GunkSuite(TM) - Shared Portable Offline Virtual TIS, Auto-SAS & Standalone Programmer Engine
  * Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC.
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  *
@@ -9,7 +9,7 @@
  *     and 4 KB Copy-on-Write (.cow) sector delta overlay (source SHA-256 never changes).
  *   - Zero-click automatic Offline Security Access (SAS) via PCMCIA 0x00FE0000 (714 B)
  *     overlay and emulated RS-232 (MC68681 / QSM SCI / 16550) Virtual TIS serial framing.
- *   - Offline GunkSPS: live $1A VIN + HW/SW/Cal gather across P-Bus & I-Bus, strict
+ *   - Standalone Programmer: live $1A VIN + HW/SW/Cal gather across P-Bus & I-Bus, strict
  *     Cross-Flash Shield (allow 2006-2009 12803037/12803038 -> 12842079AA; block 2003-2005
  *     & 2010+ 12821667 downgrade), Stock vs Gunk-Enhanced calibration builder, mandatory
  *     512 B 93LC66A pre-flash backup, and direct GDJ2 BLKX 4 MB blkx_stage hardware flash.
@@ -186,7 +186,7 @@ bool autoGrantSasOnCowCard(GunkTech2CowCard &cowCard,
                            SasGrantSummary &outSummary);
 
 // ============================================================================
-// 3. Offline GunkSPS Catalog, Cross-Flash Shield & Direct BLKX Stage-to-Flash
+// 3. Standalone Programmer Catalog, Cross-Flash Shield & Direct BLKX Stage-to-Flash
 // ============================================================================
 enum class GunkSpsCalMode : uint8_t {
   FACTORY_STOCK = 1, // [1] Latest Factory Stock .gbf
@@ -267,7 +267,7 @@ bool resolveCim12842079FromDirectories(const std::vector<std::string> &searchDir
                                        const gd_studio::GunkModOptionBlock *optOverride,
                                        ResolvedSpsCalibration &outCal);
 
-// Portable ISO-TP & BLKX callbacks for Offline GunkSPS gather + flash handoff
+// Portable ISO-TP & BLKX callbacks for Standalone Programmer gather + flash handoff
 using IsotpTransceiveFn = std::function<bool(uint8_t bus,
                                              uint16_t txId,
                                              uint16_t rxId,
@@ -565,6 +565,212 @@ bool sendSdmClearRequestGmw3110(uint16_t sdmTxId,
                                 const IsotpTransceiveFn &isotp,
                                 bool &outUsed04,
                                 bool &outUsed14);
+
+// ============================================================================
+// 7. v3.0 Carbon Master: Live-Car Gate, Sub-250ms Fast Scan & DID 0xF8 Auto-Sync,
+//    Multi-Year 2003-2011 9440 + 9460 Calibrations, CIM Crank, Cluster Info HUD & Key Wizards
+// ============================================================================
+static constexpr const char *kLiveCarGateBlockMsg = "CONNECT TO VEHICLE OBD PORT & TURN KEY ON";
+
+struct LiveVehicleGateReq {
+  uint8_t  target_bus       = 0U;      // 0 = P-Bus 500k, 1 = I-Bus 33.3k
+  uint16_t target_tx_id     = 0x245U;
+  uint16_t target_rx_id     = 0x645U;
+  bool     require_ign_on   = true;
+  bool     require_car_read = true;    // requires active READ CAR vehicle profile loaded
+  bool     is_flash_op      = false;   // true -> >= 10,700 mV; false -> >= 10,500 mV
+  uint16_t custom_min_mv    = 0U;
+};
+
+struct LiveVehicleGateState {
+  bool     link_active        = false; // Active USB or BLE dongle link
+  uint16_t live_vbat_mv       = 0U;    // Live OBD VBAT (0 mV on desk -> HARD BLOCKED!)
+  bool     ign_on_hint        = false; // Live P-Bus/0x060 ignition hint
+  uint16_t live_rpm           = 0U;
+  uint16_t live_speed_kph10   = 0U;
+  bool     car_profile_loaded = false; // Active READ CAR vehicle profile loaded
+  char     profile_vin[18]    = {};
+};
+
+struct LiveVehicleGateVerdict {
+  bool        ok            = false;
+  uint16_t    measured_mv   = 0U;
+  bool        ecu_responded = false;
+  bool        ign_verified  = false;
+  std::string ui_message;
+};
+
+// Centralized Step-0 & Pre-Commit Live-Vehicle Connection Gate shared by GunkDiag & Windows Suite:
+// Requires (a) active USB/BLE link, (b) live OBD VBAT >= 10,500 mV (10,700 mV for flash),
+// (c) live CAN response ($1A / $3E) from target ECU right now, and (d) active READ CAR profile.
+LiveVehicleGateVerdict evaluateLiveVehicleReady(const LiveVehicleGateReq &req,
+                                                const LiveVehicleGateState &state,
+                                                const IsotpTransceiveFn &isotp);
+
+// Multi-Era (2003-2011 9440 & 2006-2010 9460 BLS) Cross-Flash Shield & Calibration Builder:
+//   - Era A (2003-2005 9440): 12805099AD, 12804200AA, 12805566AB
+//   - Era B (2006-2009 9440 / early 9460): 12842079AA
+//   - Era C (2010-2011 9440 & 9460 BLS): 12821667BA
+uint8_t classifyVehiclePlatformFromVin(const char *vin17); // 1 = 9440 Saab 9-3, 2 = 9460 Cadillac BLS
+uint8_t classifyCimHardwareEra(const LiveEcuSpsInfo &info, uint32_t *outCanonicalTargetPn = nullptr);
+
+CrossFlashVerdict evaluateMultiYearCimCrossFlashShield(const LiveEcuSpsInfo &info, uint32_t targetCalPn);
+
+bool buildMultiEraCimSpsCalibration(const uint8_t *mod749Gbf, size_t mod749GbfLen,
+                                    const uint8_t *appCimGbf, size_t appGbfLen,
+                                    GunkSpsCalMode mode,
+                                    const gd_studio::GunkModOptionBlock *optOverride,
+                                    ResolvedSpsCalibration &outCal);
+
+// Two-Stage Ultra-Fast READ CAR + On-CIM DID 0xF8 Gunked Sweep & Auto-Heal:
+//   - Stage 1 (<25 ms on 500k P-Bus): reads 03_CIM $1A 90/CB/C1/10/45/F7/F8 in one burst
+//   - Stage 2 (~200 ms pipelined P+I-Bus): verifies live UEC/REC/ACC/BCM/MIU/DDM/PDM/ECM/TCM
+//   - Auto-Sync: whenever live module state != 03_CIM DID 0xF8 (or swapped CIM / post-upgrade),
+//     automatically unlocks 03_CIM (when Gunked) and writes updated 24B $3B 0xF8 to M16C Data Flash!
+struct FastCarManifestResult {
+  bool                        ok                   = false;
+  GdFastCarScanRsp            scan{};
+  gd_studio::GunkCarRegistry  resolved_reg{};
+  bool                        auto_synced_f8       = false;
+  char                        decoded_engine[24]   = {};
+  char                        decoded_body[24]     = {};
+  std::string                 summary;
+};
+
+bool syncCimGunkRegistryF8OverCan(const IsotpTransceiveFn &isotp,
+                                  const SeedKeySolverFn &keySolver,
+                                  const SleepMsFn &sleepFn,
+                                  const gd_studio::GunkCarRegistry &reg,
+                                  std::string *outErr = nullptr);
+
+FastCarManifestResult gunkFastReadCarAndManifest(const CobsRpcExchangeFn &optCobsFastScanRpc,
+                                                 const IsotpTransceiveFn &isotp,
+                                                 const SeedKeySolverFn &keySolver,
+                                                 const SleepMsFn &sleepFn,
+                                                 uint16_t liveVbatMv,
+                                                 bool runStage2LiveVerify = true,
+                                                 bool autoSyncBackToCimF8 = true);
+
+// CIM-Native Push-to-Start ([ Start Engine ] Button -> Authenticated $27 + $3B 0xFB on 0x245)
+struct CimPushStartResult {
+  bool        ok          = false;
+  uint8_t     crank_state = 0U;
+  uint8_t     reject_code = 0U;
+  std::string message;
+};
+
+CimPushStartResult executeCimStartEngineCommand(const LiveVehicleGateState &gateState,
+                                                const IsotpTransceiveFn &isotp,
+                                                const SeedKeySolverFn &keySolver,
+                                                const SleepMsFn &sleepFn);
+
+// 2007-2011 9440 & 9460 Facelift IPC ($3B Feature Unlocks + SW-CAN Cluster Info HUD Text Formatter)
+bool formatClusterInfoHudLine20(const GdClusterHudCfg &cfg,
+                                uint16_t vbatMv,
+                                int16_t coolantC,
+                                int16_t ambientC,
+                                uint16_t rpm,
+                                char outLine21[21]);
+
+bool executeFaceliftIpcFeatureUnlock(const LiveVehicleGateState &gateState,
+                                     const IsotpTransceiveFn &isotp,
+                                     const SeedKeySolverFn &keySolver,
+                                     const SleepMsFn &sleepFn,
+                                     bool enableTurboBoostGauge,
+                                     bool enableShiftIndicator,
+                                     uint8_t speedWarnMode,
+                                     std::string &outMsg);
+
+// Zero-Hex-Code Guided Key Wizards (Shared 1:1 by Handheld & Windows Suite):
+//   - Wizard A: Add New Blank Key (Step 1: Verify Key #1 ON + 512B Backup + Hold ISM Gate Unlocked & Inhibit Crank;
+//                                  Step 2: User swaps NEW Key #2 to ON -> Verify Blank Transport Key -> Program & Verify)
+//   - Wizard B: Share Existing Key Across 2-5 Cars (Step 1: Copy Key From Donor Car over CAN;
+//                                                   Step 2: Target Car Key #1 ON -> Backup -> Hold ISM Gate & Inhibit Crank ->
+//                                                           Swap Donor Key #2 to ON -> Verify Live Coil IDE -> Write $3B F9/FA + Sync $3B F8)
+struct GuidedKeyWizardResult {
+  bool                             ok             = false;
+  bool                             backup_saved   = false;
+  bool                             ism_gate_held  = false;
+  uint8_t                          assigned_slot  = 0U; // 2..5
+  uint8_t                          detected_ide[4]= {};
+  gd_studio::SavedSharedKeyProfile saved_donor{};
+  std::string                      backup_note;
+  std::string                      ui_prompt;
+  std::string                      error;
+};
+
+GuidedKeyWizardResult executeAddBlankKeyStep1PrepareSwap(const LiveVehicleGateState &gateState,
+                                                         const IsotpTransceiveFn &isotp,
+                                                         const SeedKeySolverFn &keySolver,
+                                                         const SleepMsFn &sleepFn,
+                                                         const SaveCimBackupFn &saveBackupFn);
+
+GuidedKeyWizardResult executeAddBlankKeyStep2ProgramNewKey(const LiveVehicleGateState &gateState,
+                                                           const IsotpTransceiveFn &isotp,
+                                                           const SeedKeySolverFn &keySolver,
+                                                           const SleepMsFn &sleepFn,
+                                                           const uint8_t optPin4[4],
+                                                           bool hasPin4);
+
+GuidedKeyWizardResult executeShareKeyStep1CopyFromDonorCar(const LiveVehicleGateState &gateState,
+                                                           const IsotpTransceiveFn &isotp,
+                                                           const SeedKeySolverFn &keySolver,
+                                                           const SleepMsFn &sleepFn);
+
+GuidedKeyWizardResult executeShareKeyStep2PrepareTargetSwap(const LiveVehicleGateState &gateState,
+                                                            const IsotpTransceiveFn &isotp,
+                                                            const SeedKeySolverFn &keySolver,
+                                                            const SleepMsFn &sleepFn,
+                                                            const SaveCimBackupFn &saveBackupFn,
+                                                            const gd_studio::SavedSharedKeyProfile &donorKey);
+
+GuidedKeyWizardResult executeShareKeyStep3CommitSwappedDonorKey(const LiveVehicleGateState &gateState,
+                                                                const IsotpTransceiveFn &isotp,
+                                                                const SeedKeySolverFn &keySolver,
+                                                                const SleepMsFn &sleepFn,
+                                                                const gd_studio::SavedSharedKeyProfile &donorKey,
+                                                                uint8_t preferredSlot2To5 = 0U);
+
+// ============================================================================
+// 8. Brick-Proof Dual-OTA Firmware Image Validator & Host COBS Updater
+// ============================================================================
+using CobsSendNoReplyFn = std::function<bool(uint8_t cmd,
+                                             const void *payload,
+                                             uint16_t payloadLen)>;
+
+struct HostFwOtaStats {
+  bool        ok            = false;
+  uint8_t     final_status  = 0xFFU;
+  uint8_t     final_state   = 0U;
+  uint8_t     prev_slot     = 0xFFU;
+  uint8_t     target_slot   = 0xFFU;
+  uint32_t    slot_capacity = 0UL;
+  uint32_t    chunks_sent   = 0UL;
+  uint32_t    bytes_staged  = 0UL;
+  uint32_t    image_crc32   = 0UL;
+  uint8_t     image_sha256[32]{};
+  std::string error;
+};
+
+// Validates ESP-IDF .ino.bin / Update.bin header (magic 0xE9, segment count 1..16,
+// target MCU chip_id [0x000D=ESP32-C6, 0x0012=ESP32-P4], and trailing 32-byte SHA-256).
+bool validateEspFirmwareImage(const uint8_t *fwBytes,
+                              size_t fwLen,
+                              uint16_t expectedChipId,
+                              std::string *outErr = nullptr);
+
+// Streams an ESP32-C6 firmware image over USB-C (1024 B chunks) or BLE 5.0 (480 B 8-chunk
+// sliding window) into GunkDong's inactive OTA slot (ota_0 <-> ota_1), verifies full NOR
+// readback CRC-32 + SHA-256 + esp_ota_end() BEFORE switching boot slots.
+bool runHostDongleFwOtaCobs(const CobsRpcExchangeFn &rpc,
+                            const CobsSendNoReplyFn &sendNoReply,
+                            bool isBleLink,
+                            uint16_t bleMtu,
+                            const uint8_t *fwBytes,
+                            uint32_t fwLen,
+                            uint8_t commitFlags,
+                            const SpsProgressFn &progressFn,
+                            HostFwOtaStats &outStats);
 
 #if defined(_WIN32)
 // Windows portable_data\ (beside .exe) or %LOCALAPPDATA%\GunkSuite directory helpers
