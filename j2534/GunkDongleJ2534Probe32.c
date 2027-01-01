@@ -144,8 +144,8 @@ long __stdcall SimPassThruStopMsgFilter(unsigned long ChannelID, unsigned long F
 
 long __stdcall SimPassThruReadVersion(unsigned long DeviceID, char *fw, char *dll, char *api) {
   (void)DeviceID;
-  if (fw)  strcpy(fw,  "2.1.0-SIM");
-  if (dll) strcpy(dll, "2.1.0");
+  if (fw)  strcpy(fw,  "3.0.0-SIM");
+  if (dll) strcpy(dll, "3.0.0");
   if (api) strcpy(api, "04.04");
   return STATUS_NOERROR;
 }

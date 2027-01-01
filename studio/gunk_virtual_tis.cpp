@@ -221,12 +221,28 @@ public:
     appendOp(GDJ_OP_TP, a, 1U);
   }
 
-  void opSec27(uint8_t level, uint16_t algo, uint8_t sfFlags) {
+  void opSec27(uint8_t level, uint16_t algo, uint8_t sfFlags, uint16_t altAlgo = 0U) {
+    if (altAlgo != 0U && altAlgo != algo) {
+      uint8_t a[6];
+      a[0] = level;
+      wrLe16(&a[1], algo);
+      a[3] = sfFlags;
+      wrLe16(&a[4], altAlgo);
+      appendOp(GDJ_OP_SEC27, a, 6U);
+    } else {
+      uint8_t a[4];
+      a[0] = level;
+      wrLe16(&a[1], algo);
+      a[3] = sfFlags;
+      appendOp(GDJ_OP_SEC27, a, 4U);
+    }
+  }
+
+  void opHvwu(uint16_t pulseMs, uint16_t settleMs) {
     uint8_t a[4];
-    a[0] = level;
-    wrLe16(&a[1], algo);
-    a[3] = sfFlags;
-    appendOp(GDJ_OP_SEC27, a, 4U);
+    wrLe16(&a[0], pulseMs);
+    wrLe16(&a[2], settleMs);
+    appendOp(GDJ_OP_HVWU, a, 4U);
   }
 
   void opA5Prog(uint16_t settleMs) {
@@ -258,6 +274,21 @@ public:
     wrLe16(&a[16], p2Ms);
     wrLe32(&a[18], p2StarMs);
     appendOp(GDJ_OP_UPLOAD32, a, sizeof(a));
+  }
+
+  void opUpload32GbfStream(uint8_t subEvery, uint16_t chunk, uint32_t startWireOff,
+                           uint32_t blobOff, uint32_t len,
+                           uint8_t expectSid, uint16_t p2Ms, uint32_t p2StarMs) {
+    uint8_t a[22];
+    a[0] = subEvery;
+    wrLe16(&a[1], chunk);
+    wrLe32(&a[3], startWireOff);
+    wrLe32(&a[7], blobOff);
+    wrLe32(&a[11], len);
+    a[15] = expectSid;
+    wrLe16(&a[16], p2Ms);
+    wrLe32(&a[18], p2StarMs);
+    appendOp(GDJ_OP_UPLOAD32_GBF_STREAM, a, sizeof(a));
   }
 
   void opCommitPoint() {
@@ -1161,17 +1192,19 @@ bool autoGrantSasOnCowCard(GunkTech2CowCard &cowCard,
 const SpsTargetDef *getSaab93SpsTargets(size_t &outCount) {
   static const SpsTargetDef kTargets[] = {
     // P-Bus (500 kbps)
-    { "03_CIM", "Column Integration Module",   0U, 0x245U, 0x645U, 0x0365U },
-    { "01_ECM", "Trionic 8 Engine Control",    0U, 0x7E0U, 0x7E8U, 0xFF11U },
-    { "02_TCM", "AW55-50SN / AF40 Trans",      0U, 0x7E1U, 0x7E9U, 0x032FU },
-    { "09_ESP", "ABS / TCS / ESP Stability",   0U, 0x243U, 0x643U, 0x0365U },
+    { "03_CIM", "Steering Lock & Keys (CIM)",    0U, 0x245U, 0x645U, 0x0365U },
+    { "01_ECM", "Engine Computer (ECM)",         0U, 0x7E0U, 0x7E8U, 0xFF11U },
+    { "02_TCM", "Transmission (TCM)",            0U, 0x7E1U, 0x7E9U, 0x032FU },
+    { "09_ESP", "Traction & Brakes (ESP)",       0U, 0x243U, 0x643U, 0x0365U },
     // I-Bus (33.333 kbps SW-CAN)
-    { "04_UEC", "Underhood Electrical Center", 1U, 0x24FU, 0x64FU, 0x0365U },
-    { "05_REC", "Rear Electrical Center",      1U, 0x249U, 0x649U, 0x0365U },
-    { "06_BCM", "Body Control Module",         1U, 0x242U, 0x642U, 0x0365U },
-    { "08_MIU", "Main Instrument Unit",        1U, 0x246U, 0x646U, 0x0365U },
-    { "16_ACC", "Automatic Climate Control",   1U, 0x245U, 0x645U, 0x0365U },
-    { "10_ICM", "Infotainment Control Module", 1U, 0x247U, 0x647U, 0x0365U },
+    { "04_UEC", "Front Fusebox & Lights (UEC)",  1U, 0x24FU, 0x64FU, 0xFF00U },
+    { "05_REC", "Rear Fusebox & Lights (REC)",   1U, 0x249U, 0x649U, 0xFF00U },
+    { "06_BCM", "Body & Locks (BCM)",            1U, 0x242U, 0x642U, 0x0342U },
+    { "08_MIU", "Gauge Cluster (MIU)",           1U, 0x246U, 0x646U, 0xFF00U },
+    { "16_ACC", "Climate & Heated Seats (ACC)",  1U, 0x245U, 0x645U, 0xFF00U },
+    { "17_DDM", "Driver Door Control (DDM)",     1U, 0x243U, 0x643U, 0x0339U },
+    { "18_PDM", "Passenger Door Control (PDM)",  1U, 0x248U, 0x648U, 0x0339U },
+    { "10_ICM", "Radio & Display (ICM)",         1U, 0x247U, 0x647U, 0x0365U },
   };
   outCount = sizeof(kTargets) / sizeof(kTargets[0]);
   return kTargets;
@@ -1669,12 +1702,12 @@ SpsProgramResult executeOfflineSpsCimProgram(const IsotpTransceiveFn &isotp,
   SpsProgramResult res{};
   PauseGuard68k pauseGuard(pause68kBusFn);
 
-  if (progressFn) progressFn(5, "1/6 GATHERING $1A CIM IDENTITY...");
+  if (progressFn) progressFn(5, "Checking Key & Part Number...");
   size_t tCnt = 0U;
   const SpsTargetDef *cimTarget = getSaab93SpsTargets(tCnt); // index 0 is 03_CIM
   LiveEcuSpsInfo live{};
   if (!gatherLiveEcuSpsInfo(cimTarget[0], isotp, live)) {
-    res.message = "03_CIM did not respond on P-Bus 0x245.";
+    res.message = "Steering Lock & Keys (CIM) did not respond — check ignition key is ON.";
     return res;
   }
 
@@ -1686,7 +1719,7 @@ SpsProgramResult executeOfflineSpsCimProgram(const IsotpTransceiveFn &isotp,
   }
 
   if (!benchOverride && !live.ign_key_on) {
-    res.message = "Authenticated key must be turned to ON before programming 03_CIM.";
+    res.message = "Turn paired ignition key to ON before updating Steering Lock & Keys (CIM).";
     return res;
   }
 
@@ -1696,7 +1729,7 @@ SpsProgramResult executeOfflineSpsCimProgram(const IsotpTransceiveFn &isotp,
   }
 
   // Mandatory pre-flash 512 B 93LC66A backup (app-mode $27 unlock happens inside backup caller or BLKX)
-  if (progressFn) progressFn(18, "2/6 BACKING UP 512B 93LC66A EEPROM...");
+  if (progressFn) progressFn(18, "Saving Key & Immobilizer Backup...");
   uint8_t raw512[512]{};
   std::string bakErr;
   if (!readValidatedCim512BackupOver23(isotp, sleepFn, raw512, &bakErr, keySolver)) {
@@ -1705,31 +1738,98 @@ SpsProgramResult executeOfflineSpsCimProgram(const IsotpTransceiveFn &isotp,
   }
   if (saveBackupFn) {
     if (!saveBackupFn(raw512, live.vin, res.backup_note)) {
-      res.message = "Failed saving mandatory 512 B 93LC66A pre-flash backup.";
+      res.message = "Failed saving mandatory Key & Immobilizer pre-flash backup.";
       return res;
     }
   }
   res.backup_saved = true;
 
-  if (progressFn) progressFn(32, "3/6 BUILDING & STAGING 181KB GDJ2 IMAGE...");
+  if (progressFn) progressFn(32, "Loading Update Into Dongle Memory (0%)...");
   std::vector<uint8_t> gdj2;
   if (!buildCim12842079Gdj2Image(cal, benchOverride, minVbatMv, gdj2, res.staged_crc32, res.staged_sha256)) {
-    res.message = "Failed building GDJ2 blkx_stage job image.";
+    res.message = "Failed building verified dongle stage image.";
     return res;
   }
 
   if (!blkxExecFn) {
-    res.message = "No BLKX stage-to-flash hardware executor attached.";
+    res.message = "No dongle stage-to-flash hardware executor attached.";
     return res;
   }
   std::string execErr;
   if (!blkxExecFn(GD_BLKX_JOB_CIM_FLASH_179K, gdj2.data(), static_cast<uint32_t>(gdj2.size()),
                   res.staged_crc32, res.staged_sha256, execErr)) {
-    res.message = execErr.empty() ? "BLKX hardware flash execution failed." : execErr;
+    res.message = execErr.empty() ? "Module software update failed." : execErr;
     return res;
   }
 
-  if (progressFn) progressFn(96, "6/6 SWEEPING TRANSIENT U-CODES...");
+  if (progressFn) progressFn(96, "Clearing Neighbor Fault Codes & Finishing...");
+  if (sweepUCodesFn) sweepUCodesFn();
+  if (progressFn) progressFn(100, "Programming Complete");
+
+  res.ok      = true;
+  res.message = "Programming Complete";
+  return res;
+}
+
+SpsProgramResult executeOfflineSpsIbusGbfProgram(const SpsTargetDef &target,
+                                                 const IsotpTransceiveFn &isotp,
+                                                 const BlkxStageExecFn &blkxExecFn,
+                                                 const std::function<void(bool)> &pause68kBusFn,
+                                                 const std::function<void()> &sweepUCodesFn,
+                                                 const ResolvedSpsCalibration &cal,
+                                                 uint16_t chunkBytes,
+                                                 uint16_t altAlgo,
+                                                 bool postAeF0,
+                                                 bool benchOverride,
+                                                 uint16_t minVbatMv,
+                                                 const SpsProgressFn &progressFn) {
+  SpsProgramResult res{};
+  PauseGuard68k pauseGuard(pause68kBusFn);
+
+  if (progressFn) progressFn(8, "Checking Key & Part Number...");
+  LiveEcuSpsInfo live{};
+  if (!gatherLiveEcuSpsInfo(target, isotp, live)) {
+    res.message = formatMechanicModuleTitle(target.tag, false) + " did not respond — check ignition key is ON.";
+    return res;
+  }
+
+  const CrossFlashVerdict shield = evaluateIbusModuleCrossFlashShield(target.tag, cal.target_app_pn, live);
+  if (!shield.allowed) {
+    res.blocked_guard = true;
+    res.message       = shield.reason;
+    return res;
+  }
+
+  if (!cal.ready || cal.loader_payload.empty() || cal.app_payload.empty()) {
+    res.message = cal.error.empty() ? "Module software package is not ready." : cal.error;
+    return res;
+  }
+
+  if (progressFn) progressFn(28, "Loading Update Into Dongle Memory (0%)...");
+  std::vector<uint8_t> gdj2;
+  std::string buildErr;
+  if (!buildIbusGbfGdj2Image(target.tx_id, chunkBytes, target.default_algo, altAlgo, postAeF0,
+                             cal.loader_payload.data(), cal.loader_payload.size(),
+                             cal.app_payload.data(), cal.app_payload.size(),
+                             benchOverride, minVbatMv,
+                             gdj2, res.staged_crc32, res.staged_sha256, &buildErr)) {
+    res.blocked_guard = (buildErr.find("BLOCKED") != std::string::npos);
+    res.message       = buildErr.empty() ? "Failed building dongle stage image." : buildErr;
+    return res;
+  }
+
+  if (!blkxExecFn) {
+    res.message = "No dongle stage-to-flash hardware executor attached.";
+    return res;
+  }
+  std::string execErr;
+  if (!blkxExecFn(GD_BLKX_JOB_IBUS_GBF_FLASH, gdj2.data(), static_cast<uint32_t>(gdj2.size()),
+                  res.staged_crc32, res.staged_sha256, execErr)) {
+    res.message = execErr.empty() ? "Module software update failed." : execErr;
+    return res;
+  }
+
+  if (progressFn) progressFn(96, "Clearing Neighbor Fault Codes & Finishing...");
   if (sweepUCodesFn) sweepUCodesFn();
   if (progressFn) progressFn(100, "Programming Complete");
 
@@ -1771,7 +1871,7 @@ bool runHostBlkxStageJobV2(const CobsRpcExchangeFn &rpc,
     std::vector<uint8_t> rsp;
     if (!rpc(GD_CMD_BLKX_HELLO, &hreq, sizeof(hreq), rspCmd, rsp, 1500U) ||
         rspCmd != GD_RSP_BLKX_HELLO || rsp.size() < sizeof(GdBlkxHelloRsp)) {
-      outStats.error = "GunkDong did not respond to BLKX v2 HELLO (upgrade C6 firmware to v2.4.8+).";
+      outStats.error = "GunkDong did not respond to BLKX v2 HELLO (upgrade C6 firmware to v3.0.0+).";
       return false;
     }
     GdBlkxHelloRsp hr{};
@@ -1868,8 +1968,11 @@ bool runHostBlkxStageJobV2(const CobsRpcExchangeFn &rpc,
     if (needAck) {
       inWin = 0U;
       if (progressFn) {
+        const int stagePct = static_cast<int>((static_cast<uint64_t>(offset) * 100ULL) / gdj2Len);
         const int pct = 32 + static_cast<int>((static_cast<uint64_t>(offset) * 18ULL) / gdj2Len);
-        progressFn(pct, "3/6 STAGING 181KB TO C6 blkx_stage...");
+        char sline[72];
+        std::snprintf(sline, sizeof(sline), "Loading Update Into Dongle Memory (%d%%)...", stagePct);
+        progressFn(pct, sline);
       }
     }
   }
@@ -1948,7 +2051,7 @@ bool runHostBlkxStageJobV2(const CobsRpcExchangeFn &rpc,
       if (se.step != lastSolvedStep) {
         lastSolvedStep = se.step;
         ++outStats.seeds_solved;
-        if (progressFn) progressFn(54, "4/6 BOOT $27 UNLOCKED...");
+        if (progressFn) progressFn(54, "Unlocking Module Security...");
       }
     }
 
@@ -1998,22 +2101,21 @@ bool runHostBlkxStageJobV2(const CobsRpcExchangeFn &rpc,
       }
       lastSolvedStep = jr.step;
       ++outStats.seeds_solved;
-      if (progressFn) progressFn(54, "4/6 BOOT $27 UNLOCKED...");
+      if (progressFn) progressFn(54, "Unlocking Module Security...");
       continue;
     }
 
     if (jr.state == GD_BLKX_JS_RUNNING && progressFn && rsp.size() >= sizeof(GdBlkxJobRsp)) {
-      if (jr.total_bytes32 > 0U) {
+      if (std::strcmp(jr.msg, "sec_delay_0x37_10s5") == 0) {
+        progressFn(53, "Security Wait Timer — Keep Key ON (10s)...");
+      } else if (jr.total_bytes32 > 0U) {
         const int pct = 56 + static_cast<int>((static_cast<uint64_t>(jr.progress_bytes32) * 38ULL) / jr.total_bytes32);
-        char sline[64];
-        if (jr.progress_bytes32 <= CIM_MOD749_LOADER_SIZE_BYTES) {
-          std::snprintf(sline, sizeof(sline), "5/6 ERASING 0x0D0000...");
-        } else {
-          const uint32_t appPct = static_cast<uint32_t>(
-              (static_cast<uint64_t>(jr.progress_bytes32 - CIM_MOD749_LOADER_SIZE_BYTES) * 100ULL) /
-              std::max<uint32_t>(1U, jr.total_bytes32 - CIM_MOD749_LOADER_SIZE_BYTES));
-          std::snprintf(sline, sizeof(sline), "6/6 FLASHING %lu%%...", static_cast<unsigned long>(appPct));
-        }
+        const uint32_t appPct = static_cast<uint32_t>(
+            (static_cast<uint64_t>(jr.progress_bytes32) * 100ULL) / std::max<uint32_t>(1U, jr.total_bytes32));
+        char sline[80];
+        std::snprintf(sline, sizeof(sline),
+                      "Writing Module Software — Do Not Turn Key Off (%lu%%)...",
+                      static_cast<unsigned long>(std::min<uint32_t>(100U, appPct)));
         progressFn(std::min(95, pct), sline);
       }
     }
@@ -2219,9 +2321,7 @@ void GunkVirtualTisEngine::handleFramedCommand(uint8_t cmd, const uint8_t *paylo
     if (std::strcmp(t->tag, "03_CIM") == 0) {
       shield = evaluateCimCrossFlashShield(info);
     } else {
-      shield.allowed   = info.online;
-      shield.target_pn = info.sw_pn;
-      shield.reason    = info.online ? "ECU online." : "ECU offline.";
+      shield = evaluateIbusModuleCrossFlashShield(t->tag, info.sw_pn, info);
     }
 
     // Payload: [u8 allowed, u16 year_be, u32 hw_be, u32 sw_be, u32 target_pn_be, char vin[17], reason...]
@@ -2264,9 +2364,27 @@ void GunkVirtualTisEngine::handleFramedCommand(uint8_t cmd, const uint8_t *paylo
       return;
     }
 
-    const SpsProgramResult pr = executeOfflineSpsCimProgram(
-        m_isotp, m_sleep, m_saveBackup, m_blkxExec, m_pauseVm, m_sweepUCodes,
-        cal, benchOverride, 10700U, nullptr, m_keySolver);
+    SpsProgramResult pr{};
+    if (std::strcmp(tag, "03_CIM") == 0) {
+      pr = executeOfflineSpsCimProgram(
+          m_isotp, m_sleep, m_saveBackup, m_blkxExec, m_pauseVm, m_sweepUCodes,
+          cal, benchOverride, 10700U, nullptr, m_keySolver);
+    } else {
+      const SpsTargetDef *t = findSaab93SpsTarget(tag, 1U, 0U);
+      if (!t) {
+        const char *err = "UNKNOWN_SPS_TARGET";
+        queueFramedResponse(VTIS_RSP_ERROR, reinterpret_cast<const uint8_t *>(err),
+                            static_cast<uint16_t>(std::strlen(err)));
+        return;
+      }
+      const uint16_t chunkB = (std::strcmp(tag, "16_ACC") == 0 || std::strcmp(tag, "08_MIU") == 0) ? 512U : 240U;
+      const uint16_t altAlg = (std::strcmp(tag, "04_UEC") == 0) ? 0x034FU
+                            : ((std::strcmp(tag, "05_REC") == 0) ? 0x0349U : 0U);
+      const bool postAe     = (std::strcmp(tag, "04_UEC") == 0 || std::strcmp(tag, "05_REC") == 0);
+      pr = executeOfflineSpsIbusGbfProgram(
+          *t, m_isotp, m_blkxExec, m_pauseVm, m_sweepUCodes,
+          cal, chunkB, altAlg, postAe, benchOverride, 10700U, nullptr);
+    }
 
     std::vector<uint8_t> out(2U + pr.message.size());
     out[0] = pr.ok ? 1U : 0U;
@@ -2281,6 +2399,438 @@ void GunkVirtualTisEngine::handleFramedCommand(uint8_t cmd, const uint8_t *paylo
   const char *unknown = "UNKNOWN_VTIS_CMD";
   queueFramedResponse(VTIS_RSP_ERROR, reinterpret_cast<const uint8_t *>(unknown),
                       static_cast<uint16_t>(std::strlen(unknown)));
+}
+
+// ============================================================================
+// 6. v3.0.0 Mechanic Language, Non-CIM GBF BLKX Builder, MIU Guard & Forensic SRS
+// ============================================================================
+std::string formatMechanicModuleTitle(const char *tag, bool techHexView) {
+  if (!tag || !tag[0]) return "Vehicle Module";
+  struct ModNameRow { const char *tag; const char *plain; const char *hexSuffix; };
+  static const ModNameRow kRows[] = {
+    { "03_CIM", "Steering Lock & Keys (CIM)",   " [P-Bus 0x245]" },
+    { "04_UEC", "Front Fusebox & Lights (UEC)", " [I-Bus 0x24F]" },
+    { "05_REC", "Rear Fusebox & Lights (REC)",  " [I-Bus 0x249]" },
+    { "16_ACC", "Climate & Heated Seats (ACC)", " [I-Bus 0x245]" },
+    { "06_BCM", "Body & Locks (BCM)",           " [I-Bus 0x242]" },
+    { "09_BCM", "Body & Locks (BCM)",           " [I-Bus 0x242]" },
+    { "08_MIU", "Gauge Cluster (MIU)",          " [I-Bus 0x246]" },
+    { "11_MIU", "Gauge Cluster (MIU)",          " [I-Bus 0x246]" },
+    { "17_DDM", "Driver Door Control (DDM)",    " [I-Bus 0x243]" },
+    { "18_PDM", "Passenger Door Control (PDM)", " [I-Bus 0x248]" },
+    { "DOORS",  "Driver & Passenger Doors",     " [I-Bus 0x243/0x248]" },
+    { "01_ECM", "Engine Computer (ECM)",        " [P-Bus 0x7E0]" },
+    { "02_TCM", "Transmission (TCM)",           " [P-Bus 0x7E1]" },
+    { "06_ESP", "Traction & Brakes (ESP)",      " [P-Bus 0x243]" },
+    { "09_ESP", "Traction & Brakes (ESP)",      " [P-Bus 0x243]" },
+    { "12_SDM", "Airbag & Seatbelt SRS",        " [I-Bus 0x250]" },
+    { "10_ICM", "Radio & Display (ICM)",        " [I-Bus 0x247]" },
+  };
+  for (const auto &r : kRows) {
+    if (std::strcmp(tag, r.tag) == 0) {
+      return techHexView ? (std::string(r.plain) + r.hexSuffix) : std::string(r.plain);
+    }
+  }
+  return std::string(tag);
+}
+
+bool parseGmRegTableGbf(const uint8_t *gbf, size_t gbfLen, ParsedGmRegTableGbf &outParsed) {
+  outParsed = {};
+  if (!gbf || gbfLen < 20U) {
+    outParsed.error = "GBF buffer is shorter than 20-byte minimum header.";
+    return false;
+  }
+  const uint8_t nReg = gbf[11];
+  if (nReg == 0U || nReg > 32U) {
+    outParsed.error = "Invalid GM_GBF_REG_TABLE region count.";
+    return false;
+  }
+  const uint32_t hdrLen = 12UL + static_cast<uint32_t>(nReg) * 8UL;
+  if (gbfLen <= hdrLen) {
+    outParsed.error = "GBF buffer truncated inside region table header.";
+    return false;
+  }
+  uint32_t sumLen = 0UL;
+  outParsed.regions.reserve(nReg);
+  for (uint8_t r = 0U; r < nReg; ++r) {
+    GmRegTableRegion reg{};
+    reg.addr = rdBe32(&gbf[12U + r * 8U]);
+    reg.len  = rdBe32(&gbf[16U + r * 8U]);
+    if (reg.len == 0UL || reg.len > (gbfLen - hdrLen)) {
+      outParsed.error = "Invalid zero or oversized region length in GBF table.";
+      return false;
+    }
+    sumLen += reg.len;
+    outParsed.regions.push_back(reg);
+  }
+  const uint32_t payLen = static_cast<uint32_t>(gbfLen) - hdrLen;
+  // GM v0x21 GBF files pad the final transfer block with 0xFF (up to 2048 B) so payLen >= sumLen.
+  if (sumLen == 0UL || sumLen > payLen || (payLen - sumLen) > 2048UL) {
+    outParsed.error = "GBF region table sum is outside valid GM block-padded payload bounds.";
+    return false;
+  }
+  outParsed.valid          = true;
+  outParsed.n_reg          = nReg;
+  outParsed.hdr_len        = hdrLen;
+  outParsed.payload_len    = payLen;
+  outParsed.total_unpadded = sumLen;
+  return true;
+}
+
+bool isAllowedMiuWriteDid3B(uint8_t did) {
+  // Hard-block odometer / mileage / VIN / immobilizer DIDs on 08_MIU (0x246)
+  if (did == 0x4AU || did == 0x90U || did == 0x91U || did == 0xE0U || did == 0xE1U || did == 0xFEU) {
+    return false;
+  }
+  return true;
+}
+
+bool verifyMiuOdometerWriteProtection(const ParsedGmRegTableGbf &parsed, std::string *outErr) {
+  if (!parsed.valid) {
+    if (outErr) *outErr = "Invalid MIU GBF region table.";
+    return false;
+  }
+  for (const auto &reg : parsed.regions) {
+    const uint64_t start = reg.addr;
+    const uint64_t end   = static_cast<uint64_t>(reg.addr) + reg.len;
+    // MC9S12DG128 / DG256 MIU internal registers, RAM, and 2 KB/4 KB odometer/immobilizer EEPROM
+    // sit at 0x000000..0x003FFF, while primary HCS12 bootloaders sit at 0x00F000..0x00FFFF and 0x3FF000..0x3FFFFF.
+    // Valid MIU application flash regions live at unbanked 0x004000..0x007FFF, 0x00C000..0x00EFFF,
+    // and banked PPAGE 0x308000..0x3FEFFF.
+    const bool hitsOdoEeprom  = (start < 0x004000ULL);
+    const bool hitsUnbankBoot = (start < 0x010000ULL && end > 0x00F000ULL);
+    const bool hitsBankBoot   = (end > 0x3FF000ULL);
+    if (hitsOdoEeprom || hitsUnbankBoot || hitsBankBoot) {
+      if (outErr) {
+        *outErr = "BLOCKED: Gauge Cluster (MIU) odometer EEPROM & boot regions are write-protected.";
+      }
+      return false;
+    }
+  }
+  return true;
+}
+
+CrossFlashVerdict evaluateIbusModuleCrossFlashShield(const char *targetTag,
+                                                     uint32_t expectedAppPn,
+                                                     const LiveEcuSpsInfo &liveInfo) {
+  CrossFlashVerdict v{};
+  v.target_pn = expectedAppPn;
+  if (!targetTag || !targetTag[0]) {
+    v.reason = "Missing target module identifier.";
+    return v;
+  }
+  if (std::strcmp(targetTag, "03_CIM") == 0) {
+    return evaluateCimCrossFlashShield(liveInfo);
+  }
+  if (!liveInfo.online) {
+    v.reason = formatMechanicModuleTitle(targetTag, false) + " did not respond — check ignition key is ON.";
+    return v;
+  }
+
+  struct KnownIbusFamily {
+    const char *tag;
+    uint32_t    allowedPns[8];
+  };
+  static const KnownIbusFamily kFamilies[] = {
+    { "04_UEC", { 12783250UL, 12798092UL, 12762247UL, 12771438UL, 12799145UL, 0, 0, 0 } },
+    { "05_REC", { 12772126UL, 12802267UL, 12762250UL, 12758450UL, 12781982UL, 0, 0, 0 } },
+    { "16_ACC", { 12758248UL, 12772896UL, 12794630UL, 12765115UL, 12780212UL, 12804462UL, 0, 0 } },
+    { "06_BCM", { 12779986UL, 12779987UL, 12798235UL, 12769702UL, 12759876UL, 12771036UL, 12784122UL, 12803121UL } },
+    { "08_MIU", { 12763132UL, 12784999UL, 12806076UL, 12758905UL, 12769508UL, 12778290UL, 12802590UL, 0 } },
+    { "17_DDM", { 12805707UL, 12798800UL, 12777211UL, 12757913UL, 12765421UL, 12798490UL, 0, 0 } },
+    { "18_PDM", { 12758528UL, 12798800UL, 12777212UL, 12757914UL, 12765422UL, 12798490UL, 0, 0 } },
+  };
+
+  const uint32_t livePns[4] = { liveInfo.hw_pn, liveInfo.sw_pn, liveInfo.cal_pn, liveInfo.base_pn };
+  bool anyNonZero = false;
+  for (uint32_t p : livePns) if (p != 0UL) anyNonZero = true;
+
+  for (const auto &fam : kFamilies) {
+    if (std::strcmp(targetTag, fam.tag) == 0) {
+      if (!anyNonZero) {
+        v.reason = "BLOCKED: Could not verify live hardware part number before flashing.";
+        return v;
+      }
+      for (uint32_t lp : livePns) {
+        if (lp == 0UL) continue;
+        if (lp == expectedAppPn) {
+          v.allowed = true;
+          v.reason  = "Verified matching hardware family for " + formatMechanicModuleTitle(targetTag, false) + ".";
+          return v;
+        }
+        for (uint32_t ap : fam.allowedPns) {
+          if (ap != 0UL && lp == ap) {
+            // Extra year/generation guard for 16_ACC: 2003-2006 12758248CA vs 2007+ 12772896AA
+            if (std::strcmp(targetTag, "16_ACC") == 0 && expectedAppPn == 12758248UL && lp == 12772896UL) {
+              v.reason = "BLOCKED: 2007+ Climate Unit (12772896) cannot be cross-flashed with 2003-2006 12758248 software.";
+              return v;
+            }
+            if (std::strcmp(targetTag, "16_ACC") == 0 && expectedAppPn == 12772896UL && lp == 12758248UL) {
+              v.reason = "BLOCKED: 2003-2006 Climate Unit (12758248) cannot be cross-flashed with 2007+ 12772896 software.";
+              return v;
+            }
+            v.allowed = true;
+            v.reason  = "Verified matching hardware family for " + formatMechanicModuleTitle(targetTag, false) + ".";
+            return v;
+          }
+        }
+      }
+      v.reason = "BLOCKED: Incompatible hardware part number detected on " + formatMechanicModuleTitle(targetTag, false) + ".";
+      return v;
+    }
+  }
+
+  v.reason = "BLOCKED: Unrecognized module family for software programming.";
+  return v;
+}
+
+bool buildIbusGbfGdj2Image(uint16_t txId,
+                           uint16_t chunkBytes,
+                           uint16_t primaryAlgo,
+                           uint16_t altAlgo,
+                           bool postAeF0,
+                           const uint8_t *drvGbf,
+                           size_t drvGbfLen,
+                           const uint8_t *appGbf,
+                           size_t appGbfLen,
+                           bool benchOverride,
+                           uint16_t minVbatMv,
+                           std::vector<uint8_t> &outGdj2,
+                           uint32_t &outCrc32,
+                           uint8_t outSha256[32],
+                           std::string *outErr) {
+  outGdj2.clear();
+  outCrc32 = 0U;
+  std::memset(outSha256, 0, 32U);
+
+  if (gunkdong_is_sdm_airbag_tx_id(txId)) {
+    if (outErr) *outErr = "SAFETY INTERLOCK: Programming is permanently disabled on Airbag & Seatbelt SRS.";
+    return false;
+  }
+  if (chunkBytes < 32U || chunkBytes > 1024U) {
+    if (outErr) *outErr = "Invalid I-Bus GBF transfer block size.";
+    return false;
+  }
+
+  ParsedGmRegTableGbf drvParsed{}, appParsed{};
+  if (!parseGmRegTableGbf(drvGbf, drvGbfLen, drvParsed)) {
+    if (outErr) *outErr = "Loader GBF error: " + drvParsed.error;
+    return false;
+  }
+  if (!parseGmRegTableGbf(appGbf, appGbfLen, appParsed)) {
+    if (outErr) *outErr = "Application GBF error: " + appParsed.error;
+    return false;
+  }
+  if (txId == 0x246U && !verifyMiuOdometerWriteProtection(appParsed, outErr)) {
+    return false;
+  }
+
+  const uint16_t rxId = static_cast<uint16_t>(txId + 0x400U);
+  PortableGdj2Builder jb;
+  jb.begin(/*bus=*/1U, txId, rxId, /*funcId=*/0x101U,
+           /*tpMs=*/2000U, /*abortSettleMs=*/80U,
+           static_cast<uint8_t>(GDJ_HF_RESTORE_ON_FAIL | (benchOverride ? GDJ_HF_BENCH_OVERRIDE : 0U)),
+           minVbatMv, 0x00U);
+
+  const uint32_t offDrvPay = jb.addBlob(drvGbf + drvParsed.hdr_len, drvParsed.payload_len);
+  const uint32_t offAppPay = jb.addBlob(appGbf + appParsed.hdr_len, appParsed.payload_len);
+
+  jb.opHvwu(160U, 160U);
+  const uint8_t sf3E[1] = { 0x3EU };
+  const uint8_t sf28[1] = { 0x28U };
+  jb.opFuncSf(sf3E, 1U);
+  jb.opDrain(30U);
+  jb.opFuncSf(sf28, 1U);
+  jb.opDrain(80U);
+
+  // Physical $A5 01 -> 0xE5 -> physical [02 A5 03] (tolerated if module is already in boot mode)
+  const uint8_t a501[2] = { 0xA5U, 0x01U };
+  const uint8_t a503[2] = { 0xA5U, 0x03U };
+  jb.opIsotp(GDJ_IF_ALLOW_FAIL, 0xE5U, 1500U, 3000UL, a501, 2U);
+  jb.opIsotp(static_cast<uint8_t>(GDJ_IF_SEND_ONLY | GDJ_IF_ALLOW_FAIL), 0U, 100U, 100UL, a503, 2U);
+  jb.opDrain(350U);
+
+  jb.opTp(true);
+  jb.opSec27(0x01U, (primaryAlgo != 0U) ? primaryAlgo : 0xFF00U, 0U, altAlgo);
+
+  // Autonomous Commit Point: all $27 keys unlocked; C6 finishes flash on +12V even if USB/BLE drops!
+  jb.opCommitPoint();
+
+  // 1. RAM Flash Driver GBF: $34 -> Packet #1 ($36 80 0x00000000 <hdr>) -> $36 80 <wireOff> 0xFF-padded blocks
+  uint8_t r34Drv[6] = { 0x34U, 0x00U, 0, 0, 0, 0 };
+  wrBe32(&r34Drv[2], drvParsed.total_unpadded);
+  jb.opIsotp(0U, 0x74U, 2500U, 20000UL, r34Drv, 6U);
+
+  std::vector<uint8_t> drvHdrPdu(6U + drvParsed.hdr_len, 0U);
+  drvHdrPdu[0] = 0x36U;
+  drvHdrPdu[1] = 0x80U;
+  wrBe32(&drvHdrPdu[2], 0UL);
+  std::memcpy(&drvHdrPdu[6], drvGbf, drvParsed.hdr_len);
+  jb.opIsotp(0U, 0x76U, 2500U, 12000UL, drvHdrPdu.data(), static_cast<uint16_t>(drvHdrPdu.size()));
+
+  jb.opUpload32GbfStream(0x80U, chunkBytes, drvParsed.hdr_len, offDrvPay, drvParsed.payload_len,
+                         0x76U, 3000U, 15000UL);
+  jb.opDrain(250U);
+
+  // 2. Application GBF: $34 (45s multi-0x78 erase) -> Packet #1 -> $36 80 <wireOff> 0xFF-padded blocks
+  uint8_t r34App[6] = { 0x34U, 0x00U, 0, 0, 0, 0 };
+  wrBe32(&r34App[2], appParsed.total_unpadded);
+  jb.opIsotp(0U, 0x74U, 3000U, 45000UL, r34App, 6U);
+
+  std::vector<uint8_t> appHdrPdu(6U + appParsed.hdr_len, 0U);
+  appHdrPdu[0] = 0x36U;
+  appHdrPdu[1] = 0x80U;
+  wrBe32(&appHdrPdu[2], 0UL);
+  std::memcpy(&appHdrPdu[6], appGbf, appParsed.hdr_len);
+  jb.opIsotp(0U, 0x76U, 3000U, 15000UL, appHdrPdu.data(), static_cast<uint16_t>(appHdrPdu.size()));
+
+  jb.opUpload32GbfStream(0x80U, chunkBytes, appParsed.hdr_len, offAppPay, appParsed.payload_len,
+                         0x76U, 4500U, 18000UL);
+
+  // 3. Stage-C $A2 == 0xE2 0x00 verification + optional NEC 78K0 $AE F0 + 33.3k $20 restore
+  jb.opVerifyA2(1500U, 5000UL);
+  if (postAeF0) {
+    const uint8_t aeF0[2] = { 0xAEU, 0xF0U };
+    jb.opIsotp(GDJ_IF_ALLOW_FAIL, 0xEEU, 1200U, 3000UL, aeF0, 2U);
+  }
+  jb.opRestore(60U);
+
+  jb.finish(outGdj2);
+  outCrc32 = crc32Ieee(outGdj2.data(), outGdj2.size());
+  sha256Compute(outGdj2.data(), outGdj2.size(), outSha256);
+  return true;
+}
+
+const SdmSquibSpec *getSaab93SdmSquibSpecs(size_t &outCount) {
+  static const SdmSquibSpec kSpecs[10] = {
+    { 0U, 0x0021U, 0x2501U, "Driver Wheel Airbag Stage 1",   "Check steering wheel clockspring ribbon" },
+    { 1U, 0x0022U, 0x2502U, "Driver Wheel Airbag Stage 2",   "Check steering wheel clockspring ribbon" },
+    { 2U, 0x0023U, 0x2503U, "Passenger Dash Airbag Stage 1", "Check glovebox top yellow airbag plug" },
+    { 3U, 0x0024U, 0x2504U, "Passenger Dash Airbag Stage 2", "Check glovebox top yellow airbag plug" },
+    { 4U, 0x0025U, 0x2505U, "Driver Seat Side Airbag",       "Check yellow plug under driver seat" },
+    { 5U, 0x0026U, 0x2506U, "Passenger Seat Side Airbag",    "Check yellow plug under passenger seat" },
+    { 6U, 0x0027U, 0x2507U, "Left Roof Curtain Airbag",      "Check left C-pillar headliner plug" },
+    { 7U, 0x0028U, 0x2508U, "Right Roof Curtain Airbag",     "Check right C-pillar headliner plug" },
+    { 8U, 0x0029U, 0x2509U, "Driver Seatbelt Pretensioner",  "Check yellow plug under driver seat" },
+    { 9U, 0x002AU, 0x250AU, "Pass. Seatbelt Pretensioner",   "Check yellow plug under passenger seat" },
+  };
+  outCount = 10U;
+  return kSpecs;
+}
+
+SdmLoopState classifySdmLoopRawByte(uint8_t rawByte, bool gotResponse, float &outOhms) {
+  outOhms = 0.0f;
+  if (!gotResponse || rawByte == 0x00U || rawByte == 0xFFU) {
+    return SdmLoopState::NOT_EQUIPPED;
+  }
+  if (rawByte >= 0xFBU) {
+    outOhms = 25.5f;
+    return SdmLoopState::OPEN_CIRCUIT;
+  }
+  outOhms = static_cast<float>(rawByte) * 0.1f;
+  if (outOhms > 4.5f) return SdmLoopState::OPEN_CIRCUIT;
+  if (outOhms < 1.3f) return SdmLoopState::SHORTED_WIRE;
+  if (outOhms >= 1.8f && outOhms <= 3.6f) return SdmLoopState::GOOD;
+  return SdmLoopState::MARGINAL;
+}
+
+std::string formatSdmLoopValueText(SdmLoopState state, float ohms, const char *locationHint) {
+  if (state == SdmLoopState::NOT_EQUIPPED) {
+    return "Not Equipped";
+  }
+  char buf[160];
+  if (state == SdmLoopState::GOOD) {
+    std::snprintf(buf, sizeof(buf), "%.1f \xCE\xA9  [GOOD]", static_cast<double>(ohms));
+  } else if (state == SdmLoopState::OPEN_CIRCUIT) {
+    if (locationHint && locationHint[0]) {
+      std::snprintf(buf, sizeof(buf), "%.1f \xCE\xA9  [OPEN \xE2\x80\x94 %s]",
+                    static_cast<double>(ohms), locationHint);
+    } else {
+      std::snprintf(buf, sizeof(buf), "%.1f \xCE\xA9  [OPEN \xE2\x80\x94 CHECK PLUG / CLOCKSPRING]",
+                    static_cast<double>(ohms));
+    }
+  } else if (state == SdmLoopState::SHORTED_WIRE) {
+    std::snprintf(buf, sizeof(buf), "%.1f \xCE\xA9  [SHORTED WIRE]", static_cast<double>(ohms));
+  } else {
+    std::snprintf(buf, sizeof(buf), "%.1f \xCE\xA9  [MARGINAL PLUG]", static_cast<double>(ohms));
+  }
+  return std::string(buf);
+}
+
+const char *describeSaab93SdmDtcPlain(uint16_t rawDtc16, uint8_t symptomByte) {
+  (void)symptomByte;
+  switch (rawDtc16) {
+    case 0x8012U: case 0x8013U: case 0x8016U: case 0x8017U: case 0x8022U:
+      return "Driver Wheel Airbag — Check Clockspring Ribbon";
+    case 0x8014U: case 0x8015U: case 0x8019U: case 0x8020U:
+      return "Passenger Dash Airbag — Check Glovebox Plug";
+    case 0x8026U: case 0x8028U: case 0x8057U:
+      return "Driver Seat Side Airbag — Check Yellow Under-Seat Plug";
+    case 0x8029U: case 0x8030U: case 0x8058U:
+      return "Pass. Seat Side Airbag — Check Yellow Under-Seat Plug";
+    case 0x8040U: case 0x8041U:
+      return "Left Roof Curtain Airbag — Check C-Pillar Plug";
+    case 0x8042U: case 0x8043U:
+      return "Right Roof Curtain Airbag — Check C-Pillar Plug";
+    case 0x8064U: case 0x8065U: case 0x8073U:
+      return "Driver Seatbelt Pretensioner — Check Yellow Under-Seat Plug";
+    case 0x8066U: case 0x8067U: case 0x8074U:
+      return "Pass. Seatbelt Pretensioner — Check Yellow Under-Seat Plug";
+    case 0x8051U: case 0x8052U: case 0x8053U:
+      return "Crash Deployment Recorded — Replace SRS Module";
+    case 0x8081U: case 0x8092U:
+      return "Passenger Seat Sensor — Check Under-Seat Mat Plug";
+    case 0x9000U:
+      return "Airbag Module Internal Hardware Fault";
+    default:
+      if ((rawDtc16 & 0xFF00U) == 0xE100U || (rawDtc16 >= 0xC100U && rawDtc16 <= 0xC15FU)) {
+        return "Temporary Bus Communication Loss (Low Battery / Key Cycle)";
+      }
+      return "Airbag / Seatbelt Circuit Fault — Check Wiring & Plugs";
+  }
+}
+
+bool sendSdmClearRequestGmw3110(uint16_t sdmTxId,
+                                const IsotpTransceiveFn &isotp,
+                                bool &outUsed04,
+                                bool &outUsed14) {
+  outUsed04 = false;
+  outUsed14 = false;
+  if (!isotp || !gunkdong_is_sdm_airbag_tx_id(sdmTxId)) return false;
+
+  const uint16_t sdmRxId = static_cast<uint16_t>(sdmTxId + 0x400U);
+  std::vector<uint8_t> rx;
+  uint8_t nrc = 0U;
+
+  // 1. Primary GMLAN GMW3110 ClearDiagnosticInformation = Service $04 ([04] -> 0x44)
+  const uint8_t req04[1] = { 0x04U };
+  static_assert(gunkdong_is_safe_sdm_sid(0x04U), "$04 must pass SDM interlock");
+  if (isotp(1U, sdmTxId, sdmRxId, req04, 1U, rx, &nrc, 900U) && !rx.empty() && rx[0] == 0x44U) {
+    outUsed04 = true;
+    return true;
+  }
+
+  const uint8_t effNrc = (rx.size() >= 3U && rx[0] == 0x7FU && rx[1] == 0x04U) ? rx[2] : nrc;
+  // 2. Fall back to $14 ONLY if module explicitly replies 7F 04 11 (serviceNotSupported)
+  if (effNrc == 0x11U) {
+    static_assert(gunkdong_is_safe_sdm_sid(0x14U), "$14 must pass SDM interlock");
+    const uint8_t req14a[3] = { 0x14U, 0xFFU, 0x00U };
+    if (isotp(1U, sdmTxId, sdmRxId, req14a, 3U, rx, &nrc, 900U) && !rx.empty() && rx[0] == 0x54U) {
+      outUsed14 = true;
+      return true;
+    }
+    const uint8_t req14b[4] = { 0x14U, 0xFFU, 0xFFU, 0xFFU };
+    if (isotp(1U, sdmTxId, sdmRxId, req14b, 4U, rx, &nrc, 900U) && !rx.empty() && rx[0] == 0x54U) {
+      outUsed14 = true;
+      return true;
+    }
+    const uint8_t req14c[1] = { 0x14U };
+    if (isotp(1U, sdmTxId, sdmRxId, req14c, 1U, rx, &nrc, 900U) && !rx.empty() && rx[0] == 0x54U) {
+      outUsed14 = true;
+      return true;
+    }
+  }
+  return false;
 }
 
 #if defined(_WIN32)

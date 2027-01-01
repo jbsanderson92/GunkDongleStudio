@@ -38,6 +38,12 @@
 #define SUITE_ACTIVE_EDITION    SUITE_EDITION_93NG_BLS
 #endif
 
+#define SUITE_VERSION_MAJOR         3
+#define SUITE_VERSION_MINOR         0
+#define SUITE_VERSION_PATCH         0
+#define SUITE_VERSION_STR_A         "3.0.0"
+#define SUITE_VERSION_STR_W        L"3.0.0"
+
 #define SUITE_GUNKSPS_FULL_TITLE_A  "GunkSPS (Gunk Standalone Programming System)"
 #define SUITE_GUNKSPS_FULL_TITLE_W L"GunkSPS (Gunk Standalone Programming System)"
 

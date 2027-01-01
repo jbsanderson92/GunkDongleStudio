@@ -102,7 +102,7 @@ inline bool canClearSdmNonCrashDtcs(uint16_t rpm,
     if (outReason) *outReason = L"BLOCKED: Turn Ignition to ON (RPM == 0) before clearing SRS light.";
     return false;
   }
-  if (outReason) *outReason = L"Safe to clear latched non-crash SRS light ($14 + $A9 81 re-verify).";
+  if (outReason) *outReason = L"Ready to reset non-crash Airbag Light (Key ON, Engine OFF).";
   return true;
 }
 
@@ -237,7 +237,7 @@ private:
   bool                       m_collapseSpsFlasher = true;
   bool                       m_collapseGunkSps    = false;
   gunk_vtis::GunkSpsCalMode  m_gunkSpsMode        = gunk_vtis::GunkSpsCalMode::GUNK_ENHANCED;
-  std::wstring               m_gunkSpsInfoLine    = L"Click [Gather Live $1A Info] to query VIN, HW/SW IDs & Cross-Flash Shield.";
+  std::wstring               m_gunkSpsInfoLine    = L"Click [Scan Connected Car Modules] to check VIN, part numbers & compatibility.";
 
   std::wstring               m_scannedVin         = L"\u2014";
   uint32_t                   m_onlineEcuCount     = 0;
@@ -251,7 +251,7 @@ private:
   uint16_t                   m_sdmActiveTx        = 0x250U;
   std::wstring               m_sdmHwSwInfo        = L"Not read yet \u2014 click [Read SDM Squib Ohms & SRS DTCs]";
   std::wstring               m_sdmBuckleStatus    = L"Driver Buckle: \u2014   \u2022   Pass. Buckle: \u2014   \u2022   PPS Occupant: \u2014";
-  std::wstring               m_sdmBannerNote      = L"Wakes 33.3k I-Bus (12V HVWU), reads SDM 0x250 $1A ID, $A9 81 DTCs & live squib resistances (\u03A9).";
+  std::wstring               m_sdmBannerNote      = L"Scans Airbag & Seatbelt SRS faults, reads live igniter loop resistances (\u03A9), and resets the Airbag Light.";
   bool                       m_sdmCrashB0051      = false;
   std::vector<SdmSquibChannel> m_sdmSquibs;
   std::vector<DtcEntry>      m_sdmDtcs;

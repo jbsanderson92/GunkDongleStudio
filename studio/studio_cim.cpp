@@ -924,8 +924,8 @@ bool CimSuiteController::readLive93Lc66InWorker(bool autoGoldenSave, std::wstrin
   {
     GunkHelloInfoRsp hChk{};
     GunkDongTelemetryRsp tChk{};
-    if (m_session->pollTelemetry(&hChk, &tChk) && tChk.active_mode == GD_PROTO_COBS_BLE) {
-      outMsg = L"WIRED USB-C CABLE REQUIRED FOR 93LC66A EEPROM ACCESS \u2014 Bluetooth is for Diagnostics, Gauges & <1s Option Toggles only.";
+    if (m_session->pollTelemetry(&hChk, &tChk) && tChk.active_mode == GD_PROTO_COBS_BLE && !m_session->supportsBlkxStageV2()) {
+      outMsg = L"Update GunkDong firmware to v3.0.0+ for wireless Key & Immobilizer Backup.";
       return false;
     }
   }
@@ -1299,8 +1299,8 @@ bool CimSuiteController::writeLive93Lc66InWorker(const uint8_t targetRaw512[512]
   {
     GunkHelloInfoRsp hChk{};
     GunkDongTelemetryRsp tChk{};
-    if (m_session && m_session->pollTelemetry(&hChk, &tChk) && tChk.active_mode == GD_PROTO_COBS_BLE) {
-      outMsg = L"WIRED USB-C CABLE REQUIRED FOR FLASHING / 93LC66A WRITES \u2014 Bluetooth is for Diagnostics, Gauges & <1s Option Toggles only.";
+    if (m_session && m_session->pollTelemetry(&hChk, &tChk) && tChk.active_mode == GD_PROTO_COBS_BLE && !m_session->supportsBlkxStageV2()) {
+      outMsg = L"Update GunkDong firmware to v3.0.0+ for wireless staged writes.";
       return false;
     }
   }
@@ -2628,14 +2628,15 @@ void CimSuiteController::executeCimFirmwareFlashInWorker(std::vector<uint8_t> lo
                                                          uint32_t resumeOffset) {
   m_progressPct.store(2);
   if (!m_session || !m_session->isConnected()) {
-    notifyStatus(L"WIRED USB-C CABLE REQUIRED FOR FLASHING \u2014 Connect GunkDong via USB-C first.", COL_DANGER);
+    notifyStatus(L"Connect Gunk Dongle via USB-C or Wireless BLE first.", COL_DANGER);
     return;
   }
+  const bool hasBlkxStageV2 = m_session->supportsBlkxStageV2();
   {
     GunkHelloInfoRsp hChk{};
     GunkDongTelemetryRsp tChk{};
-    if (m_session->pollTelemetry(&hChk, &tChk) && tChk.active_mode == GD_PROTO_COBS_BLE) {
-      notifyStatus(L"WIRED USB-C CABLE REQUIRED FOR FLASHING \u2014 Bluetooth is for Diagnostics, Gauges & <1s Option Toggles only.", COL_DANGER);
+    if (m_session->pollTelemetry(&hChk, &tChk) && tChk.active_mode == GD_PROTO_COBS_BLE && !hasBlkxStageV2) {
+      notifyStatus(L"Update GunkDong firmware to v3.0.0+ for wireless staged flashing.", COL_DANGER);
       return;
     }
     char guardErr[180]{};
@@ -2695,7 +2696,73 @@ void CimSuiteController::executeCimFirmwareFlashInWorker(std::vector<uint8_t> lo
 
   const uint32_t imgCrc = gunkdong_crc32_ieee(targetApp179k.data(), (uint32_t)targetApp179k.size());
   (void)m_session->setDiagLock(true, true);
-  (void)m_session->configureCanBus(GD_BUS_PBUS_500K, 500000UL, true, false, true);
+  (void)m_session->configureCanBus(GD_BUS_PBUS_500K, 500000UL, true, false, !m_session->isBleLinkMode());
+
+  // Primary v3.0.0 Path: Pre-stage entire 181 KB GDJ2 image into C6 2.19 MB blkx_stage NOR flash
+  // over Wired USB-C (1024 B chunks) or BLE 5.0 (480 B 8-chunk window), verify CRC-32 + SHA-256
+  // on-chip BEFORE $28/$A5/$34, and complete autonomously on +12V OBD power across cord yanks!
+  if (hasBlkxStageV2 && (!isResume || resumeOffset == 0U)) {
+    std::wstring pnGateErr;
+    if (!verifyLiveCim12842079PreFlashGate(*m_session, pnGateErr)) {
+      (void)m_session->setDiagLock(false, false);
+      clearCimWal();
+      { std::lock_guard<std::mutex> lk(m_mtx); m_fwFlashNote = pnGateErr; m_progressStage = pnGateErr; }
+      notifyStatus(pnGateErr, COL_DANGER);
+      return;
+    }
+    gunk_vtis::ResolvedSpsCalibration cal{};
+    cal.ready          = true;
+    cal.target_tag     = "03_CIM";
+    cal.target_app_pn  = 12842079UL;
+    cal.alpha_code     = "AA";
+    cal.loader_addr    = CIM_MOD749_LOADER_LOAD_ADDR;
+    cal.loader_payload = loader867;
+    cal.app_base_addr  = CIM_APP_FLASH_BASE_ADDR;
+    cal.app_payload    = targetApp179k;
+    cal.three_bank_ok  = gunk_vtis::verifyCim12842079ThreeBankCrc(targetApp179k.data(), targetApp179k.size());
+    cal.app_crc32      = imgCrc;
+    gunk_vtis::sha256Compute(targetApp179k.data(), targetApp179k.size(), cal.app_sha256);
+    std::vector<uint8_t> gdj2;
+    uint32_t gdjCrc = 0U;
+    uint8_t  gdjSha[32]{};
+    if (!gunk_vtis::buildCim12842079Gdj2Image(cal, false, 10700U, gdj2, gdjCrc, gdjSha)) {
+      (void)m_session->setDiagLock(false, false);
+      notifyStatus(L"Failed building staged update image for Steering Lock & Keys (CIM).", COL_DANGER);
+      return;
+    }
+    std::string runErr;
+    const bool ok = m_session->executeBlkxStageJobV2(
+        GD_BLKX_JOB_CIM_FLASH_179K, gdj2.data(), (uint32_t)gdj2.size(), false, 10700U,
+        [](uint16_t algo, uint16_t seed, uint16_t &outKey) {
+          (void)sec_local::ensureLocalVaultReady(true, nullptr);
+          return sec_local::computeSeedKey16Internal(seed, algo, outKey, nullptr) && (seed == 0U || outKey != 0U);
+        },
+        [this](int pct, const char *txt) {
+          m_progressPct.store(pct);
+          { std::lock_guard<std::mutex> lk(m_mtx); m_progressStage = gunk_vtis::utf8ToWideStr(txt); }
+          requestUiRefresh();
+        },
+        runErr);
+    (void)m_session->setDiagLock(false, false);
+    if (!ok) {
+      const std::wstring wErr = gunk_vtis::utf8ToWideStr(runErr);
+      { std::lock_guard<std::mutex> lk(m_mtx); m_fwFlashNote = wErr; m_progressStage = wErr; }
+      notifyStatus(L"Steering Lock & Keys (CIM) Update Failed: " + wErr, COL_DANGER);
+      return;
+    }
+    clearCimWal();
+    std::wstring sweepNote;
+    (void)sec_local::sweepPostFlashTransientUCodes(*m_session, 1500U, &sweepNote);
+    m_progressPct.store(100);
+    {
+      std::lock_guard<std::mutex> lk(m_mtx);
+      m_recoveryMode  = CIM_REC_NONE;
+      m_progressStage = L"Complete \u2014 Steering Lock & Keys (CIM) Verified & Neighbor Faults Cleared!";
+      m_fwFlashNote   = L"Steering Lock & Keys (CIM) update complete & verified! " + sweepNote;
+    }
+    notifyStatus(L"Steering Lock & Keys (CIM) Update Complete & Verified! " + sweepNote, COL_EMERALD);
+    return;
+  }
 
   GdJobCheckpoint cp{};
   cp.job_type      = JOB_CIM_PATCH;

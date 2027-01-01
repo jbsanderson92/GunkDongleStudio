@@ -428,13 +428,13 @@ bool ManualGuideController::exportAndOpenPrintableHtml(bool openInBrowser, std::
   appDataBuf.resize(wcslen(appDataBuf.c_str()));
   std::wstring dir = appDataBuf + L"\\GunkDongleStudio";
   CreateDirectoryW(dir.c_str(), nullptr);
-  std::wstring htmlPath = dir + L"\\GunkDongle_User_Manual_v2.4.5.html";
+  std::wstring htmlPath = dir + L"\\GunkDongle_User_Manual_v3.0.0.html";
 
   std::string html;
   html.reserve(40960U);
   html += "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n"
           "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n"
-          "<title>Gunk Dongle &amp; Gunk Dongle Studio v2.2 \u2014 Complete Offline User Manual</title>\n"
+          "<title>Gunk Dongle 9-3NG &amp; BLS Suite v3.0.0 \u2014 Complete Offline User Manual</title>\n"
           "<style>\n"
           "  :root { --bg:#101418; --card:#182026; --bdr:#283640; --txt:#ECF2F6; --sub:#A6B7C4; --em:#14B866; --cy:#00C8FF; --am:#F59E0B; }\n"
           "  * { box-sizing:border-box; }\n"

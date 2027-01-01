@@ -106,7 +106,7 @@ private:
   std::atomic<bool>                m_busy{false};
   std::atomic<bool>                m_bindingWheel{false};
   int                              m_selModule = EX_MOD_CIM;
-  std::wstring                     m_lastNote  = L"Select [Module: CIM \u25BE | REC | UEC | ACC | BCM & Doors] \u2014 Gunked modules write in <1 sec via $3B F7!";
+  std::wstring                     m_lastNote  = L"Select a vehicle module above to read, customize, and save live comfort & lighting settings.";
 
   // Module 0: CIM (<1s $3B F7: Steering-Wheel MAUTO Shifter Remap + TCM Sport/Winter + Comfort + No-ICM)
   uint8_t                          m_cimMautoUpBtn   = CIM_WBTN_SEEK_UP;

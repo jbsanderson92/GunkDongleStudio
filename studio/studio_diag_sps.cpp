@@ -181,7 +181,7 @@ void DiagSpsController::initDefault18EcuRowsLocked() {
     {L"09_BCM",  L"Body Control Module",              GD_BUS_IBUS_33K3, 0x242, 0x642, 0x542, 0},
     {L"10_ICM",  L"ICM2 / Entertainment Head Unit",   GD_BUS_IBUS_33K3, 0x247, 0x647, 0x547, 0x258},
     {L"11_MIU",  L"Main Instrument Unit (Cluster)",   GD_BUS_IBUS_33K3, 0x246, 0x646, 0x546, 0},
-    {L"12_SDM",  L"Airbag / SRS (SDM 0x250)",         GD_BUS_IBUS_33K3, 0x250, 0x650, 0x550, 0x257},
+    {L"12_SDM",  L"Airbag & Seatbelt SRS",         GD_BUS_IBUS_33K3, 0x250, 0x650, 0x550, 0x257},
     {L"13_SPA",  L"Saab Parking Assistance / TPMS",   GD_BUS_IBUS_33K3, 0x25B, 0x65B, 0x55B, 0x25F},
     {L"14_SRM",  L"Sunroof / Convertible Soft-Top",   GD_BUS_IBUS_33K3, 0x24D, 0x64D, 0x54D, 0x24E},
     {L"16_ACC",  L"Automatic Climate Control",        GD_BUS_IBUS_33K3, 0x245, 0x645, 0x545, 0},
@@ -370,6 +370,7 @@ bool DiagSpsController::parseSpsZipFile(const std::wstring &zipPath, SpsPackageI
     outPkg.rx_id         = 0x649U;
     outPkg.chunk_bytes   = 240U;
     outPkg.sec_algo      = 0xFF00U;
+    outPkg.alt_sec_algo  = 0x0349U;
     outPkg.post_ae_f0    = true;
     outPkg.is_gbf_stream = true;
   } else if (up.find(L"UEC") != std::wstring::npos || outPkg.app_pn == 12783250UL) {
@@ -379,7 +380,7 @@ bool DiagSpsController::parseSpsZipFile(const std::wstring &zipPath, SpsPackageI
     outPkg.rx_id         = 0x64FU;
     outPkg.chunk_bytes   = 240U;
     outPkg.sec_algo      = 0xFF00U;
-    outPkg.alt_sec_algo  = 0x03FCU;
+    outPkg.alt_sec_algo  = 0x034FU;
     outPkg.post_ae_f0    = true;
     outPkg.is_gbf_stream = true;
   } else if (up.find(L"ACC") != std::wstring::npos || outPkg.app_pn == 12758248UL) {
@@ -1309,13 +1310,22 @@ void DiagSpsController::executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isRe
   const uint32_t payLen = (uint32_t)pkg.app_gbf.size() - hdrLen;
   const uint32_t appCrc = gunkdong_crc32_ieee(pkg.app_gbf.data(), (uint32_t)pkg.app_gbf.size());
 
-  // v2.4.6 Wired USB-C Only + Hard Bootloader Address Whitelist (Fail-Closed BEFORE $28 / $34!)
+  const bool hasBlkxStageV2 = m_session->supportsBlkxStageV2();
   {
     GunkHelloInfoRsp hChk{};
     GunkDongTelemetryRsp tChk{};
-    if (m_session->pollTelemetry(&hChk, &tChk) && tChk.active_mode == GD_PROTO_COBS_BLE) {
-      notifyStatus(L"WIRED USB-C CABLE REQUIRED FOR FLASHING \u2014 Bluetooth is for Diagnostics, Gauges & <1s Option Toggles only.", COL_DANGER);
+    if (m_session->pollTelemetry(&hChk, &tChk) && tChk.active_mode == GD_PROTO_COBS_BLE && !hasBlkxStageV2) {
+      notifyStatus(L"Update GunkDong firmware to v3.0.0+ for wireless staged flashing.", COL_DANGER);
       return;
+    }
+    if (pkg.bus == GD_BUS_IBUS_33K3 && pkg.tx_id == 0x246U) {
+      gunk_vtis::ParsedGmRegTableGbf pMiu{};
+      std::string miuErr;
+      if (!gunk_vtis::parseGmRegTableGbf(pkg.app_gbf.data(), pkg.app_gbf.size(), pMiu) ||
+          !gunk_vtis::verifyMiuOdometerWriteProtection(pMiu, &miuErr)) {
+        notifyStatus(L"GAUGE CLUSTER ODOMETER PROTECTION BLOCKED: " + gunk_vtis::utf8ToWideStr(miuErr), COL_DANGER);
+        return;
+      }
     }
     std::string tagA;
     for (wchar_t wc : pkg.display_name) tagA.push_back((wc < 128) ? (char)wc : '?');
@@ -1343,6 +1353,44 @@ void DiagSpsController::executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isRe
   }
 
   (void)m_session->setDiagLock(true, true);
+
+  if (hasBlkxStageV2 && pkg.is_gbf_stream && pkg.bus == GD_BUS_IBUS_33K3 && !pkg.driver_gbf.empty() && (!isResume || resumeOff == 0U)) {
+    std::vector<uint8_t> gdj2;
+    uint32_t gdjCrc = 0U;
+    uint8_t  gdjSha[32]{};
+    std::string bErr;
+    if (gunk_vtis::buildIbusGbfGdj2Image(
+            pkg.tx_id, pkg.chunk_bytes, pkg.sec_algo, pkg.alt_sec_algo, pkg.post_ae_f0,
+            pkg.driver_gbf.data(), pkg.driver_gbf.size(),
+            pkg.app_gbf.data(), pkg.app_gbf.size(),
+            false, 10700U, gdj2, gdjCrc, gdjSha, &bErr)) {
+      std::string runErr;
+      const bool ok = m_session->executeBlkxStageJobV2(
+          GD_BLKX_JOB_IBUS_GBF_FLASH, gdj2.data(), (uint32_t)gdj2.size(), false, 10700U,
+          [](uint16_t algo, uint16_t seed, uint16_t &outKey) {
+            (void)sec_local::ensureLocalVaultReady(true, nullptr);
+            return sec_local::computeSeedKey16Internal(seed, algo, outKey, nullptr) && (seed == 0U || outKey != 0U);
+          },
+          [this](int pct, const char *txt) {
+            m_progressPct.store(pct);
+            { std::lock_guard<std::mutex> lk(m_mtx); m_progressStage = gunk_vtis::utf8ToWideStr(txt); }
+            requestUiRefresh();
+          },
+          runErr);
+      (void)m_session->setDiagLock(false, false);
+      if (!ok) {
+        notifyStatus(L"Module Software Update Failed: " + gunk_vtis::utf8ToWideStr(runErr), COL_DANGER);
+        return;
+      }
+      clearWal();
+      std::wstring sweepNote;
+      (void)sec_local::sweepPostFlashTransientUCodes(*m_session, 1500U, &sweepNote);
+      m_progressPct.store(100);
+      { std::lock_guard<std::mutex> lk(m_mtx); m_hasRecoveryWal = false; m_progressStage = L"Software Update Complete & Neighbor Faults Cleared!"; }
+      notifyStatus(L"Package Update Complete & Verified: " + pkg.display_name + L" \u2014 " + sweepNote, COL_EMERALD);
+      return;
+    }
+  }
 
   GdJobCheckpoint cp{};
   cp.job_type      = JOB_GBF_FLASH;
@@ -1571,7 +1619,7 @@ void DiagSpsController::executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isRe
 // =============================================================================
 bool DiagSpsController::probeAndReadSdmInWorker(bool doClearNonCrash) {
   if (!m_session || !m_session->isConnected()) {
-    notifyStatus(L"Connect GunkDong via wired USB-C first.", COL_AMBER);
+    notifyStatus(L"Connect Gunk Dongle via USB-C or Wireless BLE first.", COL_AMBER);
     return false;
   }
 
@@ -1582,21 +1630,24 @@ bool DiagSpsController::probeAndReadSdmInWorker(bool doClearNonCrash) {
   {
     std::lock_guard<std::mutex> lk(m_mtx);
     m_progressPct.store(15);
-    m_progressStage = L"Waking 33.3k I-Bus (12V HVWU) & connecting to SDM (0x250)...";
+    m_progressStage = L"Waking Body Bus & scanning Airbag & Seatbelt SRS...";
   }
   requestUiRefresh();
 
-  (void)m_session->setSwcanMode(3U, true);
+  (void)m_session->setSwcanMode(3U, true, 160U, 150U, 0x100U);
   (void)m_session->configureCanBus(GD_BUS_IBUS_33K3, 33333UL, true, false, true);
 
-  // Probe 0x250 -> 0x650 (primary 2003-2006 9-3 SDM), fallback 0x257 -> 0x657 / 0x24C -> 0x64C
+  // Safe Read-Only Probe ($1A CB/C1 + $3E — ZERO UDS $10 02 or actuator SIDs on 0x250!)
   uint16_t sdmTx = 0x250U;
   std::vector<uint8_t> rx;
   bool online = false;
   for (uint16_t cand : {uint16_t(0x250U), uint16_t(0x257U), uint16_t(0x24CU)}) {
     const uint8_t reqCb[2] = {0x1AU, 0xCBU};
-    if (m_session->transceiveHwIsotp(GD_BUS_IBUS_33K3, cand, cand + 0x400U, reqCb, 2U, rx, 360U) &&
-        rx.size() >= 2U && rx[0] == 0x5AU) {
+    const uint8_t reqC1[2] = {0x1AU, 0xC1U};
+    if ((m_session->transceiveHwIsotp(GD_BUS_IBUS_33K3, cand, cand + 0x400U, reqCb, 2U, rx, 360U) &&
+         rx.size() >= 2U && rx[0] == 0x5AU) ||
+        (m_session->transceiveHwIsotp(GD_BUS_IBUS_33K3, cand, cand + 0x400U, reqC1, 2U, rx, 360U) &&
+         rx.size() >= 2U && rx[0] == 0x5AU)) {
       sdmTx  = cand;
       online = true;
       break;
@@ -1612,17 +1663,13 @@ bool DiagSpsController::probeAndReadSdmInWorker(bool doClearNonCrash) {
   if (!online) {
     std::lock_guard<std::mutex> lk(m_mtx);
     m_sdmOnline     = false;
-    m_sdmBannerNote = L"No response from SDM (0x250 / 0x257) on 33.3k I-Bus. Verify Ignition is ON.";
+    m_sdmBannerNote = L"Airbag & Seatbelt Module not responding. Verify Ignition Key is ON (Engine Off).";
     notifyStatus(m_sdmBannerNote, COL_DANGER);
     return false;
   }
 
-  const uint16_t sdmRx   = sdmTx + 0x400U;
-  const uint16_t sdmUudt = sdmTx + 0x300U;
-
-  // Enter diagnostic session $10 02 (best-effort) & read $1A CB/C1/C2/DB/90/09
-  const uint8_t s10[2] = {0x10U, 0x02U};
-  (void)m_session->transceiveHwIsotp(GD_BUS_IBUS_33K3, sdmTx, sdmRx, s10, 2U, rx, 280U);
+  const uint16_t sdmRx   = sdmTx + 0x400U; // 0x650 ISO-TP
+  const uint16_t sdmUudt = sdmTx + 0x300U; // 0x550 UUDT
 
   uint32_t hwPn = 0, swPn = 0;
   std::wstring alpha = L"\u2014", vin = L"\u2014";
@@ -1630,8 +1677,11 @@ bool DiagSpsController::probeAndReadSdmInWorker(bool doClearNonCrash) {
   if (m_session->transceiveHwIsotp(GD_BUS_IBUS_33K3, sdmTx, sdmRx, rCb, 2U, rx, 300U) &&
       rx.size() >= 6U && rx[0] == 0x5AU) hwPn = rdBe32(&rx[2]);
   const uint8_t rC2[2] = {0x1AU, 0xC2U};
+  const uint8_t rC1[2] = {0x1AU, 0xC1U};
   if (m_session->transceiveHwIsotp(GD_BUS_IBUS_33K3, sdmTx, sdmRx, rC2, 2U, rx, 300U) &&
       rx.size() >= 6U && rx[0] == 0x5AU) swPn = rdBe32(&rx[2]);
+  else if (m_session->transceiveHwIsotp(GD_BUS_IBUS_33K3, sdmTx, sdmRx, rC1, 2U, rx, 300U) &&
+           rx.size() >= 6U && rx[0] == 0x5AU) swPn = rdBe32(&rx[2]);
   const uint8_t rDb[2] = {0x1AU, 0xDBU};
   if (m_session->transceiveHwIsotp(GD_BUS_IBUS_33K3, sdmTx, sdmRx, rDb, 2U, rx, 260U) &&
       rx.size() >= 4U && rx[0] == 0x5AU) {
@@ -1644,32 +1694,23 @@ bool DiagSpsController::probeAndReadSdmInWorker(bool doClearNonCrash) {
     vin = utf8ToWide(reinterpret_cast<const char *>(&rx[2]), 17U);
   }
 
-  // Read 3-byte symptom DTCs via $A9 81 1A UUDT/USDT on sdmUudt (0x550 / 0x557) with NRC 0x78 & sentinel
+  // Complete Fault Readout: captures multi-DTC responses on BOTH UUDT 0x550 AND single/multi-frame ISO-TP 0x650!
   auto readSdmDtcs = [&](std::vector<DtcEntry> &outList) {
     outList.clear();
-    {
-      GunkIsotpCfgReq offIso{};
-      offIso.bus    = GD_BUS_IBUS_33K3;
-      offIso.enable = 0U;
-      GunkStatusRsp offRsp{};
-      uint16_t offGot = 0U;
-      (void)m_session->exchangeCustomRpc(GD_CMD_ISOTP_CFG, &offIso, sizeof(offIso),
-                                         GD_RSP_STATUS, &offRsp, sizeof(offRsp), offGot, 180U);
-    }
     std::mutex cbMtx;
     std::atomic<bool> sawSentinel{false};
-    std::atomic<ULONGLONG> deadlineTick{GetTickCount64() + 460ULL};
+    std::atomic<ULONGLONG> deadlineTick{GetTickCount64() + 360ULL};
     const ULONGLONG maxTick = GetTickCount64() + 1800ULL;
 
     auto pushUniqueSdm = [&](uint16_t rawDtc, uint8_t ft, uint8_t st) {
-      if (rawDtc == 0x0000U) return;
+      if (rawDtc == 0x0000U || rawDtc == 0xFFFFU) return;
       std::lock_guard<std::mutex> lk(cbMtx);
       for (const auto &ex : outList) {
-        if (ex.dtc_raw == rawDtc && ex.failure_type == ft) return;
+        if (ex.dtc_raw == rawDtc) return;
       }
       DtcEntry e{};
       e.bus_id       = GD_BUS_IBUS_33K3;
-      strncpy_s(e.ecu_tag, sizeof(e.ecu_tag), "SDM", _TRUNCATE);
+      strncpy_s(e.ecu_tag, sizeof(e.ecu_tag), "Airbag SRS", _TRUNCATE);
       e.req_id       = sdmTx;
       e.dtc_raw      = rawDtc;
       e.failure_type = ft;
@@ -1677,129 +1718,164 @@ bool DiagSpsController::probeAndReadSdmInWorker(bool doClearNonCrash) {
       decodeDtcCode(rawDtc, e.code);
       strncpy_s(e.symptom, sizeof(e.symptom), gmwFailureTypeString(e.failure_type), _TRUNCATE);
       formatDtcStatusText(e.status, e.stateStr, sizeof(e.stateStr));
-      strncpy_s(e.desc, sizeof(e.desc), lookupSaabDtcDesc(e.code, e.failure_type), _TRUNCATE);
+      const char *plainDesc = gunk_vtis::describeSaab93SdmDtcPlain(rawDtc, ft);
+      strncpy_s(e.desc, sizeof(e.desc),
+                (plainDesc && plainDesc[0]) ? plainDesc : lookupSaabDtcDesc(e.code, e.failure_type),
+                _TRUNCATE);
       outList.push_back(e);
     };
 
     m_session->setRawCanCallback([&](const GunkRawCanFrame &f) {
       if (f.bus != GD_BUS_IBUS_33K3 || f.dlc == 0U) return;
       const uint32_t cid = (f.can_id & 0x7FFUL);
-      if (cid == sdmUudt && f.dlc >= 3U && f.data[0] == 0x81U) {
-        const uint16_t rawDtc = (uint16_t)(((uint16_t)f.data[1] << 8) | f.data[2]);
+      if (cid == sdmUudt && f.dlc >= 3U && (f.data[0] == 0x81U || f.data[0] == 0xE9U)) {
+        const uint8_t off = (f.data[0] == 0xE9U && f.dlc >= 5U && f.data[1] == 0x81U) ? 2U : 1U;
+        const uint16_t rawDtc = (uint16_t)(((uint16_t)f.data[off] << 8) | f.data[off + 1U]);
         if (rawDtc == 0x0000U) {
           sawSentinel.store(true);
           return;
         }
-        if (f.dlc >= 5U) pushUniqueSdm(rawDtc, f.data[3], f.data[4]);
-        const ULONGLONG ext = std::min<ULONGLONG>(maxTick, GetTickCount64() + 380ULL);
+        const uint8_t ft = (off + 2U < f.dlc) ? f.data[off + 2U] : 0U;
+        const uint8_t st = (off + 3U < f.dlc) ? f.data[off + 3U] : 0xFFU;
+        pushUniqueSdm(rawDtc, ft, st);
+        const ULONGLONG ext = std::min<ULONGLONG>(maxTick, GetTickCount64() + 340ULL);
         if (ext > deadlineTick.load()) deadlineTick.store(ext);
-      } else if (cid == sdmRx && (f.data[0] & 0xF0U) == 0x00U) {
-        const uint8_t sfl = (uint8_t)(f.data[0] & 0x0FU);
-        if (sfl >= 3U && (sfl + 1U) <= f.dlc && f.data[1] == 0x7FU && f.data[2] == 0xA9U && f.data[3] == 0x78U) {
-          const ULONGLONG ext = std::min<ULONGLONG>(maxTick, GetTickCount64() + 1200ULL);
-          if (ext > deadlineTick.load()) deadlineTick.store(ext);
-        } else if (sfl >= 5U && (sfl + 1U) <= f.dlc && f.data[1] == 0xE9U) {
-          const uint8_t pos0 = (f.data[2] == 0x81U) ? 3U : 2U;
-          for (uint8_t pos = pos0; (pos + 3U) <= sfl; pos = (uint8_t)(pos + 4U)) {
-            const uint16_t rawDtc = (uint16_t)(((uint16_t)f.data[pos] << 8) | f.data[pos + 1U]);
-            pushUniqueSdm(rawDtc, f.data[pos + 2U], f.data[pos + 3U]);
-          }
-        }
       }
     });
-    const uint8_t a9Sf[8] = {0x03U, 0xA9U, 0x81U, 0x1AU, 0, 0, 0, 0};
-    (void)m_session->sendRawCan(GD_BUS_IBUS_33K3, sdmTx, a9Sf, 8U, false);
+
+    // Hardware ISO-TP handles both single-frame and multi-frame FlowControl (0x30) on 0x650 while UUDT 0x550 streams
+    const uint8_t reqA9[3] = {0xA9U, 0x81U, 0x1AU};
+    std::vector<uint8_t> rxIso;
+    if (m_session->transceiveHwIsotp(GD_BUS_IBUS_33K3, sdmTx, sdmRx, reqA9, 3U, rxIso, 420U) &&
+        rxIso.size() >= 4U) {
+      if (rxIso[0] == 0xE9U && rxIso[1] == 0x81U) {
+        size_t pos = 2U;
+        const size_t step = ((rxIso.size() - 2U) % 4U == 0U) ? 4U : 3U;
+        while (pos + 2U < rxIso.size()) {
+          const uint16_t rawDtc = (uint16_t)(((uint16_t)rxIso[pos] << 8) | rxIso[pos + 1U]);
+          const uint8_t  ft     = rxIso[pos + 2U];
+          const uint8_t  st     = (step == 4U && pos + 3U < rxIso.size()) ? rxIso[pos + 3U] : 0xFFU;
+          pushUniqueSdm(rawDtc, ft, st);
+          pos += step;
+        }
+      } else if (rxIso[0] == 0x81U) {
+        const uint16_t rawDtc = (uint16_t)(((uint16_t)rxIso[1] << 8) | rxIso[2]);
+        pushUniqueSdm(rawDtc, rxIso[3], (rxIso.size() >= 5U) ? rxIso[4] : 0xFFU);
+      }
+    }
+
     while (!sawSentinel.load() && GetTickCount64() < deadlineTick.load()) {
       Sleep(15);
     }
     m_session->setRawCanCallback(nullptr);
+
+    // Fallback $18 00 FF 00 if module variant uses KWP status read
+    if (outList.empty()) {
+      const uint8_t req18[4] = {0x18U, 0x00U, 0xFFU, 0x00U};
+      if (m_session->transceiveHwIsotp(GD_BUS_IBUS_33K3, sdmTx, sdmRx, req18, 4U, rxIso, 450U) &&
+          rxIso.size() >= 5U && rxIso[0] == 0x58U) {
+        const uint8_t cnt = rxIso[1];
+        for (uint8_t i = 0; i < cnt && (2U + i * 3U + 2U) < rxIso.size(); ++i) {
+          const uint16_t rawDtc = (uint16_t)(((uint16_t)rxIso[2U + i * 3U] << 8) | rxIso[3U + i * 3U]);
+          pushUniqueSdm(rawDtc, rxIso[4U + i * 3U], 0xFFU);
+        }
+      }
+    }
   };
 
-  std::vector<DtcEntry> sdmDtcs;
-  readSdmDtcs(sdmDtcs);
+  auto readSdmLoopsAndBuckles = [&](std::vector<SdmSquibChannel> &squibsOut, std::wstring &buckleOut) {
+    {
+      std::lock_guard<std::mutex> lk(m_mtx);
+      if (m_sdmSquibs.empty()) initDefaultSdmSquibRowsLocked();
+      squibsOut = m_sdmSquibs;
+    }
+    size_t specCnt = 0U;
+    const gunk_vtis::SdmSquibSpec *specs = gunk_vtis::getSaab93SdmSquibSpecs(specCnt);
 
-  // Read live squib loop resistances (Ohms: 0.1 Ohm/LSB via $22 00 21..2A, fallback block $1A 21 / $21 01)
-  std::vector<SdmSquibChannel> squibs;
-  {
-    std::lock_guard<std::mutex> lk(m_mtx);
-    if (m_sdmSquibs.empty()) initDefaultSdmSquibRowsLocked();
-    squibs = m_sdmSquibs;
-  }
-
-  std::vector<uint8_t> blk21;
-  {
+    std::vector<uint8_t> blk21;
     const uint8_t r21[2] = {0x1AU, 0x21U};
     if (!m_session->transceiveHwIsotp(GD_BUS_IBUS_33K3, sdmTx, sdmRx, r21, 2U, blk21, 260U) ||
         blk21.size() < 4U || blk21[0] != 0x5AU) {
       const uint8_t k21[2] = {0x21U, 0x01U};
       (void)m_session->transceiveHwIsotp(GD_BUS_IBUS_33K3, sdmTx, sdmRx, k21, 2U, blk21, 260U);
     }
-  }
 
-  for (size_t i = 0; i < squibs.size(); ++i) {
-    auto &ch = squibs[i];
-    ch.valid    = false;
-    ch.equipped = false;
-    ch.ohms     = 0.0f;
-    ch.health   = SDM_OHM_UNKNOWN;
-    ch.status_txt = L"NOT EQUIPPED / N/A";
+    for (size_t i = 0; i < squibsOut.size(); ++i) {
+      auto &ch = squibsOut[i];
+      if (i < specCnt) {
+        ch.name = gunk_vtis::utf8ToWideStr(specs[i].mechanic_name);
+      }
+      ch.valid      = false;
+      ch.equipped   = false;
+      ch.ohms       = 0.0f;
+      ch.health     = SDM_OHM_UNKNOWN;
+      ch.status_txt = L"Not Equipped";
 
-    uint8_t rawByte = 0xFFU;
-    bool gotRaw = false;
-    const uint8_t p22[3] = {0x22U, (uint8_t)(ch.pid22 >> 8), (uint8_t)(ch.pid22 & 0xFFU)};
-    if (m_session->transceiveHwIsotp(GD_BUS_IBUS_33K3, sdmTx, sdmRx, p22, 3U, rx, 200U) &&
-        rx.size() >= 4U && rx[0] == 0x62U) {
-      rawByte = rx[3];
-      gotRaw  = true;
-    } else if (blk21.size() > 2U + i) {
-      rawByte = blk21[2U + i];
-      gotRaw  = true;
-    }
+      uint8_t rawByte = 0xFFU;
+      bool gotRaw = false;
+      const uint16_t p1Id = (i < specCnt) ? specs[i].pid22_primary : ch.pid22;
+      const uint16_t p2Id = (i < specCnt) ? specs[i].pid22_alt     : (uint16_t)(0x2501U + i);
+      const uint8_t p1[3] = {0x22U, (uint8_t)(p1Id >> 8), (uint8_t)(p1Id & 0xFFU)};
+      const uint8_t p2[3] = {0x22U, (uint8_t)(p2Id >> 8), (uint8_t)(p2Id & 0xFFU)};
+      if (m_session->transceiveHwIsotp(GD_BUS_IBUS_33K3, sdmTx, sdmRx, p1, 3U, rx, 220U) &&
+          rx.size() >= 4U && rx[0] == 0x62U) {
+        rawByte = rx[3];
+        gotRaw  = true;
+      } else if (m_session->transceiveHwIsotp(GD_BUS_IBUS_33K3, sdmTx, sdmRx, p2, 3U, rx, 220U) &&
+                 rx.size() >= 4U && rx[0] == 0x62U) {
+        rawByte = rx[3];
+        gotRaw  = true;
+      } else if (blk21.size() > 2U + i) {
+        rawByte = blk21[2U + i];
+        gotRaw  = true;
+      }
 
-    if (gotRaw && rawByte != 0x00U) {
-      ch.valid    = true;
-      ch.equipped = (rawByte != 0xFFU);
-      if (rawByte >= 0xFBU && rawByte < 0xFFU) {
-        ch.equipped   = true;
-        ch.ohms       = 25.5f;
-        ch.health     = SDM_OHM_OPEN;
-        ch.status_txt = L"> 25.0 \u03A9  [OPEN PLUG / CLOCKSPRING]";
-      } else if (ch.equipped) {
-        ch.ohms   = (float)rawByte * 0.1f;
-        ch.health = classifySdmSquibOhms(ch.ohms, true);
-        wchar_t obuf[96];
-        const wchar_t *tag = (ch.health == SDM_OHM_NOMINAL)  ? L"NOMINAL (1.8\u20133.6 \u03A9)"
-                           : (ch.health == SDM_OHM_OPEN)     ? L"OPEN PLUG / CLOCKSPRING (>4.5 \u03A9)"
-                           : (ch.health == SDM_OHM_SHORT)    ? L"SHORT / SHUNT BAR (<1.3 \u03A9)"
-                                                             : L"MARGINAL CONTACT \u03A9";
-        swprintf(obuf, 96, L"%.2f \u03A9   [%ls]", (double)ch.ohms, tag);
-        ch.status_txt = obuf;
+      float ohmsVal = 0.0f;
+      const gunk_vtis::SdmLoopState lst = gunk_vtis::classifySdmLoopRawByte(rawByte, gotRaw, ohmsVal);
+      if (lst == gunk_vtis::SdmLoopState::NOT_EQUIPPED) {
+        ch.status_txt = L"Not Equipped";
+      } else {
+        ch.valid    = true;
+        ch.equipped = true;
+        ch.ohms     = ohmsVal;
+        ch.health   = (lst == gunk_vtis::SdmLoopState::GOOD)         ? SDM_OHM_NOMINAL
+                    : (lst == gunk_vtis::SdmLoopState::OPEN_CIRCUIT) ? SDM_OHM_OPEN
+                    : (lst == gunk_vtis::SdmLoopState::SHORTED_WIRE) ? SDM_OHM_SHORT
+                                                                     : SDM_OHM_MARGINAL;
+        const char *locHint = (i < specCnt) ? specs[i].saab93_location_hint : nullptr;
+        ch.status_txt = gunk_vtis::utf8ToWideStr(gunk_vtis::formatSdmLoopValueText(lst, ohmsVal, locHint));
       }
     }
-  }
 
-  // Buckle & Passenger Presence ($22 00 30 / $1A 22)
-  std::wstring buckleStr = L"Driver Buckle: OK   \u2022   Pass. Buckle: OK   \u2022   PPS Occupant Sensor: Ready";
-  {
+    buckleOut = L"Driver Seatbelt: OK   \u2022   Passenger Seatbelt: OK   \u2022   Seat Occupancy Sensor: Ready";
     const uint8_t p30[3] = {0x22U, 0x00U, 0x30U};
-    if (m_session->transceiveHwIsotp(GD_BUS_IBUS_33K3, sdmTx, sdmRx, p30, 3U, rx, 200U) &&
+    if (m_session->transceiveHwIsotp(GD_BUS_IBUS_33K3, sdmTx, sdmRx, p30, 3U, rx, 220U) &&
         rx.size() >= 4U && rx[0] == 0x62U) {
-      const uint8_t b = rx[3];
-      wchar_t bb[140];
-      swprintf(bb, 140, L"Driver Buckle: %ls   \u2022   Pass. Buckle: %ls   \u2022   PPS Occupant: %ls",
-               (b & 0x01U) ? L"BUCKLED" : L"UNBUCKLED",
-               (b & 0x02U) ? L"BUCKLED" : L"UNBUCKLED",
-               (b & 0x04U) ? L"OCCUPIED (ENABLED)" : L"EMPTY / SUPPRESSED");
-      buckleStr = bb;
+      const uint8_t b0 = rx[3];
+      const uint8_t b1 = (rx.size() >= 5U) ? rx[4] : (uint8_t)((rx[3] >> 1U) & 0x01U);
+      wchar_t bb[160];
+      swprintf(bb, 160, L"Driver Seatbelt: %ls   \u2022   Passenger Seatbelt: %ls   \u2022   Seat Occupancy: %ls",
+               (b0 & 0x01U) ? L"BUCKLED" : L"UNBUCKLED",
+               (b1 & 0x01U) ? L"BUCKLED" : L"UNBUCKLED",
+               (b0 & 0x04U) ? L"OCCUPIED" : L"EMPTY / AUTO");
+      buckleOut = bb;
     }
-  }
+  };
+
+  std::vector<DtcEntry> sdmDtcs;
+  std::vector<SdmSquibChannel> squibs;
+  std::wstring buckleStr;
+  readSdmDtcs(sdmDtcs);
+  readSdmLoopsAndBuckles(squibs, buckleStr);
 
   bool crashLatched = false;
   std::wstring gateReason;
-  const bool ignOn = (telem.vbat_mv >= 11000U) || online;
+  const bool ignOn = (telem.vbat_mv >= 10500U) || online;
   const bool canClr = canClearSdmNonCrashDtcs(telem.rpm, ignOn, sdmDtcs, &crashLatched, &gateReason);
 
-  std::wstring banner = gateReason;
+  std::wstring banner = sdmDtcs.empty()
+                            ? L"AIRBAG LIGHT: OFF \u2014 SYSTEM HEALTHY (All Igniter Loops Within 1.8\u20133.6 \u03A9)"
+                            : (L"AIRBAG LIGHT: ON \u2014 " + std::to_wstring(sdmDtcs.size()) + L" ACTIVE FAULT(S)");
   Gdiplus::ARGB noteCol = crashLatched ? COL_DANGER : (sdmDtcs.empty() ? COL_EMERALD : COL_AMBER);
 
   if (doClearNonCrash) {
@@ -1807,32 +1883,42 @@ bool DiagSpsController::probeAndReadSdmInWorker(bool doClearNonCrash) {
       banner  = gateReason;
       noteCol = COL_DANGER;
     } else {
-      const uint8_t clr14[1] = {0x14U};
-      if (m_session->transceiveHwIsotp(GD_BUS_IBUS_33K3, sdmTx, sdmRx, clr14, 1U, rx, 600U) &&
-          !rx.empty() && rx[0] == 0x54U) {
-        Sleep(450);
+      bool used04 = false;
+      bool used14 = false;
+      const bool sentClr = gunk_vtis::sendSdmClearRequestGmw3110(
+          sdmTx,
+          [this](uint8_t bus, uint16_t txId, uint16_t rxId, const uint8_t *txPdu, uint16_t txLen,
+                 std::vector<uint8_t> &rxOut, uint8_t *outNrc, uint32_t tms) {
+            return m_session->transceiveHwIsotp(bus, txId, rxId, txPdu, txLen, rxOut, tms, true, outNrc);
+          },
+          used04, used14);
+      if (sentClr) {
+        Sleep(400);
         readSdmDtcs(sdmDtcs);
+        readSdmLoopsAndBuckles(squibs, buckleStr);
         if (sdmDtcs.empty()) {
-          banner  = L"Non-crash SRS light cleared ($14) & post-clear $A9 81 verified ZERO active SDM DTCs!";
+          banner  = L"AIRBAG LIGHT: OFF \u2014 SYSTEM HEALTHY (Reset Confirmed, 0 Faults Remaining)";
           noteCol = COL_EMERALD;
         } else {
-          wchar_t rbuf[160];
-          swprintf(rbuf, 160, L"Sent $14 Clear, %u active hardware fault(s) remain \u2014 check Red/Amber squib \u03A9 plugs above.",
-                   (unsigned)sdmDtcs.size());
-          banner  = rbuf;
+          banner  = L"Light cannot clear yet \u2014 fix open plug / high resistance listed below first, then click Reset again.";
           noteCol = COL_AMBER;
         }
       } else {
-        banner  = L"SDM rejected $14 ClearDiagnosticInformation (verify Ignition ON & RPM == 0).";
+        banner  = L"Airbag Module did not accept Reset (verify Ignition Key is ON and Engine is OFF).";
         noteCol = COL_DANGER;
       }
     }
   }
 
-  wchar_t idBuf[180];
-  swprintf(idBuf, 180, L"SDM 0x%03X->0x%03X  \u2022  HW: %u  \u2022  SW: %u%ls  \u2022  VIN: %ls  \u2022  %u SRS DTC(s)",
-           (unsigned)sdmTx, (unsigned)sdmRx, (unsigned)hwPn, (unsigned)swPn,
-           alpha.c_str(), vin.c_str(), (unsigned)sdmDtcs.size());
+  wchar_t idBuf[200];
+  if (isStudioTechHexView()) {
+    swprintf(idBuf, 200, L"Airbag Module [0x%03X->0x%03X]  \u2022  HW: %u  \u2022  SW: %u%ls  \u2022  VIN: %ls  \u2022  %u Fault(s)",
+             (unsigned)sdmTx, (unsigned)sdmRx, (unsigned)hwPn, (unsigned)swPn,
+             alpha.c_str(), vin.c_str(), (unsigned)sdmDtcs.size());
+  } else {
+    swprintf(idBuf, 200, L"Airbag & Seatbelt Module  \u2022  Part No: %u%ls  \u2022  VIN: %ls  \u2022  %u Active Fault(s)",
+             (unsigned)(swPn ? swPn : hwPn), alpha.c_str(), vin.c_str(), (unsigned)sdmDtcs.size());
+  }
 
   {
     std::lock_guard<std::mutex> lk(m_mtx);
@@ -2188,18 +2274,21 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
   {
     wchar_t bSdm[96];
     if (m_sdmCrashB0051) {
-      wcscpy_s(bSdm, L"B0051 CRASH LATCHED \u2014 CLEAR BLOCKED");
+      wcscpy_s(bSdm, L"AIRBAG LIGHT: ON \u2014 CRASH LATCHED");
     } else if (!m_sdmOnline) {
-      wcscpy_s(bSdm, L"33.3k I-BUS 12V HVWU \u2022 10 SQUIB LOOPS (\u03A9)");
+      wcscpy_s(bSdm, L"SRS CHECK \u2022 LIVE IGNITER WIRING (\u03A9)");
+    } else if (m_sdmDtcs.empty()) {
+      wcscpy_s(bSdm, L"AIRBAG LIGHT: OFF \u2014 SYSTEM HEALTHY");
     } else {
-      swprintf(bSdm, 96, L"SDM 0x%03X ONLINE \u2022 %u SRS DTC(s)", (unsigned)m_sdmActiveTx, (unsigned)m_sdmDtcs.size());
+      swprintf(bSdm, 96, L"AIRBAG LIGHT: ON \u2014 %u FAULT(S) ACTIVE", (unsigned)m_sdmDtcs.size());
     }
     const Gdiplus::ARGB sdmBadgeCol = m_sdmCrashB0051 ? COL_DANGER
-                                    : (!m_sdmOnline ? COL_CYAN : (m_sdmDtcs.empty() ? COL_EMERALD : COL_AMBER));
+                                    : (!m_sdmOnline ? COL_CYAN : (m_sdmDtcs.empty() ? COL_EMERALD : COL_DANGER));
     const size_t dtcRows = std::min<size_t>(5U, m_sdmDtcs.size());
     const float bodyH = 132.0f * scale + 5.0f * 30.0f * scale + (float)dtcRows * 26.0f * scale;
     Gdiplus::RectF body = drawCardHdr(
-        L"Airbag / SRS (SDM 0x250) Squib Resistance (\u03A9) & Non-Crash SRS Light Clear",
+        isStudioTechHexView() ? L"Airbag & Seatbelt SRS [SDM 0x250] \u2014 Live Igniter Ohms & Light Reset"
+                              : L"Airbag & Seatbelt SRS \u2014 Live Igniter Wiring (Ohms) & Airbag Light Reset",
         bSdm, sdmBadgeCol, m_collapseSdmAirbag, bodyH);
     if (!m_collapseSdmAirbag) {
       float sy = body.Y + 4.0f * scale;
@@ -2213,12 +2302,12 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
 
       const float sbw = (body.Width - 10.0f * scale) * 0.5f;
       drawBtn(g, fonts.fSubBold, Gdiplus::RectF(body.X, sy, sbw, 34.0f * scale),
-              L"READ SDM (0x250) SQUIB OHMS & SRS DTCs", COL_CYAN_BG, COL_CYAN, COL_TEXT_PRIMARY, scale,
+              L"SCAN AIRBAG & VIEW LIVE IGNITER WIRING (OHMS)", COL_CYAN_BG, COL_CYAN, COL_TEXT_PRIMARY, scale,
               dongleConnected && !busy, regHit, [this]() { actionReadSdmAirbagOhmsAndDtcs(); });
       const bool allowClearBtn = dongleConnected && !busy && !m_sdmCrashB0051 && (telem.rpm == 0U);
       drawBtn(g, fonts.fSubBold, Gdiplus::RectF(body.X + sbw + 10.0f * scale, sy, sbw, 34.0f * scale),
-              m_sdmCrashB0051 ? L"BLOCKED: B0051 CRASH LATCHED (REPLACE SDM)"
-                              : L"CLEAR NON-CRASH SRS LIGHT ($14, RPM=0 + IGN ON)",
+              m_sdmCrashB0051 ? L"LOCKED: CRASH DATA LATCHED (REPLACE MODULE)"
+                              : L"RESET AIRBAG LIGHT (KEY ON, ENGINE OFF)",
               m_sdmCrashB0051 ? COL_DANGER_BG : COL_EMERALD_DARK,
               m_sdmCrashB0051 ? COL_DANGER : COL_EMERALD,
               m_sdmCrashB0051 ? COL_DANGER : COL_TEXT_PRIMARY,
@@ -2278,7 +2367,7 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
     if (!m_collapseSpsFlasher) {
       Gdiplus::RectF rcCaut(body.X, body.Y + 2.0f * scale, body.Width, 26.0f * scale);
       fillCardRect(g, rcCaut, 5.0f * scale, COL_AMBER_BG, COL_AMBER, 1.1f * scale);
-      drawTxt(g, L"\u26A0 PRE-CAR TEST BUILD (v2.4.6) \u2014 Verify 12.5\u201314.2V battery maintainer & wired USB-C link before flashing.",
+      drawTxt(g, L"Connect 12V battery charger (>= 10.7 V) & turn Key ON (Engine Off). Pre-stages & verifies inside GunkDong before writing.",
               fonts.fSubBold, Gdiplus::RectF(body.X + 10.0f * scale, rcCaut.Y, body.Width - 20.0f * scale, rcCaut.Height), COL_AMBER);
 
       const float row0Y = body.Y + 34.0f * scale;

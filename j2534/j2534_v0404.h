@@ -13,7 +13,7 @@ extern "C" {
 #endif
 
 #define J2534_API_VERSION "04.04"
-#define J2534_DLL_VERSION "2.1.0"
+#define J2534_DLL_VERSION "3.0.0"
 
 /* Exact Protocol IDs (SAE J2534-1 + GM J2534-2 / Tech2Win) */
 #define J1850VPW                        0x01UL

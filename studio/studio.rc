@@ -15,8 +15,8 @@ IDR_DPDU_DLL      RCDATA "../build/GunkDongleDPDU.dll"
 IDR_J2534_PROBE32 RCDATA "../build/GunkDongleJ2534Probe32.exe"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION     2,4,6,0
-PRODUCTVERSION  2,4,6,0
+FILEVERSION     3,0,0,0
+PRODUCTVERSION  3,0,0,0
 FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
 FILEFLAGS       0x0L
 FILEOS          VOS_NT_WINDOWS32
@@ -29,19 +29,19 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "Sanderson Tech LLC\0"
 #ifdef GUNKDONGLE_SETUP_BUILD
-            VALUE "FileDescription",  "Gunk Dongle Suite v2.4.6 - Commercial Windows Application, J2534 & Tech2Win D-PDU Setup\0"
-            VALUE "InternalName",     "GunkDongleSetup\0"
-            VALUE "OriginalFilename", "GunkDongleSetup_v2.4.6.exe\0"
-            VALUE "ProductName",      "Gunk Dongle Suite Setup\0"
+            VALUE "FileDescription",  "Gunk Dongle 9-3NG & BLS Suite v3.0.0 - Commercial Windows Application, J2534 & Tech2Win D-PDU Setup\0"
+            VALUE "InternalName",     "DongleSuite93BLS_Setup\0"
+            VALUE "OriginalFilename", "DongleSuite93BLS_Setup_v3.0.0.exe\0"
+            VALUE "ProductName",      "Gunk Dongle 9-3NG & BLS Suite Setup\0"
 #else
-            VALUE "FileDescription",  "Gunk Dongle Studio v2.4.6 - CIM & Body Suite, Gunk Firmware, 18-ECU Diagnostics & SPS Manager\0"
-            VALUE "InternalName",     "GunkDongleStudio\0"
-            VALUE "OriginalFilename", "GunkDongleStudio.exe\0"
-            VALUE "ProductName",      "Gunk Dongle Studio\0"
+            VALUE "FileDescription",  "Gunk Dongle 9-3NG & BLS Suite v3.0.0 - Module Upgrades, Airbag SRS, Keys & Diagnostics\0"
+            VALUE "InternalName",     "DongleSuite93BLS\0"
+            VALUE "OriginalFilename", "DongleSuite93BLS.exe\0"
+            VALUE "ProductName",      "Gunk Dongle 9-3NG & BLS Suite\0"
 #endif
-            VALUE "FileVersion",      "2.4.6.0\0"
+            VALUE "FileVersion",      "3.0.0.0\0"
             VALUE "LegalCopyright",   "Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC\0"
-            VALUE "ProductVersion",   "2.4.6.0\0"
+            VALUE "ProductVersion",   "3.0.0.0\0"
         END
     END
     BLOCK "VarFileInfo"

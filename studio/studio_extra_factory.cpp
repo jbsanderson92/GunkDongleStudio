@@ -20,11 +20,11 @@ namespace {
 STUDIO_USE_ACTIVE_THEME_COLORS();
 
 static const wchar_t *kModuleDropdownNames[5] = {
-  L"03_CIM (Steering-Wheel MAUTO Shifters \u2022 Comfort Blinks \u2022 No-ICM)",
-  L"05_REC (3x CHMSL Strobe \u2022 3-Mode Smart LED \u2022 Voltage Reg \u2022 Wiper)",
-  L"04_UEC (<28 mph Cornering Fogs \u2022 3-Mode Smart LED \u2022 12.6V DRL)",
-  L"16_ACC (2-Stage Coolant ACC Start \u2022 \u00B0F/\u00B0C Sync \u2022 Warmup Windows)",
-  L"BCM & Doors (Platform-Filtered 9440 Comfort/Anti-Pinch vs OG Pin-8)"
+  L"Steering Lock & Keys (CIM) \u2014 Wheel Shifters, Blinkers & Radio Delete",
+  L"Rear Fusebox & Lights (REC) \u2014 Brake Tap Pulse, Panic Strobe & LED Bulbs",
+  L"Front Fusebox & Lights (UEC) \u2014 Cornering Fogs, LED Bulbs & DRL Saver",
+  L"Climate & Heated Seats (ACC) \u2014 Cold-Start Seats & Warmup Preset",
+  L"Body, Locks, Doors & Cluster (BCM / Doors / MIU)"
 };
 
 std::wstring utf8ToW(const char *s) {
@@ -37,7 +37,7 @@ std::wstring utf8ToW(const char *s) {
 }
 
 static const wchar_t *kModuleShortPills[5] = {
-  L"CIM", L"REC", L"UEC", L"ACC", L"BCM & Doors"
+  L"Steering (CIM)", L"Rear (REC)", L"Front (UEC)", L"Climate (ACC)", L"Body & Doors"
 };
 
 std::wstring wheelBtnLabelW(uint8_t id) {
@@ -490,16 +490,18 @@ void ExtraFactoryController::actionApplyLiveGunkOption(int modIdx0To3) {
     }
 
     std::vector<uint8_t> rx;
-    const uint8_t req10[2] = {0x10U, 0x02U};
-    (void)m_session->transceiveHwIsotp(bus, txId, rxId, req10, 2U, rx, 700U);
-
     std::wstring secErr;
     bool unlocked = sec_local::unlockModule27(*m_session, bus, txId, rxId, algo, 0x01U, 2U, nullptr, nullptr, secErr);
     if (!unlocked && modIdx0To3 == 2) {
-      unlocked = sec_local::unlockModule27(*m_session, bus, txId, rxId, 0x03FCU, 0x01U, 2U, nullptr, nullptr, secErr);
+      unlocked = sec_local::unlockModule27(*m_session, bus, txId, rxId, 0x034FU, 0x01U, 2U, nullptr, nullptr, secErr);
+    } else if (!unlocked && modIdx0To3 == 1) {
+      unlocked = sec_local::unlockModule27(*m_session, bus, txId, rxId, 0x0349U, 0x01U, 2U, nullptr, nullptr, secErr);
     }
     if (!unlocked) {
-      notify(L"$27 security unlock failed before $3B F7 write: " + secErr, COL_DANGER);
+      notify(isStudioTechHexView()
+                 ? (L"$27 security unlock failed before $3B F7 write: " + secErr)
+                 : (L"Module security unlock failed \u2014 check ignition key is ON: " + secErr),
+             COL_DANGER);
       return;
     }
 
@@ -509,7 +511,10 @@ void ExtraFactoryController::actionApplyLiveGunkOption(int modIdx0To3) {
     memcpy(&req3B[2], &blk, sizeof(blk));
     if (!m_session->transceiveHwIsotp(bus, txId, rxId, req3B, sizeof(req3B), rx, 1000U) ||
         rx.size() < 2U || rx[0] != 0x7BU || rx[1] != kGunkOptDid) {
-      notify(L"Module rejected $3B F7 \u2014 Gunk this module once in Tab 1 (Gunk Modules) first!", COL_AMBER);
+      notify(isStudioTechHexView()
+                 ? L"Module rejected $3B F7 \u2014 install Custom Upgrade first!"
+                 : L"Module settings not active yet \u2014 run Install Custom Upgrade on this module first!",
+             COL_AMBER);
       return;
     }
 
@@ -737,7 +742,7 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
   {
     Gdiplus::RectF rcHero(contentX, y, contentW, S(118.0f));
     fillCard(g, rcHero, S(10.0f), COL_BG_CARD, COL_BORDER_CARD, S(1.3f));
-    drawTxt(g, L"EXTRA FACTORY GUNK  \u2022  <1s LIVE MODULE TUNER ($3B F7) & OEM DID CODING",
+    drawTxt(g, L"CHANGE MODULE SETTINGS  \u2022  INSTANT COMFORT, LIGHTING & CLIMATE CONFIGURATION",
             fonts.fHdr, Gdiplus::RectF(contentX + S(16), y + S(8), contentW - S(270), S(26)), COL_TEXT_PRIMARY);
 
     drawBtn(g, fonts.fSubBold, Gdiplus::RectF(contentX + contentW - S(252), y + S(8), S(236), S(28)),
@@ -801,10 +806,10 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
     drawTxt(g, std::wstring(L"MODULE LOCKED (") + kModuleShortPills[m_selModule] +
                    L" NOT VERIFIED GUNKED ON CONNECTED CAR)",
             fonts.fBodyBold, Gdiplus::RectF(contentX + S(16), y + S(8), contentW - S(260), S(24)), COL_AMBER);
-    drawTxt(g, L"Run [Check Car & Module Status] or [Gunk This Module] in Tab 1 (Gunk Modules), probe $1A F7, or enable Bench Mode in Setup & Handheld.",
+    drawTxt(g, L"Run [Scan Connected Car Modules] or [Install Custom Upgrade] in Tab 1 (Module Upgrades), or click Check Status on the right.",
             fonts.fSub, Gdiplus::RectF(contentX + S(16), y + S(34), contentW - S(260), S(22)), COL_TEXT_PRIMARY);
     drawBtn(g, fonts.fSubBold, Gdiplus::RectF(contentX + contentW - S(236), y + S(14), S(220), S(36)),
-            L"PROBE LIVE $1A F7 NOW", COL_CYAN_BG, COL_CYAN, COL_TEXT_PRIMARY,
+            L"CHECK MODULE UPGRADE STATUS", COL_CYAN_BG, COL_CYAN, COL_TEXT_PRIMARY,
             scale, dongleConnected && !busy, regHit, [this]() { actionReadLiveGunkOption(m_selModule); });
     y += S(76.0f);
   }
@@ -822,7 +827,7 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
     const float cw = contentW - S(32.0f);
     float cy = y + S(12.0f);
 
-    drawTxt(g, L"STEERING-WHEEL MAUTO SHIFTER REMAP  \u2022  I-BUS 0x290 -> P-BUS SENTRONIC (+ / \u2212)",
+    drawTxt(g, L"STEERING WHEEL GEAR SHIFTER BUTTONS (+ / \u2212)",
             fonts.fHdr, Gdiplus::RectF(cx, cy, cw, S(26)), COL_TEXT_PRIMARY);
     cy += S(28.0f);
     drawTxt(g, L"Zero-DTC Guarded: Factory Pin-4 paddle resistor presence untouched (zero B2810); simultaneous Up+Down outputs 0x00 neutral (zero TCM P0826).",

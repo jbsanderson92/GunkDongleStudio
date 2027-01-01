@@ -60,7 +60,7 @@ if ($LASTEXITCODE -ne 0) { throw "i686 dpdu windres failed" }
     -o "$BuildDir\GunkDongleDPDU.dll"
 if ($LASTEXITCODE -ne 0) { throw "GunkDongleDPDU.dll build failed" }
 
-Write-Host "[2/6] Building 32-bit SAE J2534-1/2 (04.04) GunkDongleJ2534.dll (v2.1.0)..."
+Write-Host "[2/7] Building 32-bit SAE J2534-1/2 (04.04) GunkDongleJ2534.dll (v3.0.0)..."
 & i686-w64-mingw32-windres.exe "$J2534Dir\GunkDongleJ2534.rc" -O coff -o "$BuildDir\j2534_res.o"
 if ($LASTEXITCODE -ne 0) { throw "i686 j2534 windres failed" }
 
@@ -89,7 +89,7 @@ try {
     Pop-Location
 }
 
-Write-Host "[5/6] Compiling standalone zero-dependency GunkDongleStudio.exe (v2.4.6)..."
+Write-Host "[5/7] Compiling standalone zero-dependency DongleSuite93BLS.exe (v3.0.0)..."
 & x86_64-w64-mingw32-gcc.exe -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter `
     -finput-charset=UTF-8 -fexec-charset=UTF-8 `
     -I"$StudioDir" -I"$IncDir" `
@@ -132,7 +132,7 @@ Copy-Item "$BuildDir\DongleSuite93BLS.exe" "$DistDir\DongleSuite93BLS.exe" -Forc
 Copy-Item "$BuildDir\DongleSuite93BLS.exe" "$BuildDir\GunkDongleStudio.exe" -Force
 Copy-Item "$BuildDir\DongleSuite93BLS.exe" "$DistDir\GunkDongleStudio.exe" -Force
 
-Write-Host "[6/7] Compiling commercial Windows installer dist\DongleSuite93BLS_Setup_v2.4.11.exe..."
+Write-Host "[6/7] Compiling commercial Windows installer dist\DongleSuite93BLS_Setup_v3.0.0.exe..."
 Push-Location $StudioDir
 try {
     & x86_64-w64-mingw32-windres.exe -DGUNKDONGLE_SETUP_BUILD=1 "studio.rc" -O coff -o "$BuildDir\setup_res.o"
@@ -149,9 +149,9 @@ try {
     "$BuildDir\cim_nvm_93lc66.o" `
     "$BuildDir\setup_res.o" `
     @StudioLibs `
-    -o "$DistDir\DongleSuite93BLS_Setup_v2.4.11.exe"
-if ($LASTEXITCODE -ne 0) { throw "DongleSuite93BLS_Setup_v2.4.11.exe build failed" }
-Copy-Item "$DistDir\DongleSuite93BLS_Setup_v2.4.11.exe" "$DistDir\GunkDongleSetup_v2.4.6.exe" -Force
+    -o "$DistDir\DongleSuite93BLS_Setup_v3.0.0.exe"
+if ($LASTEXITCODE -ne 0) { throw "DongleSuite93BLS_Setup_v3.0.0.exe build failed" }
+Copy-Item "$DistDir\DongleSuite93BLS_Setup_v3.0.0.exe" "$DistDir\GunkDongleSetup_v3.0.0.exe" -Force
 
 Write-Host "[7/7] Compiling standalone zero-dependency Gunk68K.exe (Tech 2 68332 + CANdi + Virtual TIS)..."
 & x86_64-w64-mingw32-gcc.exe -std=c11 -O2 -Wno-unused-parameter -Wno-sign-compare `
@@ -185,4 +185,4 @@ if ($LASTEXITCODE -ne 0) { throw "Gunk68K.exe build failed" }
 Copy-Item "$BuildDir\Gunk68K.exe" "$DistDir\Gunk68K.exe" -Force
 
 Get-ChildItem $BuildDir, $DistDir -File | Where-Object { $_.Extension -in @(".exe", ".dll") } | Select-Object Name, Length | Format-Table -AutoSize
-Write-Host "[SUCCESS] Built DongleSuite93BLS.exe, Gunk68K.exe, DongleSuite93BLS_Setup_v2.4.11.exe, GunkDongleJ2534.dll, GunkDongleDPDU.dll, and GunkDongleJ2534Probe32.exe cleanly."
+Write-Host "[SUCCESS] Built DongleSuite93BLS.exe, Gunk68K.exe, DongleSuite93BLS_Setup_v3.0.0.exe, GunkDongleJ2534.dll, GunkDongleDPDU.dll, and GunkDongleJ2534Probe32.exe cleanly."

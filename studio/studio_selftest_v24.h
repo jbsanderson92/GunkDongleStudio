@@ -118,7 +118,7 @@ inline int runCoexistenceAndAntiBrickAudit(bool runLiveHardwareIfPresent, const 
   };
 
   logf("======================================================================\n");
-  logf(" GunkDongleStudio v2.4.6 - Anti-Brick, 3-Stage CRC & Zero-DTC Self-Test\n");
+  logf(" DongleSuite93BLS v3.0.0 - Anti-Brick, 3-Stage CRC, SRS & Virtual TIS Self-Test\n");
   logf("======================================================================\n");
 
   const std::wstring catPath = globaltis_import::getCatalogJsonPath(false);

@@ -27,6 +27,7 @@
 
 #include "gunk_mod_option_block.h"
 #include "gunkdong_blkx_proto.h"
+#include "gunkdong_cobs_proto.h"
 
 namespace gunk_vtis {
 
@@ -337,6 +338,19 @@ SpsProgramResult executeOfflineSpsCimProgram(const IsotpTransceiveFn &isotp,
                                              const SpsProgressFn &progressFn = nullptr,
                                              const SeedKeySolverFn &keySolver = nullptr);
 
+SpsProgramResult executeOfflineSpsIbusGbfProgram(const SpsTargetDef &target,
+                                                 const IsotpTransceiveFn &isotp,
+                                                 const BlkxStageExecFn &blkxExecFn,
+                                                 const std::function<void(bool)> &pause68kBusFn,
+                                                 const std::function<void()> &sweepUCodesFn,
+                                                 const ResolvedSpsCalibration &cal,
+                                                 uint16_t chunkBytes,
+                                                 uint16_t altAlgo,
+                                                 bool postAeF0,
+                                                 bool benchOverride,
+                                                 uint16_t minVbatMv,
+                                                 const SpsProgressFn &progressFn = nullptr);
+
 // ============================================================================
 // 4. Portable Host GDJ2 COBS Client (Used by Windows Studio, Gunk68K & E2E Tests)
 // ============================================================================
@@ -455,6 +469,102 @@ private:
   std::vector<uint8_t> m_rxQueue;
   size_t               m_rxReadPos   = 0U;
 };
+
+// ============================================================================
+// 6. v3.0.0 Mechanic Language, Non-CIM GBF BLKX Builder, MIU Guard & Forensic SRS
+// ============================================================================
+
+// Returns plain shop-mechanic title (or appends compact hex tag when techHexView==true)
+std::string formatMechanicModuleTitle(const char *tag, bool techHexView = false);
+
+struct GmRegTableRegion {
+  uint32_t addr = 0U;
+  uint32_t len  = 0U;
+};
+
+struct ParsedGmRegTableGbf {
+  bool                          valid          = false;
+  uint8_t                       n_reg          = 0U;
+  uint32_t                      hdr_len        = 0U;
+  uint32_t                      payload_len    = 0U;
+  uint32_t                      total_unpadded = 0U;
+  std::vector<GmRegTableRegion> regions;
+  std::string                   error;
+};
+
+bool parseGmRegTableGbf(const uint8_t *gbf, size_t gbfLen, ParsedGmRegTableGbf &outParsed);
+
+// Explicit 08_MIU (Gauge Cluster 0x246) odometer write-protection:
+// Blocks any flash region overlapping HCS12 odometer EEPROM (0x0000..0x3FFF) or bootloaders
+// and blocks $3B writes to protected odometer / immobilizer DIDs (0x4A, 0x91, 0xE0).
+bool isAllowedMiuWriteDid3B(uint8_t did);
+bool verifyMiuOdometerWriteProtection(const ParsedGmRegTableGbf &parsed, std::string *outErr = nullptr);
+
+// Cross-flash hardware shield for non-CIM I-Bus modules (04_UEC, 05_REC, 16_ACC, 06_BCM, 08_MIU, 17_DDM, 18_PDM)
+CrossFlashVerdict evaluateIbusModuleCrossFlashShield(const char *targetTag,
+                                                     uint32_t expectedAppPn,
+                                                     const LiveEcuSpsInfo &liveInfo);
+
+// Builds a complete GDJ2 32-bit blkx_stage job image for any SW-CAN I-Bus GM_GBF_REG_TABLE module:
+//   - 160 ms 12V HVWU wake -> 33.333 kbps
+//   - [FE 01 3E] + [FE 01 28] on 0x101 -> physical $A5 01 / $A5 03 -> $27 (primary + optional altAlgo)
+//   - GDJ_OP_COMMIT_POINT (autonomous C6 completion on +12V across USB cord yank or BLE drop!)
+//   - Driver GBF ($34 + Packet #1 $36 80 0x00000000 <hdr> + GDJ_OP_UPLOAD32_GBF_STREAM + 250 ms settle)
+//   - App GBF ($34 45s multi-0x78 erase + Packet #1 $36 80 0x00000000 <hdr> + GDJ_OP_UPLOAD32_GBF_STREAM)
+//   - GDJ_OP_VERIFY_A2 ($A2 == 0xE2 0x00) + optional $AE F0 + GDJ_OP_RESTORE (33.3k + 3x [FE 01 20] + $20)
+bool buildIbusGbfGdj2Image(uint16_t txId,
+                           uint16_t chunkBytes,
+                           uint16_t primaryAlgo,
+                           uint16_t altAlgo,
+                           bool postAeF0,
+                           const uint8_t *drvGbf,
+                           size_t drvGbfLen,
+                           const uint8_t *appGbf,
+                           size_t appGbfLen,
+                           bool benchOverride,
+                           uint16_t minVbatMv,
+                           std::vector<uint8_t> &outGdj2,
+                           uint32_t &outCrc32,
+                           uint8_t outSha256[32],
+                           std::string *outErr = nullptr);
+
+// Forensic Airbag & Seatbelt SRS (SDM 0x250 / 0x257 / 0x24C) Classification & GMW3110 $04 Clear
+enum class SdmLoopState : uint8_t {
+  NOT_EQUIPPED = 0,
+  GOOD         = 1, // 1.8 - 3.6 Ohms
+  MARGINAL     = 2, // 1.3 - 1.8 or 3.6 - 4.5 Ohms
+  OPEN_CIRCUIT = 3, // > 4.5 Ohms (open plug / clockspring)
+  SHORTED_WIRE = 4  // < 1.3 Ohms (shorted wire / shunt bar)
+};
+
+struct SdmSquibSpec {
+  uint8_t     index;
+  uint16_t    pid22_primary;  // $22 00 21..2A
+  uint16_t    pid22_alt;      // $22 25 01..0A
+  const char *mechanic_name;
+  const char *saab93_location_hint;
+};
+
+const SdmSquibSpec *getSaab93SdmSquibSpecs(size_t &outCount);
+SdmLoopState        classifySdmLoopRawByte(uint8_t rawByte, bool gotResponse, float &outOhms);
+std::string         formatSdmLoopValueText(SdmLoopState state, float ohms, const char *locationHint = nullptr);
+const char         *describeSaab93SdmDtcPlain(uint16_t rawDtc16, uint8_t symptomByte = 0U);
+
+struct SdmClearResult {
+  bool        cleared_all   = false;
+  bool        used_sid_04   = false;
+  bool        used_sid_14   = false;
+  bool        crash_latched = false;
+  uint8_t     remaining_dtcs = 0U;
+  std::string mechanic_note;
+};
+
+// Executes GMW3110 Service $04 ([04] -> 0x44) as primary clear on SDM 0x250, falling back to
+// $14 FF 00 / $14 FF FF FF / $14 ONLY if SDM replies 7F 04 11 (serviceNotSupported).
+bool sendSdmClearRequestGmw3110(uint16_t sdmTxId,
+                                const IsotpTransceiveFn &isotp,
+                                bool &outUsed04,
+                                bool &outUsed14);
 
 #if defined(_WIN32)
 // Windows portable_data\ (beside .exe) or %LOCALAPPDATA%\GunkSuite directory helpers

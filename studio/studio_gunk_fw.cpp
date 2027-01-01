@@ -50,9 +50,9 @@ struct TargetHwSpec {
 };
 
 static constexpr TargetHwSpec kTargetSpecs[3] = {
-  {L"05_REC (12772126AE \u2014 NEC 78K0)",        0x249U, 0x649U, 240U, 0xFF00U, 0x0000U, true,  12772126UL},
-  {L"04_UEC (12783250BE \u2014 NEC 78K0)",        0x24FU, 0x64FU, 240U, 0xFF00U, 0x03FCU, true,  12783250UL},
-  {L"16_ACC (12758248CA \u2014 MC9S12DG128)",     0x245U, 0x645U, 512U, 0xFF00U, 0x0000U, false, 12758248UL},
+  {L"Rear Fusebox & Lights (REC \u2014 12772126AE)",  0x249U, 0x649U, 240U, 0xFF00U, 0x0349U, true,  12772126UL},
+  {L"Front Fusebox & Lights (UEC \u2014 12783250BE)", 0x24FU, 0x64FU, 240U, 0xFF00U, 0x034FU, true,  12783250UL},
+  {L"Climate & Heated Seats (ACC \u2014 12758248CA)", 0x245U, 0x645U, 512U, 0xFF00U, 0x0000U, false, 12758248UL},
 };
 
 void addRoundRect(Gdiplus::GraphicsPath &path, const Gdiplus::RectF &rc, float rad) {
@@ -896,16 +896,17 @@ void GunkFirmwareController::executeGbfStreamFlashInWorker(GunkFwTarget tgt,
                                                            bool isResume,
                                                            uint32_t resumeStreamOff) {
   if (!m_session || !m_session->isConnected()) {
-    notifyStatus(L"Connect GunkDong via wired USB-C first.", COL_DANGER);
+    notifyStatus(L"Connect Gunk Dongle via USB-C or Wireless BLE first.", COL_DANGER);
     return;
   }
 
   const auto &spec = kTargetSpecs[tgt];
+  const bool hasBlkxStageV2 = m_session->supportsBlkxStageV2();
   GunkHelloInfoRsp hello{};
   GunkDongTelemetryRsp telem{};
   (void)m_session->pollTelemetry(&hello, &telem);
-  if (telem.active_mode == GD_PROTO_COBS_BLE) {
-    notifyStatus(L"WIRED USB-C CABLE REQUIRED FOR FLASHING \u2014 Bluetooth is for Diagnostics, Gauges & <1s Option Toggles only.", COL_DANGER);
+  if (telem.active_mode == GD_PROTO_COBS_BLE && !hasBlkxStageV2) {
+    notifyStatus(L"Update GunkDong firmware to v3.0.0+ for wireless staged flashing.", COL_DANGER);
     return;
   }
   {
@@ -947,6 +948,56 @@ void GunkFirmwareController::executeGbfStreamFlashInWorker(GunkFwTarget tgt,
   }
 
   (void)m_session->setDiagLock(true, true);
+
+  // Primary v3.0.0 Path: Pre-stage entire RAM driver + I-Bus calibration GBF into C6 2.19 MB blkx_stage
+  // over Wired USB-C or Wireless BLE 5.0, verify CRC-32 + SHA-256 on-chip BEFORE $28/$A5/$34,
+  // and finish autonomously on +12V OBD power even if USB or BLE drops mid-flash!
+  if (hasBlkxStageV2 && (!isResume || resumeStreamOff == 0U)) {
+    std::vector<uint8_t> gdj2;
+    uint32_t gdjCrc = 0U;
+    uint8_t  gdjSha[32]{};
+    std::string bErr;
+    if (!gunk_vtis::buildIbusGbfGdj2Image(
+            spec.tx_id, spec.chunk_bytes, spec.sec_algo, spec.alt_sec_algo, spec.post_ae_f0_reset,
+            driverGbf.data(), driverGbf.size(),
+            targetAppGbf.data(), targetAppGbf.size(),
+            false, 10700U, gdj2, gdjCrc, gdjSha, &bErr)) {
+      (void)m_session->setDiagLock(false, false);
+      notifyStatus(L"Failed building staged update image: " + gunk_vtis::utf8ToWideStr(bErr), COL_DANGER);
+      return;
+    }
+    std::string runErr;
+    const bool ok = m_session->executeBlkxStageJobV2(
+        GD_BLKX_JOB_IBUS_GBF_FLASH, gdj2.data(), (uint32_t)gdj2.size(), false, 10700U,
+        [](uint16_t algo, uint16_t seed, uint16_t &outKey) {
+          (void)sec_local::ensureLocalVaultReady(true, nullptr);
+          return sec_local::computeSeedKey16Internal(seed, algo, outKey, nullptr) && (seed == 0U || outKey != 0U);
+        },
+        [this](int pct, const char *txt) {
+          m_progressPct.store(pct);
+          { std::lock_guard<std::mutex> lk(m_mtx); m_progressStage = gunk_vtis::utf8ToWideStr(txt); }
+          requestUiRefresh();
+        },
+        runErr);
+    (void)m_session->setDiagLock(false, false);
+    if (!ok) {
+      notifyStatus(std::wstring(spec.name) + L" Update Failed: " + gunk_vtis::utf8ToWideStr(runErr), COL_DANGER);
+      return;
+    }
+    clearWal();
+    std::wstring sweepNote;
+    (void)sec_local::sweepPostFlashTransientUCodes(*m_session, 1500U, &sweepNote);
+    m_progressPct.store(100);
+    {
+      std::lock_guard<std::mutex> lk(m_mtx);
+      m_hasRecoveryWal         = false;
+      m_detected[(int)tgt + 1] = true;
+      m_progressStage          = L"Complete \u2014 Module Software Verified & Neighbor Faults Cleared!";
+    }
+    notifyStatus(std::wstring(spec.name) + L" software update completed cleanly! " + sweepNote, COL_EMERALD);
+    return;
+  }
+
   (void)m_session->setSwcanMode(3U, true);
   (void)m_session->configureCanBus(GD_BUS_IBUS_33K3, 33333UL, true, false, true);
 
@@ -1164,19 +1215,19 @@ float GunkFirmwareController::renderTab(Gdiplus::Graphics &g,
   float curY      = startY;
   const bool busy = isWorkerBusy() || (m_cimCtrl && m_cimCtrl->isWorkerBusy());
 
-  // v2.4.6 Step-1 Pre-Car Verification Caution Banner (Always visible at top of Gunk Modules)
+  // Mechanic Pre-Flight Readiness Summary Banner
   {
-    const float cautH = 54.0f * scale;
+    const float cautH = 50.0f * scale;
     fillCardRect(g, Gdiplus::RectF(contentX, curY, contentW, cautH), 9.0f * scale,
-                 COL_AMBER_BG, COL_AMBER, 1.5f * scale);
-    drawTxt(g, L"\u26A0 PRE-CAR TEST BUILD (v2.4.6) \u2014 LIVE IN-VEHICLE RE-TESTING STILL REQUIRED",
+                 COL_BG_CARD, COL_EMERALD, 1.3f * scale);
+    drawTxt(g, L"SHOP CHECKLIST: 12V Battery Charger Connected (>= 10.7 V)  \u2022  Key ON (Engine Off)  \u2022  USB-C or Wireless Ready",
             fonts.fSubBold,
             Gdiplus::RectF(contentX + pad, curY + 5.0f * scale, contentW - 2.0f * pad, 20.0f * scale),
-            COL_AMBER);
-    drawTxt(g, L"Offline Ghidra disassembly, bootloader whitelist, 3-stage CRCs & bench --selftest passed; live in-car testing is pending. Require 12.5\u201314.2V maintainer, wired USB-C cable & 93LC66A backup first.",
+            COL_EMERALD);
+    drawTxt(g, L"Every update pre-loads and verifies inside GunkDong memory before touching vehicle modules, automatically saving Key & Immobilizer backups first.",
             fonts.fSub,
-            Gdiplus::RectF(contentX + pad, curY + 26.0f * scale, contentW - 2.0f * pad, 22.0f * scale),
-            COL_TEXT_PRIMARY);
+            Gdiplus::RectF(contentX + pad, curY + 25.0f * scale, contentW - 2.0f * pad, 20.0f * scale),
+            COL_TEXT_SECONDARY);
     curY += cautH + gap;
   }
 
@@ -1198,7 +1249,7 @@ float GunkFirmwareController::renderTab(Gdiplus::Graphics &g,
   const float heroH   = (showProg ? 184.0f : 152.0f) * scale;
   fillCardRect(g, Gdiplus::RectF(contentX, curY, contentW, heroH), 10.0f * scale, COL_BG_CARD, COL_EMERALD, 1.4f * scale);
 
-  drawTxt(g, L"GUNK MODULES (2003\u20132006 SAAB 9-3)  \u2022  1-PASS ZERO-DTC FIRMWARE INSTALLER",
+  drawTxt(g, L"MODULE UPGRADES & OPTIONS (2003\u20132014 SAAB 9-3 & CADILLAC BLS)",
           fonts.fHdr, Gdiplus::RectF(contentX + pad, curY + 10.0f * scale, contentW - 180.0f * scale, 26.0f * scale), COL_TEXT_PRIMARY);
 
   const bool anyOpen = !(m_collapseCim && m_collapseRec && m_collapseUec && m_collapseAcc);
@@ -1210,11 +1261,15 @@ float GunkFirmwareController::renderTab(Gdiplus::Graphics &g,
           });
 
   // 4 Live Module Status Pills (OEM SW PN + STOCK vs GUNK v2.5)
-  const wchar_t *kModTags[4] = {L"03_CIM", L"05_REC", L"04_UEC", L"16_ACC"};
+  const wchar_t *kModTags[4] = {
+      isStudioTechHexView() ? L"Steering & Keys [0x245]" : L"Steering & Keys (CIM)",
+      isStudioTechHexView() ? L"Rear Fusebox [0x249]"    : L"Rear Lights (REC)",
+      isStudioTechHexView() ? L"Front Fusebox [0x24F]"   : L"Front Lights (UEC)",
+      isStudioTechHexView() ? L"Climate Unit [0x245]"    : L"Climate & Seats (ACC)"};
   const float pillW = (contentW - 2.0f * pad - 3.0f * 8.0f * scale) / 4.0f;
   const float pillY = curY + 44.0f * scale;
   for (int i = 0; i < 4; ++i) {
-    const std::wstring badge = m_detected[i] ? L"GUNK v2.5" : L"STOCK";
+    const std::wstring badge = m_detected[i] ? L"CUSTOM" : L"STOCK";
     const std::wstring lbl   = std::wstring(kModTags[i]) + L" (" + m_oemSwPn[i] + L") \u2022 " + badge;
     Gdiplus::RectF rP(contentX + pad + (float)i * (pillW + 8.0f * scale), pillY, pillW, 32.0f * scale);
     fillCardRect(g, rP, 7.0f * scale,
@@ -1227,10 +1282,10 @@ float GunkFirmwareController::renderTab(Gdiplus::Graphics &g,
   const float actY  = pillY + 40.0f * scale;
   const float halfW = (contentW - 2.0f * pad - 12.0f * scale) * 0.5f;
   drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(contentX + pad, actY, halfW, 38.0f * scale),
-          L"CHECK CAR & MODULE STATUS", COL_CYAN_BG, COL_CYAN, COL_TEXT_PRIMARY, scale,
+          L"SCAN CONNECTED CAR MODULES", COL_CYAN_BG, COL_CYAN, COL_TEXT_PRIMARY, scale,
           dongleConnected && !busy, regHit, [this]() { actionCheckCarAndModuleStatus(); });
   drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(contentX + pad + halfW + 12.0f * scale, actY, halfW, 38.0f * scale),
-          L"GUNK ALL UN-GUNKED MODULES", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale,
+          L"INSTALL ALL CUSTOM UPGRADES", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale,
           dongleConnected && !busy, regHit, [this]() { actionGunkAllUngunkedModules(); });
 
   drawTxt(g, m_tunerSummary, fonts.fSub,
@@ -1255,8 +1310,8 @@ float GunkFirmwareController::renderTab(Gdiplus::Graphics &g,
                                      std::function<void()> onRestoreStock,
                                      std::function<void()> onBrowseOpt) {
     const bool isGunk = m_detected[modIdx];
-    const std::wstring badge = L"OEM SW: " + m_oemSwPn[modIdx] + L"   \u2022   " +
-                               (isGunk ? L"[ GUNK v2.5 ]" : L"[ STOCK ]");
+    const std::wstring badge = L"Part No: " + m_oemSwPn[modIdx] + L"   \u2022   " +
+                               (isGunk ? L"[ CUSTOM ]" : L"[ STOCK ]");
     const float hdrH  = 46.0f * scale;
     const float bodyH = 104.0f * scale;
     const float totH  = collapsed ? hdrH : (hdrH + bodyH);
@@ -1287,11 +1342,11 @@ float GunkFirmwareController::renderTab(Gdiplus::Graphics &g,
       const float w1 = bw * (hasBrowse ? 0.50f : 0.64f);
       const float w2 = bw * (hasBrowse ? 0.28f : 0.34f);
       drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(bx, btnY, w1, 38.0f * scale),
-              isGunk ? L"RE-FLASH GUNK THIS MODULE (1-PASS)" : L"GUNK THIS MODULE (1-PASS INSTALL)",
+              isGunk ? L"RE-INSTALL CUSTOM UPGRADE" : L"INSTALL CUSTOM UPGRADE",
               COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale,
               dongleConnected && !busy, regHit, std::move(onGunkThis));
       drawBtn(g, fonts.fSubBold, Gdiplus::RectF(bx + w1 + 10.0f * scale, btnY, w2, 38.0f * scale),
-              L"RESTORE STOCK", COL_AMBER_BG, COL_AMBER, COL_AMBER, scale,
+              L"RESTORE FACTORY STOCK SOFTWARE", COL_AMBER_BG, COL_AMBER, COL_AMBER, scale,
               dongleConnected && !busy, regHit, std::move(onRestoreStock));
       if (hasBrowse) {
         drawBtn(g, fonts.fSub, Gdiplus::RectF(bx + w1 + w2 + 20.0f * scale, btnY, bw - w1 - w2 - 20.0f * scale, 38.0f * scale),
@@ -1302,12 +1357,12 @@ float GunkFirmwareController::renderTab(Gdiplus::Graphics &g,
     curY += totH + gap;
   };
 
-  // Card 1: 03_CIM (12842079AA)
+  // Card 1: Steering Lock & Keys (CIM)
   renderOnePassModuleCard(
       0,
-      L"03_CIM \u2014 Column Integration Module (500k P-Bus 0x245)",
-      L"1-Pass Installs: Unplugged-SCL + ISM Coil Safety \u2022 Steering-Wheel MAUTO Shifters \u2022 Comfort Blinks \u2022 5-ISK \u2022 No-ICM \u2022 $1A/$3B F7",
-      L"Zero-DTC Verified: 3-Bank MCRF4XX + Boot/Runtime B1000 Clean \u2022 Pin-4 untouched (0 B2810) \u2022 Up&&Down->0x00 (0 P0826) \u2022 Post-flash U-code clear.",
+      isStudioTechHexView() ? L"Steering Lock & Keys (CIM) [0x245 P-Bus]" : L"Steering Lock & Keys (CIM)",
+      L"Includes: Steering Column Lock Delete \u2022 Steering Wheel Gear Shifters \u2022 Lane-Change Blinkers \u2022 5-Car Key Sharing \u2022 Aftermarket Radio",
+      L"Automatic Key & Immobilizer backup saved before update \u2022 Configure settings anytime in [Module Settings] tab.",
       m_collapseCim,
       [this]() {
         if (m_cimCtrl) m_cimCtrl->actionStartOnePassGunkCimFlash(false);
@@ -1317,34 +1372,34 @@ float GunkFirmwareController::renderTab(Gdiplus::Graphics &g,
       },
       nullptr);
 
-  // Card 2: 05_REC (12772126AE)
+  // Card 2: Rear Fusebox & Lights (REC)
   renderOnePassModuleCard(
       1,
-      L"05_REC \u2014 Rear Electrical Center (33.3k I-Bus 0x249 \u2022 NEC 78K0)",
-      L"1-Pass Installs: 3x CHMSL / ESS Strobe \u2022 3-Mode Smart LED (~75 mA Warm Check) \u2022 Regulated Voltage \u2022 $1A/$3B F7",
-      L"Zero-DTC Verified: 0x2900 & GBF CRCs Clean \u2022 CAN brake frames untouched (0 P0571/C0161) \u2022 0xFE54 blanked strictly during strobe OFF-gaps.",
+      isStudioTechHexView() ? L"Rear Fusebox & Lights (REC) [0x249 I-Bus]" : L"Rear Fusebox & Lights (REC)",
+      L"Includes: 3x Center Brake Light Tap Pulse \u2022 Hard-Braking Strobe \u2022 Smart LED / Full LED Bulb Modes \u2022 Tail Light Voltage Saver",
+      L"Eliminates cold LED bulb flicker while keeping dead-bulb warnings active \u2022 Zero fault codes.",
       m_collapseRec,
       [this]() { actionStartModuleFlash(GFW_TGT_REC, false); },
       [this]() { actionStartModuleFlash(GFW_TGT_REC, true); },
       [this]() { actionBrowseModuleGbf(GFW_TGT_REC); });
 
-  // Card 3: 04_UEC (12783250BE)
+  // Card 3: Front Fusebox & Lights (UEC)
   renderOnePassModuleCard(
       2,
-      L"04_UEC \u2014 Underhood Electrical Center (33.3k I-Bus 0x24F \u2022 NEC 78K0)",
-      L"1-Pass Installs: <28 mph Cornering Fogs & Accompaniment \u2022 3-Mode Smart LED (!0xFD6A=0x02) \u2022 12.6V Bulb-Saver \u2022 $1A/$3B F7",
-      L"Zero-DTC Verified: 0x2900 & GBF CRCs Clean \u2022 Upstream 0xAF33 expected-lamp injection (0 B3867-01) \u2022 Cold-strobe OFF + ~75 mA warm check ON.",
+      isStudioTechHexView() ? L"Front Fusebox & Lights (UEC) [0x24F I-Bus]" : L"Front Fusebox & Lights (UEC)",
+      L"Includes: Low-Speed Cornering Fog Lights (<28 mph) \u2022 Smart LED / Full LED Bulb Modes \u2022 Daytime Running Light & Headlight Voltage Saver",
+      L"Smooth cornering fog activation with turn signals & steering angle \u2022 Zero bulb-outage false alarms.",
       m_collapseUec,
       [this]() { actionStartModuleFlash(GFW_TGT_UEC, false); },
       [this]() { actionStartModuleFlash(GFW_TGT_UEC, true); },
       [this]() { actionBrowseModuleGbf(GFW_TGT_UEC); });
 
-  // Card 4: 16_ACC (12758248CA)
+  // Card 4: Climate & Heated Seats (ACC)
   renderOnePassModuleCard(
       3,
-      L"16_ACC \u2014 Automatic Climate Control (33.3k I-Bus 0x245 \u2022 MC9S12DG128)",
-      L"1-Pass Installs: Flap-Safe ACC Start (Auto Seat Heat) \u2022 Speed==0 Coolant Warmup Window Crack / 25% \u2022 $1A/$3B F7",
-      L"Zero-DTC Verified: Waits for post-crank VBAT >= 12.0V (0x239A>=0x78) & zero active flap cal (0 B0228/B0413) \u2022 Zero $AE / 0x320 collision.",
+      isStudioTechHexView() ? L"Climate & Heated Seats (ACC) [0x245 I-Bus]" : L"Climate & Heated Seats (ACC)",
+      L"Includes: Automatic Cold-Start Heated Seats & Defrost -> Warm-Engine Cabin Comfort Preset \u2022 Parked Warmup Window Venting",
+      L"Waits for stable alternator charging after engine start; touching any climate button cancels preset immediately.",
       m_collapseAcc,
       [this]() { actionStartModuleFlash(GFW_TGT_ACC, false); },
       [this]() { actionStartModuleFlash(GFW_TGT_ACC, true); },

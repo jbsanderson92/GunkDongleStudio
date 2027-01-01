@@ -68,9 +68,9 @@ static constexpr UINT WM_APP_GITHUB_UPDATE_FOUND      = WM_APP + 21;
 static constexpr UINT WM_APP_GITHUB_UPDATE_DOWNLOADED = WM_APP + 22;
 static constexpr UINT WM_APP_GUNK68K_FINISHED         = WM_APP + 23;
 
-static constexpr int kStudioVerMajor = 2;
-static constexpr int kStudioVerMinor = 4;
-static constexpr int kStudioVerPatch = 6;
+static constexpr int kStudioVerMajor = 3;
+static constexpr int kStudioVerMinor = 0;
+static constexpr int kStudioVerPatch = 0;
 
 struct GithubReleaseUpdateInfo {
   std::wstring tag;
@@ -2576,7 +2576,7 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
                g_app.hello.fw_major, g_app.hello.fw_minor, g_app.hello.fw_patch);
       banner += ver;
     } else {
-      banner += L" \u2022 v2.4.11";
+      banner += L" \u2022 v3.0.0";
     }
 
     Gdiplus::ARGB dotCol = g_app.isConnected ? COL_EMERALD
@@ -2601,9 +2601,10 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
                });
 
     const float rx = marginX + hdrW - rightControlsW;
-    Gdiplus::RectF rcTheme(rx, hy + S(1), S(140), S(40));
-    Gdiplus::RectF rcTray(rx + S(146), hy + S(1), S(86), S(40));
-    Gdiplus::RectF rcCom(rx + S(238), hy + S(1), S(216), S(40));
+    Gdiplus::RectF rcTheme(rx, hy + S(1), S(124), S(40));
+    Gdiplus::RectF rcTray(rx + S(128), hy + S(1), S(74), S(40));
+    Gdiplus::RectF rcHex(rx + S(206), hy + S(1), S(76), S(40));
+    Gdiplus::RectF rcCom(rx + S(286), hy + S(1), S(168), S(40));
     Gdiplus::RectF rcRef(rx + S(460), hy + S(1), S(100), S(40));
     Gdiplus::RectF rcCon(rx + S(566), hy + S(1), S(134), S(40));
 
@@ -2644,6 +2645,17 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
                                ? L"Minimize-to-Tray: ON (minimizing hides Studio cleanly to the Windows notification tray)."
                                : L"Minimize-to-Tray: OFF (standard taskbar minimize).",
                            COL_TEAL);
+               });
+    const bool hexOn = isStudioTechHexView();
+    drawButton(g, fSubBold.get(), rcHex,
+               hexOn ? L"Hex: ON" : L"Hex: OFF",
+               hexOn ? COL_CYAN_BG : COL_BG_CTRL,
+               hexOn ? COL_CYAN : COL_BORDER_CARD,
+               COL_TEXT_PRIMARY, true, true, []() {
+                 const bool nowOn = toggleStudioTechHexView();
+                 setStatus(nowOn ? L"Technical Hex View: ON (appends developer CAN IDs & protocol details)."
+                                 : L"Technical Hex View: OFF (clean shop-mechanic view).",
+                           COL_CYAN);
                });
 std::wstring portText = L"SELECT COM PORT   ";
     if (g_app.selectedPortIdx >= 0 && g_app.selectedPortIdx < (int)g_app.ports.size()) {
@@ -2724,7 +2736,7 @@ std::wstring portText = L"SELECT COM PORT   ";
 
     // 1-Click [Launch Gunk68K Tech 2] Handoff Button + [Make Portable (.zip)] Exporter
     const bool g68Active = g_app.gunk68kRunning.load();
-    drawBadge(g68Active ? L"GUNK68K ACTIVE" : L"Launch Gunk68K Tech 2", S(178),
+    drawBadge(g68Active ? L"TECH 2 ACTIVE" : L"Launch Tech 2 (Gunk68K)", S(182),
               g68Active ? COL_AMBER_BG : 0xFF102D3A,
               g68Active ? COL_AMBER    : COL_CYAN,
               COL_TEXT_PRIMARY,
@@ -2742,7 +2754,7 @@ std::wstring portText = L"SELECT COM PORT   ";
                COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
     } else if (!g_app.isConnected && isAnySuiteJobOrPauseActive()) {
       fillRoundRect(g, rcLink, S(7.0f), COL_AMBER_BG, COL_AMBER, S(1.3f));
-      drawText(g, L"PAUSED \u2014 USB-C UNPLUGGED (DONGLE HOLDING $3E)", fSubBold.get(), rcLink,
+      drawText(g, L"PAUSED \u2014 CABLE UNPLUGGED (DONGLE HOLDING SESSION)", fSubBold.get(), rcLink,
                COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
     } else if (g_app.isConnected && isAnySuiteJobOrPauseActive()) {
       fillRoundRect(g, rcLink, S(7.0f), 0xFF122834, COL_CYAN, S(1.3f));
@@ -2814,12 +2826,12 @@ std::wstring portText = L"SELECT COM PORT   ";
       registerHit(rc, true, std::move(onSlotClick));
     };
 
-    renderNavSlot(0, L"Gunk Modules",       g_app.activePage == PAGE_GUNK_FW,       COL_EMERALD, [&]() { switchToPage(PAGE_GUNK_FW); });
-    renderNavSlot(1, L"Extra Factory Gunk", g_app.activePage == PAGE_EXTRA_FACTORY, COL_EMERALD, [&]() { switchToPage(PAGE_EXTRA_FACTORY); });
-    renderNavSlot(2, L"TCM Editor",         g_app.activePage == PAGE_TCM_SUITE,     COL_CYAN,    [&]() { switchToPage(PAGE_TCM_SUITE); });
-    renderNavSlot(3, L"CIM & Keys",            g_app.activePage == PAGE_CIM_SUITE,     COL_EMERALD, [&]() { switchToPage(PAGE_CIM_SUITE); });
-    renderNavSlot(4, L"Diagnostics",           g_app.activePage == PAGE_DIAG_SPS,      COL_CYAN,    [&]() { switchToPage(PAGE_DIAG_SPS); });
-    renderNavSlot(5, L"Setup & Handheld",      inSetupHandheld,                        COL_EMERALD, [&]() {
+    renderNavSlot(0, L"Module Upgrades",      g_app.activePage == PAGE_GUNK_FW,       COL_EMERALD, [&]() { switchToPage(PAGE_GUNK_FW); });
+    renderNavSlot(1, L"Module Settings",      g_app.activePage == PAGE_EXTRA_FACTORY, COL_EMERALD, [&]() { switchToPage(PAGE_EXTRA_FACTORY); });
+    renderNavSlot(2, L"Transmission (TCM)",   g_app.activePage == PAGE_TCM_SUITE,     COL_CYAN,    [&]() { switchToPage(PAGE_TCM_SUITE); });
+    renderNavSlot(3, L"Steering Lock & Keys", g_app.activePage == PAGE_CIM_SUITE,     COL_EMERALD, [&]() { switchToPage(PAGE_CIM_SUITE); });
+    renderNavSlot(4, L"Faults & Airbag SRS",  g_app.activePage == PAGE_DIAG_SPS,      COL_CYAN,    [&]() { switchToPage(PAGE_DIAG_SPS); });
+    renderNavSlot(5, L"Setup & Handheld",     inSetupHandheld,                        COL_EMERALD, [&]() {
       if (!inSetupHandheld) switchToPage(PAGE_LOCAL_VAULT);
     });
   }
@@ -3017,7 +3029,7 @@ void handleGlobalDropFiles(HWND hwnd, HDROP hDrop) {
     // 2b3. 01_ECM Trionic 8 / MCP binary files are read-only in v2.4.5
     if ((fsz == 1048576ULL || fsz == 262400ULL) &&
         bnLow.size() >= 4U && bnLow.substr(bnLow.size() - 4U) == L".bin") {
-      setStatus(L"01_ECM (Trionic 8 / MCP) flashing is removed in v2.4.5 \u2014 ECM is read-only ($1A ID & DTCs in Diagnostics).", COL_AMBER);
+      setStatus(L"Engine Computer (ECM) flashing is disabled in v3.0.0 \u2014 ECM is read-only (Part Number & Fault Codes).", COL_AMBER);
       continue;
     }
 
@@ -3210,7 +3222,7 @@ bool winHttpFetchUrlBytes(const std::wstring &url,
     pathAndQuery.append(uc.lpszExtraInfo, uc.dwExtraInfoLength);
   }
 
-  HINTERNET hSess = WinHttpOpen(L"GunkDongleStudio-Updater/2.4.6",
+  HINTERNET hSess = WinHttpOpen(L"DongleSuite93BLS-Updater/3.0.0",
                                 WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                 WINHTTP_NO_PROXY_NAME,
                                 WINHTTP_NO_PROXY_BYPASS, 0);
@@ -4204,8 +4216,8 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
       }
       std::wstring prompt =
-          L"A new Gunk Dongle Studio update is available on GitHub!\n\n"
-          L"Installed Version:   v2.4.6\n"
+          L"A new Gunk Dongle 9-3NG & BLS Suite update is available on GitHub!\n\n"
+          L"Installed Version:   v3.0.0\n"
           L"Latest Release:      " + pInfo->tag + L"\n"
           L"Update Package:      " + pInfo->asset_name + L"\n\n"
           L"Click OK to automatically download and launch the update now.";
@@ -4312,9 +4324,9 @@ LRESULT CALLBACK SplashWndProc(HWND hSplash, UINT msg, WPARAM wp, LPARAM lp) {
       fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
       Gdiplus::SolidBrush fg1(Gdiplus::Color(0xFF, 0xEC, 0xF2, 0xF6));
       Gdiplus::SolidBrush fg2(Gdiplus::Color(0xFF, 0x00, 0xC8, 0xFF));
-      g.DrawString(L"GUNK DONGLE STUDIO  v2.4.6", -1, &fBig,
+      g.DrawString(L"GUNK DONGLE 9-3NG & BLS SUITE  v3.0.0", -1, &fBig,
                    Gdiplus::RectF(12.0f, 24.0f, (float)rc.right - 24.0f, 44.0f), &fmt, &fg1);
-      g.DrawString(L"Zero-DTC 2003\u20132006 Saab 9-3 Suite  \u2022  Loading 1,712 SPS Packages Async...",
+      g.DrawString(L"2003\u20132014 Saab 9-3NG & Cadillac BLS  \u2022  Loading Calibration Catalog...",
                    -1, &fSub, Gdiplus::RectF(12.0f, 76.0f, (float)rc.right - 24.0f, 34.0f), &fmt, &fg2);
     }
     EndPaint(hSplash, &ps);
@@ -4337,7 +4349,7 @@ HWND createImmediateSplashWindow(HINSTANCE hInst, float sc) {
   const int sx = (GetSystemMetrics(SM_CXSCREEN) - sw) / 2;
   const int sy = (GetSystemMetrics(SM_CYSCREEN) - sh) / 2;
   HWND hSplash = CreateWindowExW(
-      WS_EX_TOPMOST | WS_EX_TOOLWINDOW, swc.lpszClassName, L"Gunk Dongle Studio v2.4.6",
+      WS_EX_TOPMOST | WS_EX_TOOLWINDOW, swc.lpszClassName, L"Gunk Dongle 9-3NG & BLS Suite v3.0.0",
       WS_POPUP | WS_VISIBLE, sx, sy, sw, sh, nullptr, nullptr, hInst, nullptr);
   if (hSplash) {
     UpdateWindow(hSplash);
@@ -4430,6 +4442,79 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
         LocalFree(argv);
         return rc;
       }
+      if (_wcsicmp(argv[i], L"--hil-stage-test") == 0 && (i + 1 < argc)) {
+        std::wstring comArg = argv[i + 1];
+        DongleSession sess;
+        std::wstring cErr;
+        auto pOut = [](const std::string &s) {
+          HANDLE hStd = GetStdHandle(STD_OUTPUT_HANDLE);
+          if (hStd && hStd != INVALID_HANDLE_VALUE) {
+            DWORD wr = 0;
+            WriteFile(hStd, s.data(), (DWORD)s.size(), &wr, nullptr);
+          }
+        };
+        if (!sess.connect(comArg, &cErr)) {
+          pOut("[HIL_PC_STAGE] ok=0 err=" + wideToUtf8(cErr) + "\n");
+          LocalFree(argv);
+          return 1;
+        }
+        GunkHelloInfoRsp hi{};
+        GunkDongTelemetryRsp tl{};
+        (void)sess.pollTelemetry(&hi, &tl);
+        char fwStr[24]{};
+        snprintf(fwStr, sizeof(fwStr), "%u.%u.%u", hi.fw_major, hi.fw_minor, hi.fw_patch);
+
+        auto buildSyntheticGdj2 = [](uint8_t bus, uint16_t txId, uint32_t blobBytes, uint32_t seed) {
+          std::vector<uint8_t> img;
+          const uint32_t scriptLen = 3U;
+          const uint32_t totalLen  = (uint32_t)sizeof(GdBlkxJobImgHdrV2) + scriptLen + blobBytes;
+          img.resize(totalLen, 0U);
+          GdBlkxJobImgHdrV2 h{};
+          h.magic           = GD_BLKX_JOB_MAGIC_V2;
+          h.bus             = bus;
+          h.flags           = GDJ_HF_BENCH_OVERRIDE;
+          h.pad_byte        = 0x00U;
+          h.rsv             = 0U;
+          h.tx_id           = txId;
+          h.rx_id           = (uint16_t)(txId + 0x400U);
+          h.func_id         = 0x101U;
+          h.tp_interval_ms  = 2000U;
+          h.abort_settle_ms = 80U;
+          h.min_vbat_mv     = 10700U;
+          h.script_len      = scriptLen;
+          h.blob_len        = blobBytes;
+          memcpy(img.data(), &h, sizeof(h));
+          uint8_t *sc = img.data() + sizeof(GdBlkxJobImgHdrV2);
+          sc[0] = GDJ_OP_END; sc[1] = 0U; sc[2] = 0U;
+          uint8_t *bl = sc + scriptLen;
+          uint32_t x = seed;
+          for (uint32_t k = 0U; k < blobBytes; ++k) {
+            x ^= (x << 13U); x ^= (x >> 17U); x ^= (x << 5U);
+            bl[k] = (uint8_t)(x & 0xFFU);
+          }
+          return img;
+        };
+
+        const auto cimImg = buildSyntheticGdj2(0U, 0x245U, 185344UL, 0x9EDE969FUL);
+        const auto accImg = buildSyntheticGdj2(1U, 0x245U, 250880UL, 0x2127B1B6UL);
+        uint32_t cimMs = 0U, accMs = 0U;
+        std::string e1, e2;
+        const bool ok1 = sess.stageVerifyAndAbortV2(GD_BLKX_JOB_CIM_FLASH_179K, cimImg.data(), (uint32_t)cimImg.size(), cimMs, e1);
+        const bool ok2 = sess.stageVerifyAndAbortV2(GD_BLKX_JOB_IBUS_GBF_FLASH, accImg.data(), (uint32_t)accImg.size(), accMs, e2);
+        sess.disconnect();
+
+        char outLine[320]{};
+        snprintf(outLine, sizeof(outLine),
+                 "[HIL_PC_STAGE] ok=%d fw=%s cim181k_ok=%d cim_bytes=%u cim_ms=%u acc245k_ok=%d acc_bytes=%u acc_ms=%u err=%s\n",
+                 (ok1 && ok2 && strcmp(fwStr, "3.0.0") == 0) ? 1 : 0,
+                 fwStr,
+                 ok1 ? 1 : 0, (unsigned)cimImg.size(), (unsigned)cimMs,
+                 ok2 ? 1 : 0, (unsigned)accImg.size(), (unsigned)accMs,
+                 (!e1.empty() ? e1.c_str() : (!e2.empty() ? e2.c_str() : "none")));
+        pOut(outLine);
+        LocalFree(argv);
+        return (ok1 && ok2 && strcmp(fwStr, "3.0.0") == 0) ? 0 : 1;
+      }
       if (_wcsicmp(argv[i], L"--quicksync-2006") == 0) {
         std::wstring comArg = (i + 1 < argc) ? argv[i + 1] : L"AUTO";
         gd_studio::local_vault_ui::LocalVaultUiController cliVault;
@@ -4515,18 +4600,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
       if (ok) {
         int ans = MessageBoxW(
             nullptr,
-            L"Gunk Dongle Suite v2.4.6 installed successfully!\n\n"
+            L"Gunk Dongle 9-3NG & BLS Suite v3.0.0 installed successfully!\n\n"
             L"\u2022 App: C:\\Program Files (x86)\\Sanderson Tech\\Gunk Dongle Studio\\GunkDongleStudio.exe\n"
             L"\u2022 Drivers: C:\\ProgramData\\GunkDongle\\ (GunkDongleJ2534.dll + GunkDongleDPDU.dll)\n"
             L"\u2022 Shortcuts: Start Menu & Desktop\n\n"
-            L"Launch Gunk Dongle Studio v2.4.6 now?",
-            L"Gunk Dongle Suite v2.4.6 Setup",
+            L"Launch Gunk Dongle 9-3NG & BLS Suite v3.0.0 now?",
+            L"Gunk Dongle 9-3NG & BLS Suite v3.0.0 Setup",
             MB_ICONINFORMATION | MB_YESNO);
         if (ans == IDYES) {
           ShellExecuteW(nullptr, L"open", j2534::kAppExePathW, nullptr, j2534::kAppInstallDirW, SW_SHOWNORMAL);
         }
       } else {
-        MessageBoxW(nullptr, msg.c_str(), L"Gunk Dongle Suite v2.4.6 Setup", MB_ICONERROR | MB_OK);
+        MessageBoxW(nullptr, msg.c_str(), L"Gunk Dongle 9-3NG & BLS Suite v3.0.0 Setup", MB_ICONERROR | MB_OK);
       }
     }
     return ok ? 0 : 1;
@@ -4603,7 +4688,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     initH = std::min<int>(initH, (int)(workArea.bottom - workArea.top));
   }
 
-  const std::wstring wndTitle = std::wstring(SUITE_EDITION_WINDOW_TITLE_W) + L" v2.4.11  \u2014  Sanderson Tech LLC";
+  const std::wstring wndTitle = std::wstring(SUITE_EDITION_WINDOW_TITLE_W) + L" v3.0.0  \u2014  Sanderson Tech LLC";
   HWND hwnd = CreateWindowExW(
       0, wc.lpszClassName,
       wndTitle.c_str(),

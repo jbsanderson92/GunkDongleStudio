@@ -4742,7 +4742,7 @@ float TcmSuiteController::renderTab(Gdiplus::Graphics &g,
     if (drawPass) {
       Gdiplus::RectF rcCaut(cx, cy, cw, S(30));
       fillCardRect(g, rcCaut, S(6), COL_AMBER_BG, COL_AMBER, S(1.2f));
-      drawTxt(g, L"\u26A0 PRE-CAR TEST BUILD (v2.4.6) \u2014 Require 12.5\u201314.2V battery maintainer, wired USB-C cable & verified 64 KB Golden Stock backup.",
+      drawTxt(g, L"\u26A0 SAFETY CHECK (v3.0.0) \u2014 Connect 12.5\u201314.2V battery charger, keep key ON & save 64 KB Stock backup first.",
               fonts.fSubBold, Gdiplus::RectF(cx + S(12), cy, cw - S(24), S(30)), COL_AMBER);
     }
     cy += S(38.0f);

@@ -1608,7 +1608,7 @@ bool LocalVaultUiController::executeSyncWorker(bool quick2006Only,
   }
   if (!pongOk) {
     CloseHandle(hCom);
-    outSummary = L"No GDSYNC response on " + comPort + L" \u2014 ensure GunkDiag v2.4.6 firmware is flashed & SD card inserted.";
+    outSummary = L"No GDSYNC response on " + comPort + L" \u2014 ensure GunkDiag v3.0.0 firmware is flashed & SD card inserted.";
     setSyncStage(outSummary);
     m_syncActive.store(false);
     logCli("[FAIL] %s\n", wideToUtf8(outSummary).c_str());

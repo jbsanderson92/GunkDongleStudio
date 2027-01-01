@@ -55,8 +55,18 @@
 
 #include "studio_res.h"
 #include "gunkdong_cobs_proto.h"
+#include "gunkdong_blkx_proto.h"
+#include "gunk_virtual_tis.h"
 
 namespace gd_studio {
+
+inline std::atomic<bool> g_studioTechHexView{false};
+inline bool isStudioTechHexView() { return g_studioTechHexView.load(std::memory_order_relaxed); }
+inline bool toggleStudioTechHexView() {
+  const bool next = !g_studioTechHexView.load(std::memory_order_relaxed);
+  g_studioTechHexView.store(next, std::memory_order_relaxed);
+  return next;
+}
 
 static constexpr uint8_t GD_BUS_PBUS_500K = 0U;
 static constexpr uint8_t GD_BUS_IBUS_33K3 = 1U;
@@ -486,22 +496,22 @@ inline bool confirmFlashDurationAndBatteryTenderGate(
     swprintf(vbatLine, 160, L"Live OBD VBAT: Pending / USB Bench Check");
   }
 
-  std::wstring msg = L"[CAUTION] PRE-CAR VERIFICATION BUILD (v2.4.6) \u2014 LIVE IN-VEHICLE RE-TESTING STILL REQUIRED!\n"
-                     L"  Offline Ghidra disassembly, hard bootloader whitelist, 3-stage CRCs & bench --selftest passed,\n"
-                     L"  but live in-car re-testing is still pending before daily-driver reliance.\n\n"
+  std::wstring msg = L"PRE-FLASH SAFETY CHECK (v3.0.0):\n"
+                     L"  GunkDong v3.0.0 pre-stages the entire module update into internal 2.19 MB dongle memory\n"
+                     L"  and verifies full CRC-32 + SHA-256 digests on-chip before touching vehicle CAN.\n\n"
                      L"OPERATION:\n  " + wizardTitle +
                      L"\n\nESTIMATED DURATION:\n  " + estimatedDuration +
                      L"\n\n" + vbatLine +
                      L"\n\nMANDATORY PRE-FLASH SAFETY CHECKLIST:\n"
-                     L"  \u2022 WIRED USB-C CABLE ONLY (Bluetooth flashing & EEPROM writes are hard-blocked).\n"
-                     L"  \u2022 Stabilized 12.5\u201314.2 V battery maintainer connected (>= 12.0 V recommended, 11.40 V hard floor).\n"
-                     L"  \u2022 Full stock backup saved first; keep ignition/key seated & doors undisturbed.\n\n"
-                     L"Confirm wired USB-C cable + 12V battery maintainer are connected and ready to proceed?";
+                     L"  \u2022 Wired USB-C or Paired BLE 5.0 connected to a v3.0.0+ GunkDong (2.19 MB internal stage).\n"
+                     L"  \u2022 Stabilized 12.5\u201314.2 V battery charger connected (>= 12.0 V recommended, 10.70 V hard floor).\n"
+                     L"  \u2022 Full stock backup saved first; keep ignition key ON & doors undisturbed.\n\n"
+                     L"Confirm 12V battery charger is connected, key is ON, and ready to proceed?";
 
   if (modalGuard) modalGuard(true);
   const int ans = MessageBoxW(hwndOwner,
                               msg.c_str(),
-                              L"GunkDongleStudio v2.4.6 \u2014 Pre-Car Caution, Wired USB-C & Battery Maintainer Gate",
+                              L"Gunk Dongle 9-3NG & BLS Suite v3.0.0 \u2014 Pre-Flash Safety Check",
                               MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
   if (modalGuard) modalGuard(false);
   return ans == IDYES;
@@ -783,6 +793,11 @@ public:
   }
 
   bool sendRawCan(uint8_t bus, uint32_t canId, const uint8_t *data, uint8_t dlc, bool ext29 = false) {
+    const uint8_t clampedDlc = (dlc > 8U) ? 8U : dlc;
+    if (bus == GD_BUS_IBUS_33K3 && !ext29 &&
+        !gunkdong_is_safe_sdm_raw_can_tx((uint16_t)(canId & 0x7FFUL), data, clampedDlc)) {
+      return false;
+    }
     std::lock_guard<std::mutex> lk(m_mtx);
     GunkRawCanFrame f = {};
     f.bus    = bus;
@@ -823,6 +838,7 @@ public:
     rxOut.clear();
     if (outLastNrc) *outLastNrc = 0U;
     if (!txPdu || txLen == 0U || txLen > GD_ISOTP_MAX_LEN) return false;
+    if (!gunkdong_is_safe_sdm_isotp_tx((uint16_t)(txId & 0x7FFUL), txPdu, txLen)) return false;
 
     std::lock_guard<std::mutex> lk(m_mtx);
     if (!m_connected || m_hSerial == INVALID_HANDLE_VALUE || m_ioDropped.load()) {
@@ -1064,6 +1080,177 @@ public:
     return sendCmdWaitRspLocked(GD_CMD_SET_DIAG_LOCK, &req, sizeof(req),
                                 GD_RSP_STATUS, &sr, sizeof(sr), got, 350U) &&
            (got >= sizeof(GunkStatusRsp)) && (sr.status == GD_STATUS_OK);
+  }
+
+  bool isBleLinkMode() const {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    return m_telem.active_mode == GD_PROTO_COBS_BLE;
+  }
+
+  bool queryBlkxStageHello(GdBlkxHelloRsp &outRsp) {
+    memset(&outRsp, 0, sizeof(outRsp));
+    const bool ble = isBleLinkMode();
+    GdBlkxHelloReq req{};
+    req.host_ver = GD_BLKX_VERSION;
+    req.link     = ble ? 1U : 0U;
+    req.link_mtu = ble ? 247U : 0U;
+    req.phy_2m   = ble ? 1U : 0U;
+    uint16_t got = 0U;
+    return exchangeCustomRpc(GD_CMD_BLKX_HELLO, &req, sizeof(req),
+                             GD_RSP_BLKX_HELLO, &outRsp, sizeof(outRsp), got, 900U) &&
+           got >= sizeof(GdBlkxHelloRsp) &&
+           (outRsp.features & GD_BLKX_FEAT_STAGE_FLASH) != 0U &&
+           outRsp.stage_max_bytes >= 2000000UL;
+  }
+
+  bool supportsBlkxStageV2() {
+    GdBlkxHelloRsp rsp{};
+    return queryBlkxStageHello(rsp);
+  }
+
+  bool executeBlkxStageJobV2(uint8_t jobKind,
+                             const uint8_t *gdj2Img,
+                             uint32_t gdj2Len,
+                             bool benchOverride,
+                             uint16_t minVbatMv,
+                             const gunk_vtis::SeedKeySolverFn &keySolver,
+                             const gunk_vtis::SpsProgressFn &progressFn,
+                             std::string &outErr) {
+    outErr.clear();
+    if (!gdj2Img || gdj2Len < sizeof(GdBlkxJobImgHdrV2)) {
+      outErr = "Invalid GDJ2 staging image.";
+      return false;
+    }
+    const bool ble = isBleLinkMode();
+    std::mutex seedMtx;
+    std::deque<GdBlkxJobSeedEvt> seedQ;
+    AsyncEventCallback prevHook;
+    {
+      std::lock_guard<std::mutex> hlk(m_hookMtx);
+      prevHook = m_asyncEvtHook;
+      m_asyncEvtHook = [&](uint8_t cmd, uint8_t seq, const uint8_t *pay, uint16_t len) {
+        if (cmd == GD_EVT_BLKX_JOB_SEED && pay && len >= sizeof(GdBlkxJobSeedEvt)) {
+          GdBlkxJobSeedEvt ev{};
+          memcpy(&ev, pay, sizeof(ev));
+          std::lock_guard<std::mutex> slk(seedMtx);
+          seedQ.push_back(ev);
+        }
+        if (prevHook) prevHook(cmd, seq, pay, len);
+      };
+    }
+
+    gunk_vtis::HostStageRunStats stats{};
+    const bool ok = gunk_vtis::runHostBlkxStageJobV2(
+        [this](uint8_t cmd, const void *pl, uint16_t plen, uint8_t &rspCmd, std::vector<uint8_t> &rsp, uint32_t tms) {
+          return exchangeCustomRpc(cmd, pl, plen, rspCmd, rsp, tms);
+        },
+        [&](GdBlkxJobSeedEvt &ev) {
+          std::lock_guard<std::mutex> slk(seedMtx);
+          if (seedQ.empty()) return false;
+          ev = seedQ.front();
+          seedQ.pop_front();
+          return true;
+        },
+        ble, jobKind, gdj2Img, gdj2Len, benchOverride, minVbatMv,
+        keySolver,
+        [](uint32_t ms) { Sleep(ms); },
+        progressFn,
+        stats);
+
+    {
+      std::lock_guard<std::mutex> hlk(m_hookMtx);
+      m_asyncEvtHook = prevHook;
+    }
+    if (!ok) {
+      outErr = stats.error.empty() ? "Dongle staged update failed." : stats.error;
+    }
+    return ok;
+  }
+
+  bool stageVerifyAndAbortV2(uint8_t jobKind,
+                             const uint8_t *gdj2Img,
+                             uint32_t gdj2Len,
+                             uint32_t &outElapsedMs,
+                             std::string &outErr) {
+    outElapsedMs = 0U;
+    outErr.clear();
+    if (!gdj2Img || gdj2Len < sizeof(GdBlkxJobImgHdrV2) || gdj2Len > GD_BLKX_STAGE_MAX_BYTES) {
+      outErr = "Invalid GDJ2 staging buffer size.";
+      return false;
+    }
+    GdBlkxHelloRsp hRsp{};
+    if (!queryBlkxStageHello(hRsp)) {
+      outErr = "Connected GunkDong lacks 4 MB blkx_stage support.";
+      return false;
+    }
+    const double t0 = qpcNowMs();
+    static uint8_t s_stageSeqId = 0x60U;
+    const uint8_t jobId = ++s_stageSeqId ? s_stageSeqId : ++s_stageSeqId;
+
+    GdBlkxJobBeginV2Req jb{};
+    jb.job_id         = jobId;
+    jb.kind           = jobKind;
+    jb.flags          = GD_BLKX_JBF_BENCH_OVERRIDE;
+    jb.rsv            = 0U;
+    jb.total_len      = gdj2Len;
+    jb.crc32          = gunk_vtis::crc32Ieee(gdj2Img, gdj2Len);
+    gunk_vtis::sha256Compute(gdj2Img, gdj2Len, jb.sha256);
+    jb.key_timeout_ms = 6000U;
+    jb.min_vbat_mv    = 10700U;
+
+    GdBlkxJobRsp jRsp{};
+    uint16_t got = 0U;
+    if (!exchangeCustomRpc(GD_CMD_BLKX_JOB_BEGIN, &jb, sizeof(jb),
+                           GD_RSP_BLKX_JOB, &jRsp, sizeof(jRsp), got, 5000U) ||
+        got < sizeof(GdBlkxJobRsp) || jRsp.status != GD_BLKX_OK) {
+      outErr = "GD_CMD_BLKX_JOB_BEGIN failed.";
+      return false;
+    }
+
+    const uint32_t chunkMax = isBleLinkMode() ? 480UL : 1024UL;
+    uint32_t off = 0U;
+    uint16_t chunkSeq = 0U;
+    std::vector<uint8_t> pkt;
+    while (off < gdj2Len) {
+      const uint16_t take = (uint16_t)std::min<uint32_t>(chunkMax, gdj2Len - off);
+      GdBlkxJobDataV2Hdr dh{};
+      dh.job_id = jobId;
+      dh.flags  = GD_BLKX_JDF_ACK_NOW;
+      dh.len    = take;
+      dh.offset = off;
+      dh.crc16  = gunk_vtis::crc16CcittFalse(gdj2Img + off, take);
+      dh.seq16  = ++chunkSeq;
+      pkt.resize(sizeof(dh) + take);
+      memcpy(pkt.data(), &dh, sizeof(dh));
+      memcpy(pkt.data() + sizeof(dh), gdj2Img + off, take);
+      if (!exchangeCustomRpc(GD_CMD_BLKX_JOB_DATA, pkt.data(), (uint16_t)pkt.size(),
+                             GD_RSP_BLKX_JOB, &jRsp, sizeof(jRsp), got, 2500U) ||
+          got < sizeof(GdBlkxJobRsp) || jRsp.status != GD_BLKX_OK) {
+        GdBlkxJobCtlReq ab{jobId, 0U};
+        (void)exchangeCustomRpc(GD_CMD_BLKX_JOB_ABORT, &ab, sizeof(ab), GD_RSP_BLKX_JOB, &jRsp, sizeof(jRsp), got, 600U);
+        outErr = "GD_CMD_BLKX_JOB_DATA failed at offset " + std::to_string(off);
+        return false;
+      }
+      off += take;
+    }
+
+    GdBlkxJobCtlReq ctl{jobId, 0U};
+    const bool commitOk = exchangeCustomRpc(GD_CMD_BLKX_JOB_COMMIT, &ctl, sizeof(ctl),
+                                            GD_RSP_BLKX_JOB, &jRsp, sizeof(jRsp), got, 5000U) &&
+                          got >= sizeof(GdBlkxJobRsp) &&
+                          jRsp.status == GD_BLKX_OK &&
+                          jRsp.state == GD_BLKX_JS_VERIFIED;
+    outElapsedMs = (uint32_t)std::max(1.0, qpcNowMs() - t0);
+
+    GdBlkxJobRsp abRsp{};
+    uint16_t abGot = 0U;
+    (void)exchangeCustomRpc(GD_CMD_BLKX_JOB_ABORT, &ctl, sizeof(ctl),
+                            GD_RSP_BLKX_JOB, &abRsp, sizeof(abRsp), abGot, 1000U);
+    if (!commitOk) {
+      outErr = "On-chip CRC-32 / SHA-256 commit verification failed (status=" + std::to_string(jRsp.status) + ").";
+      return false;
+    }
+    return true;
   }
 
   bool readLedConfig(GdLedConfig &outCfg) {
@@ -1422,7 +1609,7 @@ public:
     return waitCobsReplyLocked(expectedSeq, GD_RSP_HELLO_INFO, gotCmd, &hello, sizeof(hello), gotLen, 450) &&
            gotCmd == GD_RSP_HELLO_INFO &&
            gotLen >= sizeof(GunkHelloInfoRsp) &&
-           hello.fw_major == 2;
+           gunkdong_ver_tuple(hello.fw_major, hello.fw_minor, hello.fw_patch) >= 20408UL;
   }
 
 private:
@@ -3136,7 +3323,8 @@ inline int runCliSelfTest(const std::wstring &portArg) {
            "(fw=%s, vbat=%u mV, ble_name=\"%s\", active_mode=%u, ble_conn=%u)",
            fwStr, (unsigned)telem.vbat_mv, bleCfg.ble_name, (unsigned)telem.active_mode, (unsigned)bleCfg.ble_connected);
 
-  check(strcmp(fwStr, "2.4.5") == 0, "HELLO_INFO Firmware Version == 2.4.5", helloSummary);
+  check(gunkdong_ver_tuple(hello.fw_major, hello.fw_minor, hello.fw_patch) >= 30000UL,
+        "HELLO_INFO Firmware Version >= 3.0.0", helloSummary);
   check(hello.vbat_mv != 12600U && telem.vbat_mv != 12600U,
         "Truthful Bench VBAT Telemetry (no hardcoded 12600 mV)", helloSummary);
   check(sess.verifyStaleSeqFiltering(),

@@ -1,8 +1,8 @@
 #include <windows.h>
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION     2,1,0,0
-PRODUCTVERSION  2,1,0,0
+FILEVERSION     3,0,0,0
+PRODUCTVERSION  3,0,0,0
 FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
 FILEFLAGS       0x0L
 FILEOS          VOS_NT_WINDOWS32
@@ -14,13 +14,13 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "CompanyName",      "Sanderson Tech LLC\0"
-            VALUE "FileDescription",  "Gunk Dongle Native ISO 22900-2 (v2.2.0) 32-Bit MVCI D-PDU API Driver\0"
-            VALUE "FileVersion",      "2.1.0.0\0"
+            VALUE "FileDescription",  "Gunk Dongle Native ISO 22900-2 (v2.2.0) 32-Bit MVCI D-PDU API Driver (v3.0.0)\0"
+            VALUE "FileVersion",      "3.0.0.0\0"
             VALUE "InternalName",     "GunkDongleDPDU\0"
             VALUE "LegalCopyright",   "Copyright (c) 2026 Sanderson Tech LLC\0"
             VALUE "OriginalFilename", "GunkDongleDPDU.dll\0"
             VALUE "ProductName",      "Gunk Dongle\0"
-            VALUE "ProductVersion",   "2.1.0.0\0"
+            VALUE "ProductVersion",   "3.0.0.0\0"
         END
     END
     BLOCK "VarFileInfo"

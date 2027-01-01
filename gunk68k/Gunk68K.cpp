@@ -1,6 +1,6 @@
 /*
  * ============================================================================
- *  Gunk68K(TM) v2.4.8 - Standalone Windows Tech 2 68332 + CANdi 68331 VM
+ *  Gunk68K(TM) v3.0.0 - Standalone Windows Tech 2 68332 + CANdi 68331 VM
  *  Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC.
  *  SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  * ============================================================================
@@ -1353,7 +1353,7 @@ int runCliOfflineSelfTest() {
   };
 
   logLine("======================================================================\n");
-  logLine(" Gunk68K v2.4.8 - Offline 68EC020/CPU32, .COW Overlay & Virtual TIS Test\n");
+  logLine(" Gunk68K v3.0.0 - Offline 68EC020/CPU32, .COW Overlay & Virtual TIS Test\n");
   logLine("======================================================================\n");
 
   g_vm.allocate();
@@ -2337,7 +2337,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
   const int winH = static_cast<int>(730.0f * g_ui.scale);
   g_ui.hwnd = CreateWindowExW(
       0, wc.lpszClassName,
-      L"Gunk68K Tech 2 Workstation v2.4.11  \u2014  Virtual TIS, Auto-SAS & GunkSPS (Gunk Standalone Programming System)",
+      L"Gunk68K Tech 2 Workstation v3.0.0  \u2014  Virtual TIS, Auto-SAS & GunkSPS (Gunk Standalone Programming System)",
       WS_OVERLAPPEDWINDOW,
       CW_USEDEFAULT, CW_USEDEFAULT, winW, winH,
       nullptr, nullptr, hInst, nullptr);
