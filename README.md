@@ -48,6 +48,26 @@
 
 ---
 
+## `v3.0.0` True Black AMOLED Suite, Live `Gunk68K` & Hardware Gallery
+
+<p align="center">
+  <img src="docs/images/suite-v3-gunk68k-live-emulator.png" alt="Gunk68K 32 MB 68EC020 Card Emulator running live inside GunkDongleSuite_9440.exe with Nordic Blue VFD, active GunkDong USB link, and zero READ CAR lock" width="880" />
+  <br />
+  <em><strong><code>Gunk68K Live [✓]</code> Inside <code>GunkDongleSuite_9440.exe</code>:</strong> Instant offline/couch-ready <code>32 MB</code> PCMCIA card auto-boot (Nordic Blue VFD, <code>.COW</code> overlay, zero <code>READ CAR</code> lock, sharing active <code>GunkDong</code> USB-C or WinRT BLE link with zero handoff delay).</em>
+</p>
+
+| `Module Upgrades` — WinRT BLE, `[ READ CAR ]` Safety Gate & Unplug Recovery | `Module Settings` — `< 1 s` Steering-Wheel Shifters, Sport/Winter & Comfort Coding |
+| :---: | :---: |
+| <img src="docs/images/suite-v3-amoled-module-upgrades.png" alt="GunkDongleSuite_9440 Module Upgrades tab in True Black AMOLED theme showing WinRT BLE discovery, mandatory READ CAR lock, 12V shop checklist, and mid-flash unplug recovery" width="430" /> | <img src="docs/images/suite-v3-amoled-module-settings.png" alt="GunkDongleSuite_9440 Module Settings tab in True Black AMOLED theme showing steering-wheel gear shifter button mapping, Sport/Winter triggers, comfort turn signals, and Unplugged-SCL delete" width="430" /> |
+
+<p align="center">
+  <img src="docs/images/gunk-v3-ecosystem-and-diy-collage.jpg" alt="Companion GunkDiag 3.5-inch Handheld Menus and GunkDong DIY Dual-CAN Perfboard Hardware" width="820" />
+  <br />
+  <em>Companion <code>GunkDiag</code> 3.5" Touchscreen Handheld <code>APPS</code> menus &amp; <code>GunkDong</code> DIY <code>ESP32-C6</code> Dual-CAN perfboard hardware.</em>
+</p>
+
+---
+
 ## Complete `/docs` Technical & Builder Reference Library
 
 | Reference Document | What It Covers |
