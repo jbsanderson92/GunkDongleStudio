@@ -13,6 +13,7 @@
 #pragma once
 
 #include "studio_backend.h"
+#include "gunk_virtual_tis.h"
 #include "studio_sec_local.h"
 #include "dtc_decoder.h"
 
@@ -201,11 +202,13 @@ private:
   void actionClearSdmNonCrashSrsLight();
   bool probeAndReadSdmInWorker(bool doClearNonCrash);
 
-  // All-Module SPS .zip Flasher
+  // All-Module SPS .zip Flasher & Offline GunkSPS (GDJ2 blkx_stage)
   bool classifySpsZipMetadataFast(const std::wstring &zipPath, SpsPackageItem &outPkg) const;
   void actionBrowseSpsZip();
   void actionStartSpsZipFlash(bool isResume = false);
   void executeSpsZipFlashInWorker(SpsPackageItem pkg, bool isResume, uint32_t resumeOff);
+  void actionGatherOfflineGunkSpsInfo();
+  void actionRunOfflineGunkSpsProgram();
 
   std::wstring getWalPath() const;
   bool saveWal(const SpsPackageItem &pkg);
@@ -232,6 +235,9 @@ private:
   bool                       m_collapseDtcs       = true;
   bool                       m_collapseSdmAirbag  = true;
   bool                       m_collapseSpsFlasher = true;
+  bool                       m_collapseGunkSps    = false;
+  gunk_vtis::GunkSpsCalMode  m_gunkSpsMode        = gunk_vtis::GunkSpsCalMode::GUNK_ENHANCED;
+  std::wstring               m_gunkSpsInfoLine    = L"Click [Gather Live $1A Info] to query VIN, HW/SW IDs & Cross-Flash Shield.";
 
   std::wstring               m_scannedVin         = L"\u2014";
   uint32_t                   m_onlineEcuCount     = 0;

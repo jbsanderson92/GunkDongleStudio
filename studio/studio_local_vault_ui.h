@@ -99,6 +99,7 @@ public:
   void actionSyncFullLibrary();
   void actionCancelSync();
   void actionCopyAssetsToSdDrive();
+  void actionCopyWorkingTech2ToHandheldSd();
   void actionOpenPackagesFolder();
   int  runCliQuickSync2006(const std::wstring &portOrAuto);
 

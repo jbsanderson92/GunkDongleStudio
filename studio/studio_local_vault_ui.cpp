@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include "studio_local_vault_ui.h"
+#include "gunk_virtual_tis.h"
 #include "studio_globaltis_import.h"
 
 #include <commdlg.h>
@@ -650,7 +651,16 @@ bool LocalVaultUiController::ingestTech2Card32mPath(const std::wstring &filePath
   m_tech2HasSas  = hasSas;
   savePersistedPaths();
 
-  std::wstring okMsg = L"Indexed 32 MB Tech 2 Card (" + baseNameW(filePath) + L", 33,554,432 B" +
+  // Create/refresh protected working clone %LOCALAPPDATA%\GunkSuite\tech2\gunk_tech2_work.bin + .cow (source untouched!)
+  std::string cloneErr;
+  const bool cloned = gunk_vtis::ensureWorkingTech2CloneFile(
+      gunk_vtis::wideToUtf8Str(filePath).c_str(),
+      gunk_vtis::wideToUtf8Str(gunk_vtis::getWindowsWorkingTech2BinPath(true)).c_str(),
+      gunk_vtis::wideToUtf8Str(gunk_vtis::getWindowsWorkingTech2CowPath(true)).c_str(),
+      true, &cloneErr);
+
+  std::wstring okMsg = L"Indexed 32 MB Tech 2 Card (" + baseNameW(filePath) +
+                       (cloned ? L" \u2022 Cloned to %LOCALAPPDATA%\\GunkSuite\\tech2\\gunk_tech2_work.bin" : L"") +
                        (hasSas ? L" \u2022 SAS 0x00FE0000 scanned" : L" \u2022 193 GMLAN channels indexed") + L").";
   if (outMsg) *outMsg = okMsg;
   notifyToast(okMsg, COL_EMERALD);
@@ -667,6 +677,10 @@ bool LocalVaultUiController::ingestEprom256kPath(const std::wstring &filePath, s
   m_epromBinPath = filePath;
   m_epromBinOk   = true;
   savePersistedPaths();
+  const std::wstring dstEp = gunk_vtis::getWindowsWorkingTech2Dir(true) + L"\\eprom.bin";
+  if (_wcsicmp(filePath.c_str(), dstEp.c_str()) != 0) {
+    CopyFileW(filePath.c_str(), dstEp.c_str(), FALSE);
+  }
 
   std::wstring okMsg = L"Verified Tech 2 256 KB Boot ROM (" + baseNameW(filePath) + L", 262,144 B).";
   if (outMsg) *outMsg = okMsg;
@@ -926,6 +940,42 @@ void LocalVaultUiController::actionOpenPackagesFolder() {
   std::wstring pkgDir = getLocalPackagesDir(true);
   if (!pkgDir.empty()) {
     ShellExecuteW(m_hwnd, L"open", pkgDir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+  }
+}
+
+void LocalVaultUiController::actionCopyWorkingTech2ToHandheldSd() {
+  refreshConnectedHandheldAndDrives();
+  const std::wstring workBin = gunk_vtis::getWindowsWorkingTech2BinPath(false);
+  if (GetFileAttributesW(workBin.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    if (m_tech2BinOk && !m_tech2BinPath.empty()) {
+      (void)gunk_vtis::ensureWorkingTech2CloneFile(
+          gunk_vtis::wideToUtf8Str(m_tech2BinPath).c_str(),
+          gunk_vtis::wideToUtf8Str(gunk_vtis::getWindowsWorkingTech2BinPath(true)).c_str(),
+          gunk_vtis::wideToUtf8Str(gunk_vtis::getWindowsWorkingTech2CowPath(true)).c_str(),
+          true, nullptr);
+    }
+  }
+  if (GetFileAttributesW(workBin.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    notifyToast(L"Locate your 32 MB tech2.bin first so Studio can create the protected working clone.", COL_AMBER);
+    return;
+  }
+  if (m_sdDrives.empty()) {
+    notifyToast(L"No removable FAT32/exFAT Handheld MicroSD card detected on Windows.", COL_AMBER);
+    return;
+  }
+  const size_t idx = (m_selSdIdx >= 0 && m_selSdIdx < (int)m_sdDrives.size()) ? (size_t)m_selSdIdx : 0U;
+  std::wstring dstDir = m_sdDrives[idx].rootPath;
+  if (!dstDir.empty() && dstDir.back() != L'\\') dstDir += L'\\';
+  dstDir += L"tech2";
+  CreateDirectoryW(dstDir.c_str(), nullptr);
+  const std::wstring dstWork = dstDir + L"\\gunk_tech2_work.bin";
+  if (CopyFileW(workBin.c_str(), dstWork.c_str(), FALSE)) {
+    if (m_epromBinOk && !m_epromBinPath.empty()) {
+      CopyFileW(m_epromBinPath.c_str(), (dstDir + L"\\eprom.bin").c_str(), FALSE);
+    }
+    notifyToast(L"Copied protected working clone -> " + dstWork + L" (master tech2.bin untouched!).", COL_EMERALD);
+  } else {
+    notifyToast(L"Failed copying gunk_tech2_work.bin to " + dstDir, COL_DANGER);
   }
 }
 
@@ -2050,6 +2100,14 @@ float LocalVaultUiController::renderTab(Gdiplus::Graphics &g,
       }
       cy += rowH + S(7.0f);
     }
+
+    if (drawPass) {
+      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx, cy + S(2), cw, S(38.0f)),
+              L"COPY WORKING tech2.bin TO HANDHELD SD (/tech2/gunk_tech2_work.bin)",
+              0xFF0E2B3D, COL_CYAN, COL_TEXT_PRIMARY,
+              scale, true, regHit, [this]() { actionCopyWorkingTech2ToHandheldSd(); });
+    }
+    cy += S(44.0f);
 
     return cy - y + S(10.0f);
   };

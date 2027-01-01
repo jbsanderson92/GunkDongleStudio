@@ -4,6 +4,7 @@ $RepoRoot  = Split-Path -Parent $MyInvocation.MyCommand.Path
 $J2534Dir  = Join-Path $RepoRoot "j2534"
 $DpduDir   = Join-Path $RepoRoot "driver_dpdu"
 $StudioDir = Join-Path $RepoRoot "studio"
+$Gunk68kDir= Join-Path $RepoRoot "gunk68k"
 $IncDir    = Join-Path $RepoRoot "include"
 $BuildDir  = Join-Path $RepoRoot "build"
 $DistDir   = Join-Path $RepoRoot "dist"
@@ -11,15 +12,16 @@ $DistDir   = Join-Path $RepoRoot "dist"
 New-Item -ItemType Directory -Force -Path $BuildDir | Out-Null
 New-Item -ItemType Directory -Force -Path $DistDir  | Out-Null
 
-# Gracefully close any running tray instance of GunkDongleStudio.exe before linking
+# Gracefully close any running tray instance of GunkDongleStudio.exe / Gunk68K.exe before linking
 Stop-Process -Name "GunkDongleStudio" -Force -ErrorAction SilentlyContinue
+Stop-Process -Name "Gunk68K" -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 150
 
 # [0/6] Clean-Room Pre-Publish Scanner (zero OEM .gbf/.utl/ROMs/WADs/$27 tables/Duke3D/Private Shop paths)
 Write-Host "[0/6] Running Clean-Room & Commercial IP Pre-Publish Scanner..."
 $ForbiddenExts = @(".gbf", ".utl", ".jar", ".wad", ".grp", ".phd", ".gbc", ".gb")
 $ForbiddenNames = @("rfile000.000", "tech2.bin", "eprom.bin", "sas.bin", "sec_vault.bin", "sec_tables.bin", "dllsecurity_tables.h", "saabofflinesas.h", "buildlic.txt")
-$SrcScanDirs = @($StudioDir, $IncDir, $J2534Dir, $DpduDir)
+$SrcScanDirs = @($StudioDir, $Gunk68kDir, $IncDir, $J2534Dir, $DpduDir)
 foreach ($sd in $SrcScanDirs) {
     if (-not (Test-Path $sd)) { continue }
     $badFiles = Get-ChildItem -Path $sd -Recurse -File | Where-Object {
@@ -31,7 +33,7 @@ foreach ($sd in $SrcScanDirs) {
         throw ("CLEAN-ROOM VIOLATION: Forbidden file(s) in source tree: " + (($badFiles | Select-Object -ExpandProperty FullName) -join ", "))
     }
 }
-$privPathHits = Select-String -Path "$StudioDir\*.cpp","$StudioDir\*.h","$StudioDir\*.c","$IncDir\*.h" -Pattern "GunkDiag_Private_Shop|dllsecurity_tables" -ErrorAction SilentlyContinue
+$privPathHits = Select-String -Path "$StudioDir\*.cpp","$StudioDir\*.h","$StudioDir\*.c","$Gunk68kDir\*.cpp","$Gunk68kDir\*.h","$IncDir\*.h" -Pattern "GunkDiag_Private_Shop|dllsecurity_tables" -ErrorAction SilentlyContinue
 if ($privPathHits) {
     throw ("CLEAN-ROOM VIOLATION: Private shop reference found in Studio source: " + (($privPathHits | ForEach-Object { "$($_.Path):$($_.LineNumber)" }) -join ", "))
 }
@@ -110,7 +112,8 @@ $StudioSources = @(
     "$StudioDir\studio_gunk_fw.cpp",
     "$StudioDir\studio_diag_sps.cpp",
     "$StudioDir\studio_local_vault_ui.cpp",
-    "$StudioDir\studio_manual.cpp"
+    "$StudioDir\studio_manual.cpp",
+    "$StudioDir\gunk_virtual_tis.cpp"
 )
 $StudioLibs = @("-lgdiplus", "-lgdi32", "-luser32", "-lkernel32", "-ladvapi32", "-lsetupapi",
                 "-lshell32", "-lcomdlg32", "-lcomctl32", "-lole32", "-luuid", "-lshlwapi", "-ldwmapi", "-luxtheme", "-lversion", "-lwinhttp")
@@ -145,5 +148,36 @@ try {
     -o "$DistDir\GunkDongleSetup_v2.4.6.exe"
 if ($LASTEXITCODE -ne 0) { throw "GunkDongleSetup_v2.4.6.exe build failed" }
 
+Write-Host "[7/7] Compiling standalone zero-dependency Gunk68K.exe (Tech 2 68332 + CANdi + Virtual TIS)..."
+& x86_64-w64-mingw32-gcc.exe -std=c11 -O2 -Wno-unused-parameter -Wno-sign-compare `
+    -I"$Gunk68kDir\musashi" `
+    -c "$Gunk68kDir\musashi\m68kcpu.c" `
+    -o "$BuildDir\m68kcpu.o"
+if ($LASTEXITCODE -ne 0) { throw "m68kcpu.c build failed" }
+
+& x86_64-w64-mingw32-gcc.exe -std=c11 -O2 -Wno-unused-parameter -Wno-sign-compare `
+    -I"$Gunk68kDir\musashi" `
+    -c "$Gunk68kDir\musashi\m68kops.c" `
+    -o "$BuildDir\m68kops.o"
+if ($LASTEXITCODE -ne 0) { throw "m68kops.c build failed" }
+
+& x86_64-w64-mingw32-g++.exe -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter `
+    -finput-charset=UTF-8 -fexec-charset=UTF-8 `
+    -static -municode -mwindows `
+    -I"$Gunk68kDir" -I"$StudioDir" -I"$IncDir" `
+    "$Gunk68kDir\Gunk68K.cpp" `
+    "$StudioDir\gunk_virtual_tis.cpp" `
+    "$StudioDir\cim_93lc66_codec.cpp" `
+    "$StudioDir\studio_sec_local.cpp" `
+    "$StudioDir\studio_globaltis_import.cpp" `
+    "$StudioDir\studio_local_vault_ui.cpp" `
+    "$BuildDir\cim_nvm_93lc66.o" `
+    "$BuildDir\m68kcpu.o" `
+    "$BuildDir\m68kops.o" `
+    @StudioLibs `
+    -o "$BuildDir\Gunk68K.exe"
+if ($LASTEXITCODE -ne 0) { throw "Gunk68K.exe build failed" }
+Copy-Item "$BuildDir\Gunk68K.exe" "$DistDir\Gunk68K.exe" -Force
+
 Get-ChildItem $BuildDir, $DistDir -File | Where-Object { $_.Extension -in @(".exe", ".dll") } | Select-Object Name, Length | Format-Table -AutoSize
-Write-Host "[SUCCESS] Built GunkDongleStudio.exe, GunkDongleSetup_v2.4.6.exe, GunkDongleJ2534.dll, GunkDongleDPDU.dll, and GunkDongleJ2534Probe32.exe cleanly."
+Write-Host "[SUCCESS] Built GunkDongleStudio.exe, Gunk68K.exe, GunkDongleSetup_v2.4.6.exe, GunkDongleJ2534.dll, GunkDongleDPDU.dll, and GunkDongleJ2534Probe32.exe cleanly."

@@ -243,6 +243,7 @@ void DiagSpsController::setAllCardsCollapsed(bool collapsed) {
   m_collapseDtcs       = collapsed;
   m_collapseSdmAirbag  = collapsed;
   m_collapseSpsFlasher = collapsed;
+  m_collapseGunkSps    = collapsed;
 }
 
 bool DiagSpsController::isJobOrPauseActive() const {
@@ -1870,6 +1871,141 @@ void DiagSpsController::actionClearSdmNonCrashSrsLight() {
   }, DSPS_WK_SCANNING);
 }
 
+void DiagSpsController::actionGatherOfflineGunkSpsInfo() {
+  if (!m_session || !m_session->isConnected()) {
+    notifyStatus(L"Connect GunkDong first to gather live $1A SPS module info.", COL_AMBER);
+    return;
+  }
+  launchWorker([this]() {
+    (void)m_session->configureCanBus(GD_BUS_PBUS_500K, 500000UL, true, false, false);
+    size_t n = 0U;
+    const auto *targets = gunk_vtis::getSaab93SpsTargets(n);
+    gunk_vtis::LiveEcuSpsInfo info{};
+    const bool ok = gunk_vtis::gatherLiveEcuSpsInfo(
+        targets[0],
+        [this](uint8_t bus, uint16_t txId, uint16_t rxId, const uint8_t *tx, uint16_t txLen,
+               std::vector<uint8_t> &rxOut, uint8_t *outNrc, uint32_t tms) {
+          return m_session->transceiveHwIsotp(bus, txId, rxId, tx, txLen, rxOut, tms, true, outNrc);
+        },
+        info);
+    const auto shield = gunk_vtis::evaluateCimCrossFlashShield(info);
+    wchar_t line[280];
+    if (ok) {
+      swprintf(line, 280, L"03_CIM  \u2022  VIN: %hs (MY %u)  \u2022  HW: %lu  \u2022  SW: %lu  \u2022  %hs",
+               info.vin[0] ? info.vin : "UNKNOWN", (unsigned)info.model_year,
+               (unsigned long)info.hw_pn, (unsigned long)info.sw_pn, shield.reason.c_str());
+    } else {
+      wcscpy_s(line, L"03_CIM offline on P-Bus 0x245 (turn ignition to ON).");
+    }
+    {
+      std::lock_guard<std::mutex> lk(m_mtx);
+      m_gunkSpsInfoLine = line;
+    }
+    notifyStatus(line, (ok && shield.allowed) ? COL_EMERALD : COL_AMBER);
+  }, DSPS_WK_SCANNING);
+}
+
+void DiagSpsController::actionRunOfflineGunkSpsProgram() {
+  if (!m_session || !m_session->isConnected()) {
+    notifyStatus(L"Connect GunkDong first to run Offline GunkSPS.", COL_AMBER);
+    return;
+  }
+  const auto mode = m_gunkSpsMode;
+  launchWorker([this, mode]() {
+    std::vector<std::string> dirs;
+    dirs.push_back(gunk_vtis::wideToUtf8Str(gunk_vtis::getWindowsGunkSuiteSpsCacheDir(true)));
+    dirs.push_back(gunk_vtis::wideToUtf8Str(local_vault_ui::getLocalPackagesDir(false)));
+    if (const char *envDir = std::getenv("GUNK_SPS_DIR")) {
+      if (envDir[0]) dirs.push_back(envDir);
+    }
+
+    gunk_vtis::ResolvedSpsCalibration cal{};
+    if (!gunk_vtis::resolveCim12842079FromDirectories(dirs, mode, nullptr, cal)) {
+      notifyStatus(L"Offline GunkSPS: " + gunk_vtis::utf8ToWideStr(cal.error), COL_DANGER);
+      return;
+    }
+
+    std::mutex seedMtx;
+    std::deque<GdBlkxJobSeedEvt> seedQ;
+    m_session->setAsyncEventCallback([&](uint8_t cmd, uint8_t, const uint8_t *pay, uint16_t len) {
+      if (cmd == GD_EVT_BLKX_JOB_SEED && pay && len >= sizeof(GdBlkxJobSeedEvt)) {
+        GdBlkxJobSeedEvt ev{};
+        memcpy(&ev, pay, sizeof(ev));
+        std::lock_guard<std::mutex> lk(seedMtx);
+        seedQ.push_back(ev);
+      }
+    });
+
+    const auto keySolverFn = [](uint16_t algo, uint16_t seed, uint16_t &outKey) {
+      (void)sec_local::ensureLocalVaultReady(true, nullptr);
+      return sec_local::computeSeedKey16Internal(seed, algo, outKey, nullptr) && (seed == 0U || outKey != 0U);
+    };
+
+    const auto res = gunk_vtis::executeOfflineSpsCimProgram(
+        [this](uint8_t bus, uint16_t txId, uint16_t rxId, const uint8_t *tx, uint16_t txLen,
+               std::vector<uint8_t> &rxOut, uint8_t *outNrc, uint32_t tms) {
+          return m_session->transceiveHwIsotp(bus, txId, rxId, tx, txLen, rxOut, tms, true, outNrc);
+        },
+        [](uint32_t ms) { Sleep(ms); },
+        [](const uint8_t raw512[512], const char *vin17, std::string &outPath) {
+          const std::wstring p = sec_local::getLocalBackupsDir(true) + L"\\CIM_" +
+                                 gunk_vtis::utf8ToWideStr(vin17[0] ? vin17 : "UNKNOWN") + L"_93LC66A.bin";
+          const bool ok = writeBinFile(p, raw512, 512U);
+          outPath = gunk_vtis::wideToUtf8Str(p);
+          return ok;
+        },
+        [&](uint8_t kind, const uint8_t *img, uint32_t len, uint32_t, const uint8_t[32], std::string &outErr) {
+          gunk_vtis::HostStageRunStats st{};
+          const bool ok = gunk_vtis::runHostBlkxStageJobV2(
+              [this](uint8_t cmd, const void *pl, uint16_t plen, uint8_t &rspCmd, std::vector<uint8_t> &rsp, uint32_t tms) {
+                return m_session->exchangeCustomRpc(cmd, pl, plen, rspCmd, rsp, tms);
+              },
+              [&](GdBlkxJobSeedEvt &ev) {
+                std::lock_guard<std::mutex> lk(seedMtx);
+                if (seedQ.empty()) return false;
+                ev = seedQ.front();
+                seedQ.pop_front();
+                return true;
+              },
+              false, kind, img, len, false, 10700U,
+              [](uint16_t algo, uint16_t seed, uint16_t &outKey) {
+                (void)sec_local::ensureLocalVaultReady(true, nullptr);
+                return sec_local::computeSeedKey16Internal(seed, algo, outKey, nullptr) && (seed == 0U || outKey != 0U);
+              },
+              [](uint32_t ms) { Sleep(ms); },
+              [this](int pct, const char *txt) {
+                m_progressPct.store(pct);
+                std::lock_guard<std::mutex> lk(m_mtx);
+                m_progressStage = gunk_vtis::utf8ToWideStr(txt);
+                requestUiRefresh();
+              },
+              st);
+          if (!ok) outErr = st.error;
+          return ok;
+        },
+        nullptr,
+        [this]() { (void)sec_local::sweepPostFlashTransientUCodes(*m_session, 1500U, nullptr); },
+        cal, false, 10700U,
+        [this](int pct, const char *txt) {
+          m_progressPct.store(pct);
+          {
+            std::lock_guard<std::mutex> lk(m_mtx);
+            m_progressStage = gunk_vtis::utf8ToWideStr(txt);
+          }
+          requestUiRefresh();
+        },
+        keySolverFn);
+
+    m_session->setAsyncEventCallback(nullptr);
+    {
+      std::lock_guard<std::mutex> lk(m_mtx);
+      m_gunkSpsInfoLine = gunk_vtis::utf8ToWideStr(res.message);
+    }
+    notifyStatus(L"Offline GunkSPS: " + gunk_vtis::utf8ToWideStr(res.message),
+                 res.ok ? COL_EMERALD : COL_DANGER);
+  }, DSPS_WK_FLASHING);
+}
+
 // =============================================================================
 // Win32 GDI+ Render Tab
 // =============================================================================
@@ -2197,6 +2333,48 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
               COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale,
               dongleConnected && !m_packages.empty() && !busy, regHit,
               [this]() { actionStartSpsZipFlash(false); });
+    }
+  }
+
+  // =========================================================================
+  // Card 4 — Offline GunkSPS (Replaces Online TIS • Cross-Flash Shield • 4 MB blkx_stage)
+  // =========================================================================
+  {
+    const bool isEnh = (m_gunkSpsMode == gunk_vtis::GunkSpsCalMode::GUNK_ENHANCED);
+    Gdiplus::RectF body = drawCardHdr(
+        L"Offline GunkSPS (Live $1A Gather + Cross-Flash Shield + Autonomous 4 MB C6 blkx_stage Flash)",
+        isEnh ? L"MODE: [2] GUNK ENHANCED" : L"MODE: [1] FACTORY STOCK",
+        COL_EMERALD, m_collapseGunkSps, 128.0f * scale);
+    if (!m_collapseGunkSps) {
+      drawTxt(g, m_gunkSpsInfoLine, fonts.fSubBold,
+              Gdiplus::RectF(body.X, body.Y + 4.0f * scale, body.Width, 24.0f * scale), COL_CYAN);
+
+      const float halfW = (body.Width - 10.0f * scale) * 0.5f;
+      const float my = body.Y + 34.0f * scale;
+      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(body.X, my, halfW, 34.0f * scale),
+              L"[1] Latest Factory Stock .gbf (12842079AA)",
+              !isEnh ? COL_EMERALD_DARK : COL_BG_CTRL, !isEnh ? COL_EMERALD : COL_BORDER_CARD,
+              COL_TEXT_PRIMARY, scale, !busy, regHit, [this]() {
+                m_gunkSpsMode = gunk_vtis::GunkSpsCalMode::FACTORY_STOCK;
+                requestUiRefresh();
+              });
+      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(body.X + halfW + 10.0f * scale, my, halfW, 34.0f * scale),
+              L"[2] Gunk Enhanced .gbf (SCL + 5-ISK + 3-Bank CRCs)",
+              isEnh ? COL_EMERALD_DARK : COL_BG_CTRL, isEnh ? COL_EMERALD : COL_BORDER_CARD,
+              COL_TEXT_PRIMARY, scale, !busy, regHit, [this]() {
+                m_gunkSpsMode = gunk_vtis::GunkSpsCalMode::GUNK_ENHANCED;
+                requestUiRefresh();
+              });
+
+      const float ay = my + 42.0f * scale;
+      const float gW = 240.0f * scale;
+      drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(body.X, ay, gW, 38.0f * scale),
+              L"GATHER LIVE $1A INFO", 0xFF102A38, COL_CYAN, COL_TEXT_PRIMARY, scale,
+              dongleConnected && !busy, regHit, [this]() { actionGatherOfflineGunkSpsInfo(); });
+      drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(body.X + gW + 10.0f * scale, ay, body.Width - gW - 10.0f * scale, 38.0f * scale),
+              L"PROGRAM ECU VIA OFFLINE GUNKSPS (512B BACKUP + 4 MB C6 blkx_stage)",
+              COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale,
+              dongleConnected && !busy, regHit, [this]() { actionRunOfflineGunkSpsProgram(); });
     }
   }
 

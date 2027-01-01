@@ -2740,12 +2740,10 @@ void CimSuiteController::executeCimFirmwareFlashInWorker(std::vector<uint8_t> lo
     (void)sec_local::unlockModule27(*m_session, GD_BUS_PBUS_500K, 0x245U, 0x645U,
                                     sec_local::kAlgoCim, 0x01U, 2U, &m_abortFlag, nullptr, secErr);
 
-    // Match 44586_cim_12842079aa_sps.log: functional 0x101 [FE 02 A5 01] -> verify 0xE5 on 0x645 (physical fallback),
-    // then pause $3E and send functional 0x101 [FE 02 A5 03] + 300 ms bootblock settle!
+    // Physical 0x245 $A5 01 -> verify 0xE5 on 0x645, pause $3E, then physical 0x245 [02 A5 03 00...] + 350 ms bootblock settle
+    // (NEVER broadcast $A5 01 / $A5 03 functionally to powertrain ECUs on 0x101!)
     bool a5Ready = false;
     (void)m_session->configureHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U, true);
-    sendFunctionalPbusSf(*m_session, 0xA5U, 0x01U, true);
-    Sleep(45);
     const uint8_t a5Req[2] = {0xA5U, 0x01U};
     if (m_session->transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U, a5Req, 2U, rx, 1000U) &&
         !rx.empty() && rx[0] == 0xE5U) {
@@ -2759,8 +2757,9 @@ void CimSuiteController::executeCimFirmwareFlashInWorker(std::vector<uint8_t> lo
       return;
     }
     m_session->setIsotpTesterPresentDefault(false, 2000U);
-    sendFunctionalPbusSf(*m_session, 0xA5U, 0x03U, true);
-    Sleep(300);
+    const uint8_t a5Go[8] = {0x02U, 0xA5U, 0x03U, 0, 0, 0, 0, 0};
+    (void)m_session->sendRawCan(GD_BUS_PBUS_500K, 0x245U, a5Go, 8U, false);
+    Sleep(350);
     m_session->setIsotpTesterPresentDefault(true, 2000U);
 
     if (!sec_local::unlockModule27(*m_session, GD_BUS_PBUS_500K, 0x245U, 0x645U,

@@ -472,7 +472,8 @@ inline bool extractCimMod749Loader867(const std::vector<uint8_t> &raw,
                               ((uint32_t)raw[14] << 8) | (uint32_t)raw[15];
     const uint32_t segLen   = ((uint32_t)raw[16] << 24) | ((uint32_t)raw[17] << 16) |
                               ((uint32_t)raw[18] << 8) | (uint32_t)raw[19];
-    if (baseAddr == CIM_MOD749_LOADER_LOAD_ADDR && segLen == CIM_MOD749_LOADER_SIZE_BYTES) {
+    if ((baseAddr == CIM_MOD749_LOADER_LOAD_ADDR || baseAddr == 0x0C0000UL || baseAddr == 0x000400UL) &&
+        segLen == CIM_MOD749_LOADER_SIZE_BYTES) {
       outLoader867.assign(raw.begin() + 20, raw.begin() + 20 + CIM_MOD749_LOADER_SIZE_BYTES);
       return true;
     }

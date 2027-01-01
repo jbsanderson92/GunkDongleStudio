@@ -7,6 +7,7 @@
 
 #include "cim_12842079_gunk_patches.h"
 #include "gunk_boot_crc_guard.h"
+#include "gunk_virtual_tis.h"
 #include "gunk_fw_patches.h"
 #include "gunkdong_blkx_proto.h"
 #include "studio_backend.h"
@@ -973,6 +974,39 @@ inline int runCoexistenceAndAntiBrickAudit(bool runLiveHardwareIfPresent, const 
     const bool mgCancelOk = ((b380_1 & 0x07U) == 0x00U);
     check(spOk && wnOk && mgCancelOk,
           "v2.4.6 PyGhidra CIM -> AW55 TCM 0x380 Sport (0x04) & Winter (0x02) + M-Gate Auto-Cancel");
+  }
+
+  // ---------------------------------------------------------------------------
+  // 9. v2.4.8 Virtual TIS (.COW 32 MB Isolation, Auto-SAS & Offline GunkSPS Shield)
+  // ---------------------------------------------------------------------------
+  {
+    std::vector<uint8_t> synth32m(gunk_vtis::kTech2CardExactBytes, 0xFFU);
+    memcpy(synth32m.data(), "TECH2_SYNTHETIC_32MB_CARD", 25U);
+    char sha0[65]{}, sha1[65]{};
+    gunk_vtis::sha256Hex(synth32m.data(), synth32m.size(), sha0);
+
+    gunk_vtis::GunkTech2CowCard cow;
+    const bool cowOpen = cow.openMemoryReadOnly(synth32m.data(), (uint32_t)synth32m.size());
+    gunk_vtis::SasGrantSummary sasSum{};
+    const bool sasOk = cowOpen && gunk_vtis::autoGrantSasOnCowCard(
+        cow, "YS3FH49Y661012345",
+        [](uint16_t algo, uint16_t seed, uint16_t &outKey) {
+          outKey = (uint16_t)(((seed ^ algo) + 0x4321U) | 1U);
+          return true;
+        },
+        nullptr, sasSum);
+    gunk_vtis::sha256Hex(synth32m.data(), synth32m.size(), sha1);
+
+    gunk_vtis::LiveEcuSpsInfo c2006{}, c2004{}, c2010{};
+    c2006.online = true; c2006.model_year = 2006U; c2006.hw_pn = 12803038UL; c2006.sw_pn = 12771440UL;
+    c2004.online = true; c2004.model_year = 2004U; c2004.hw_pn = 12802314UL; c2004.sw_pn = 12805099UL;
+    c2010.online = true; c2010.model_year = 2010U; c2010.hw_pn = 12803038UL; c2010.sw_pn = 12821667UL;
+
+    const bool shieldOk = gunk_vtis::evaluateCimCrossFlashShield(c2006).allowed &&
+                          !gunk_vtis::evaluateCimCrossFlashShield(c2004).allowed &&
+                          !gunk_vtis::evaluateCimCrossFlashShield(c2010).allowed;
+    check(sasOk && sasSum.granted && strcmp(sha0, sha1) == 0 && shieldOk,
+          "v2.4.8 Virtual TIS 32 MB .COW Source SHA-256 Zero-Mutation, Auto-SAS & Offline GunkSPS Cross-Flash Shield");
   }
 
   logf("----------------------------------------------------------------------\n");

@@ -17,6 +17,7 @@
  *            Reader, Offline Local-Install Security Vault & Unplug-Safe SH7055 Flasher
  * ============================================================================
  */
+#include "gunk_virtual_tis.h"
 #include "studio_backend.h"
 #include "studio_cim.h"
 #include "studio_diag_sps.h"
@@ -64,6 +65,7 @@ static constexpr UINT WM_APP_DEFERRED_AUTOCONNECT  = WM_APP + 19;
 static constexpr UINT WM_APP_CHECK_GITHUB_UPDATE      = WM_APP + 20;
 static constexpr UINT WM_APP_GITHUB_UPDATE_FOUND      = WM_APP + 21;
 static constexpr UINT WM_APP_GITHUB_UPDATE_DOWNLOADED = WM_APP + 22;
+static constexpr UINT WM_APP_GUNK68K_FINISHED         = WM_APP + 23;
 
 static constexpr int kStudioVerMajor = 2;
 static constexpr int kStudioVerMinor = 4;
@@ -180,6 +182,8 @@ struct StudioState {
   HANDLE                    hYieldEvent        = nullptr;
   HANDLE                    hStopYieldThread   = nullptr;
   std::thread               yieldWatchThread;
+  std::atomic<bool>         gunk68kRunning{false};
+  std::thread               gunk68kWaitThread;
   std::atomic<bool>         updateCheckInFlight{false};
   std::atomic<bool>         updateDownloadInFlight{false};
 
@@ -617,6 +621,83 @@ void disconnectPort() {
   g_app.yieldState  = YIELD_NONE;
   g_app.lastAutoYieldPort.clear();
   setStatus(L"Disconnected USB-C session (COM port free for other tools; BLE re-arms when idle).", COL_TEXT_SECONDARY);
+}
+
+void connectSelectedPort(bool silentAutoResume);
+
+void actionLaunchGunk68KTech2() {
+  if (g_app.busyWorker.load() || g_app.flashRunning || isAnySuiteJobOrPauseActive()) {
+    setStatus(L"Finish the active flash/diagnostic job before launching Gunk68K Tech 2.", COL_AMBER);
+    return;
+  }
+  if (g_app.gunk68kRunning.load()) {
+    HWND h68 = FindWindowW(L"Gunk68KTech2WorkstationWnd", nullptr);
+    if (h68) {
+      ShowWindow(h68, SW_RESTORE);
+      SetForegroundWindow(h68);
+    }
+    return;
+  }
+
+  wchar_t selfExe[MAX_PATH]{};
+  GetModuleFileNameW(nullptr, selfExe, MAX_PATH);
+  std::wstring exeDir(selfExe);
+  const size_t sl = exeDir.find_last_of(L"\\/");
+  if (sl != std::wstring::npos) exeDir.resize(sl);
+
+  std::wstring g68Path = exeDir + L"\\Gunk68K.exe";
+  if (GetFileAttributesW(g68Path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    const std::wstring alt = exeDir + L"\\..\\build\\Gunk68K.exe";
+    if (GetFileAttributesW(alt.c_str()) != INVALID_FILE_ATTRIBUTES) g68Path = alt;
+  }
+  if (GetFileAttributesW(g68Path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    setStatus(L"Gunk68K.exe not found alongside GunkDongleStudio.exe \u2014 run build_windows.ps1 first.", COL_DANGER);
+    return;
+  }
+
+  const bool wasConnected = g_app.isConnected;
+  std::wstring handoffPort = g_app.session.connectedPort();
+  if (handoffPort.empty() && g_app.selectedPortIdx >= 0 && g_app.selectedPortIdx < (int)g_app.ports.size()) {
+    handoffPort = g_app.ports[(size_t)g_app.selectedPortIdx].port;
+  }
+
+  if (wasConnected) {
+    g_app.session.disconnect();
+    g_app.isConnected = false;
+  }
+
+  std::wstring cmdLine = L"\"" + g68Path + L"\"";
+  if (!handoffPort.empty()) {
+    cmdLine += L" --port " + handoffPort;
+  }
+
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  std::vector<wchar_t> mutableCmd(cmdLine.begin(), cmdLine.end());
+  mutableCmd.push_back(L'\0');
+
+  if (!CreateProcessW(g68Path.c_str(), mutableCmd.data(), nullptr, nullptr, FALSE, 0,
+                      nullptr, exeDir.c_str(), &si, &pi)) {
+    if (wasConnected) connectSelectedPort(true);
+    setStatus(L"Failed launching Gunk68K.exe.", COL_DANGER);
+    return;
+  }
+  CloseHandle(pi.hThread);
+  g_app.gunk68kRunning.store(true);
+  setStatus(L"Launched Gunk68K Tech 2 \u2014 Studio link paused & handed off (auto-resumes when Gunk68K closes).", COL_CYAN);
+
+  if (g_app.gunk68kWaitThread.joinable()) g_app.gunk68kWaitThread.join();
+  HWND hwndNotify = g_app.hwnd;
+  HANDLE hProc = pi.hProcess;
+  g_app.gunk68kWaitThread = std::thread([hwndNotify, hProc, wasConnected]() {
+    WaitForSingleObject(hProc, INFINITE);
+    CloseHandle(hProc);
+    g_app.gunk68kRunning.store(false);
+    if (hwndNotify && IsWindow(hwndNotify)) {
+      PostMessageW(hwndNotify, WM_APP_GUNK68K_FINISHED, wasConnected ? 1 : 0, 0);
+    }
+  });
 }
 
 [[maybe_unused]] void handleWindowUnfocusYield() {
@@ -2599,14 +2680,26 @@ std::wstring portText = L"SELECT COM PORT   ";
     drawBadge(hasK1 ? L"K-LINE 7" : L"K1 PIN 7", S(108),
               hasK1 ? COL_EMERALD_BG : COL_BG_CTRL, hasK1 ? COL_EMERALD : COL_BORDER_SUBTLE,
               hasK1 ? COL_TEXT_PRIMARY : COL_TEXT_MUTED);
-    drawBadge(hasK2 ? L"K-LINE 8" : L"K2 PIN 8", S(108),
+    drawBadge(hasK2 ? L"K-LINE 8" : L"K2 PIN 8", S(98),
               hasK2 ? COL_EMERALD_BG : COL_BG_CTRL, hasK2 ? COL_EMERALD : COL_BORDER_SUBTLE,
               hasK2 ? COL_TEXT_PRIMARY : COL_TEXT_MUTED);
 
+    // 1-Click [Launch Gunk68K Tech 2] Handoff Button (pauses Studio COM/BLE -> attaches Gunk68K -> auto-resumes!)
+    const bool g68Active = g_app.gunk68kRunning.load();
+    drawBadge(g68Active ? L"GUNK68K ACTIVE" : L"Launch Gunk68K Tech 2", S(204),
+              g68Active ? COL_AMBER_BG : 0xFF102D3A,
+              g68Active ? COL_AMBER    : COL_CYAN,
+              COL_TEXT_PRIMARY,
+              headerActionsEnabled ? std::function<void()>(actionLaunchGunk68KTech2) : nullptr);
+
     // Link Priority / Power-Loss Hold / Cooperative Yield Status Badge
-    const float remW = std::max(S(260.0f), marginX + hdrW - bx);
+    const float remW = std::max(S(220.0f), marginX + hdrW - bx);
     Gdiplus::RectF rcLink(bx, hy, remW, bh);
-    if (!g_app.isConnected && isAnySuiteJobOrPauseActive()) {
+    if (g68Active) {
+      fillRoundRect(g, rcLink, S(7.0f), COL_AMBER_BG, COL_AMBER, S(1.3f));
+      drawText(g, L"GUNK68K TECH 2 ACTIVE \u2022 STUDIO LINK PAUSED (AUTO-RESUME)", fSubBold.get(), rcLink,
+               COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
+    } else if (!g_app.isConnected && isAnySuiteJobOrPauseActive()) {
       fillRoundRect(g, rcLink, S(7.0f), COL_AMBER_BG, COL_AMBER, S(1.3f));
       drawText(g, L"PAUSED \u2014 USB-C UNPLUGGED (DONGLE HOLDING $3E)", fSubBold.get(), rcLink,
                COL_TEXT_PRIMARY, Gdiplus::StringAlignmentCenter);
@@ -4116,10 +4209,21 @@ LRESULT CALLBACK StudioWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     }
 
+    case WM_APP_GUNK68K_FINISHED: {
+      if (wp != 0) {
+        connectSelectedPort(true);
+      } else {
+        setStatus(L"Gunk68K Tech 2 closed \u2014 Studio ready.", COL_TEAL);
+      }
+      InvalidateRect(hwnd, nullptr, FALSE);
+      return 0;
+    }
+
     case WM_DESTROY: {
       KillTimer(hwnd, TIMER_TELEM_POLL);
       ensureTrayIcon(hwnd, false);
       stopJ2534YieldWatcher();
+      if (g_app.gunk68kWaitThread.joinable()) g_app.gunk68kWaitThread.detach();
       g_app.tcm.shutdown();
       g_app.cim.shutdown();
       g_app.gunkFw.shutdown();
