@@ -457,13 +457,20 @@ private:
 };
 
 #if defined(_WIN32)
-// Windows %LOCALAPPDATA%\GunkSuite directory helpers (creates folders on demand)
+// Windows portable_data\ (beside .exe) or %LOCALAPPDATA%\GunkSuite directory helpers
+std::wstring getWindowsExeDirW();
+bool         isWindowsPortableModeActive(std::wstring *outPortableDir = nullptr);
 std::wstring getWindowsGunkSuiteRootDir(bool createDirs = true);
 std::wstring getWindowsWorkingTech2Dir(bool createDirs = true);
 std::wstring getWindowsWorkingTech2BinPath(bool createDirs = true);
 std::wstring getWindowsWorkingTech2CowPath(bool createDirs = true);
 std::wstring getWindowsGunkSuiteVaultDir(bool createDirs = true);
 std::wstring getWindowsGunkSuiteSpsCacheDir(bool createDirs = true);
+std::wstring getWindowsGunkSuiteBackupsDir(bool createDirs = true);
+std::wstring getWindowsGunkSuiteFirmwareDir(bool createDirs = true);
+bool         buildPortableSuiteZip(const std::wstring &outZipPath,
+                                   bool cleanShareable,
+                                   std::wstring &outSummary);
 std::string  wideToUtf8Str(const std::wstring &w);
 std::wstring utf8ToWideStr(const std::string &s);
 #endif

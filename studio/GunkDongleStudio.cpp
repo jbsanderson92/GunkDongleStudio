@@ -17,6 +17,7 @@
  *            Reader, Offline Local-Install Security Vault & Unplug-Safe SH7055 Flasher
  * ============================================================================
  */
+#include "suite_edition.h"
 #include "gunk_virtual_tis.h"
 #include "studio_backend.h"
 #include "studio_cim.h"
@@ -624,6 +625,40 @@ void disconnectPort() {
 }
 
 void connectSelectedPort(bool silentAutoResume);
+
+void actionMakePortableZip() {
+  const int choice = MessageBoxW(
+      g_app.hwnd,
+      L"Create a self-contained Portable USB / Folder (.zip) package for DongleSuite93BLS + Gunk68K:\n\n"
+      L"\u2022 Click [YES] for CLEAN SHAREABLE PORTABLE (zero OEM .gbf ROMs, zero tech2.bin, zero personal vault/backups).\n"
+      L"\u2022 Click [NO] for PERSONAL FULL PORTABLE USB (bundles your local imported .gbf packs, working tech2.bin, and vault into portable_data\\).\n"
+      L"\u2022 Click [CANCEL] to abort.",
+      L"Make Portable (.zip) \u2014 Gunk Dongle 9-3NG & BLS Suite",
+      MB_ICONQUESTION | MB_YESNOCANCEL);
+  if (choice == IDCANCEL) return;
+  const bool cleanShareable = (choice == IDYES);
+
+  wchar_t outFile[MAX_PATH] = L"DongleSuite93BLS_Portable.zip";
+  if (!cleanShareable) {
+    wcscpy_s(outFile, L"DongleSuite93BLS_PersonalUSB_Portable.zip");
+  }
+  OPENFILENAMEW ofn{};
+  ofn.lStructSize = sizeof(ofn);
+  ofn.hwndOwner   = g_app.hwnd;
+  ofn.lpstrFilter = L"ZIP Archive (*.zip)\0*.zip\0All Files (*.*)\0*.*\0";
+  ofn.lpstrFile   = outFile;
+  ofn.nMaxFile    = MAX_PATH;
+  ofn.lpstrDefExt = L"zip";
+  ofn.Flags       = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+  if (!GetSaveFileNameW(&ofn)) return;
+
+  std::wstring summary;
+  if (gunk_vtis::buildPortableSuiteZip(outFile, cleanShareable, summary)) {
+    setStatus(summary, COL_EMERALD);
+  } else {
+    setStatus(L"Make Portable (.zip) failed: " + summary, COL_DANGER);
+  }
+}
 
 void actionLaunchGunk68KTech2() {
   if (g_app.busyWorker.load() || g_app.flashRunning || isAnySuiteJobOrPauseActive()) {
@@ -2529,7 +2564,10 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
 
   // Row 1: App Title + Connected Banner | [x] Auto-Yield COM + COM Dropdown + Refresh + Connect
   {
-    std::wstring banner = L"GUNK DONGLE STUDIO";
+    std::wstring banner = SUITE_EDITION_BANNER_W;
+    if (gunk_vtis::isWindowsPortableModeActive(nullptr)) {
+      banner += L" [PORTABLE]";
+    }
     if (g_app.isConnected) {
       std::wstring bName = utf8ToWide(g_app.bleDraft.ble_name, sizeof(g_app.bleDraft.ble_name));
       if (bName.empty()) bName = L"Gunk Dongle";
@@ -2538,7 +2576,7 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
                g_app.hello.fw_major, g_app.hello.fw_minor, g_app.hello.fw_patch);
       banner += ver;
     } else {
-      banner += L" \u2022 v2.4.6";
+      banner += L" \u2022 v2.4.11";
     }
 
     Gdiplus::ARGB dotCol = g_app.isConnected ? COL_EMERALD
@@ -2684,13 +2722,16 @@ std::wstring portText = L"SELECT COM PORT   ";
               hasK2 ? COL_EMERALD_BG : COL_BG_CTRL, hasK2 ? COL_EMERALD : COL_BORDER_SUBTLE,
               hasK2 ? COL_TEXT_PRIMARY : COL_TEXT_MUTED);
 
-    // 1-Click [Launch Gunk68K Tech 2] Handoff Button (pauses Studio COM/BLE -> attaches Gunk68K -> auto-resumes!)
+    // 1-Click [Launch Gunk68K Tech 2] Handoff Button + [Make Portable (.zip)] Exporter
     const bool g68Active = g_app.gunk68kRunning.load();
-    drawBadge(g68Active ? L"GUNK68K ACTIVE" : L"Launch Gunk68K Tech 2", S(204),
+    drawBadge(g68Active ? L"GUNK68K ACTIVE" : L"Launch Gunk68K Tech 2", S(178),
               g68Active ? COL_AMBER_BG : 0xFF102D3A,
               g68Active ? COL_AMBER    : COL_CYAN,
               COL_TEXT_PRIMARY,
               headerActionsEnabled ? std::function<void()>(actionLaunchGunk68KTech2) : nullptr);
+    drawBadge(L"Make Portable (.zip)", S(162),
+              0xFF102A24, COL_EMERALD, COL_TEXT_PRIMARY,
+              headerActionsEnabled ? std::function<void()>(actionMakePortableZip) : nullptr);
 
     // Link Priority / Power-Loss Hold / Cooperative Yield Status Badge
     const float remW = std::max(S(220.0f), marginX + hdrW - bx);
@@ -4366,6 +4407,23 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
         LocalFree(argv);
         return ok ? 0 : 1;
       }
+      if (_wcsicmp(argv[i], L"--make-portable") == 0 && (i + 1 < argc)) {
+        std::wstring outZip = argv[i + 1];
+        bool cleanShareable = false;
+        for (int k = 1; k < argc; ++k) {
+          if (_wcsicmp(argv[k], L"--clean-shareable") == 0) cleanShareable = true;
+        }
+        std::wstring summary;
+        const bool ok = gunk_vtis::buildPortableSuiteZip(outZip, cleanShareable, summary);
+        HANDLE hStd = GetStdHandle(STD_OUTPUT_HANDLE);
+        if (hStd && hStd != INVALID_HANDLE_VALUE) {
+          std::string out = (ok ? "[OK] " : "[ERR] ") + wideToUtf8(summary) + "\n";
+          DWORD wr = 0;
+          WriteFile(hStd, out.data(), static_cast<DWORD>(out.size()), &wr, nullptr);
+        }
+        LocalFree(argv);
+        return ok ? 0 : 1;
+      }
       if (_wcsicmp(argv[i], L"--selftest") == 0) {
         std::wstring comArg = (i + 1 < argc) ? argv[i + 1] : L"AUTO";
         int rc = selftest_v24::runCoexistenceAndAntiBrickAudit(true, comArg);
@@ -4545,9 +4603,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
     initH = std::min<int>(initH, (int)(workArea.bottom - workArea.top));
   }
 
+  const std::wstring wndTitle = std::wstring(SUITE_EDITION_WINDOW_TITLE_W) + L" v2.4.11  \u2014  Sanderson Tech LLC";
   HWND hwnd = CreateWindowExW(
       0, wc.lpszClassName,
-      L"Gunk Dongle Studio v2.4.6  \u2014  Sanderson Tech LLC",
+      wndTitle.c_str(),
       WS_OVERLAPPEDWINDOW,
       CW_USEDEFAULT, CW_USEDEFAULT, initW, initH,
       nullptr, nullptr, hInst, nullptr);

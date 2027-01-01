@@ -1889,7 +1889,7 @@ void actionRunOfflineGunkSps() {
   }
   const int choice = MessageBoxW(
       g_ui.hwnd,
-      L"Offline GunkSPS \u2014 Direct 4 MB C6 blkx_stage Hardware Flash Handoff\n\n"
+      L"GunkSPS (Gunk Standalone Programming System) \u2014 Direct 4 MB C6 blkx_stage Hardware Flash\n\n"
       L"Choose target calibration mode for 03_CIM (12842079AA + MOD749):\n"
       L"  \u2022 Click [YES] for [1] Latest Factory Stock .gbf (CRC32 0x9EDE969F)\n"
       L"  \u2022 Click [NO]  for [2] Gunk Enhanced .gbf (Unplugged-SCL + 5-ISK + Comfort + 3-Bank CRCs)\n"
@@ -2337,7 +2337,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int nCmdShow) {
   const int winH = static_cast<int>(730.0f * g_ui.scale);
   g_ui.hwnd = CreateWindowExW(
       0, wc.lpszClassName,
-      L"Gunk68K Tech 2 Workstation v2.4.8  \u2014  Offline Virtual TIS, Auto-SAS & GunkSPS",
+      L"Gunk68K Tech 2 Workstation v2.4.11  \u2014  Virtual TIS, Auto-SAS & GunkSPS (Gunk Standalone Programming System)",
       WS_OVERLAPPEDWINDOW,
       CW_USEDEFAULT, CW_USEDEFAULT, winW, winH,
       nullptr, nullptr, hInst, nullptr);

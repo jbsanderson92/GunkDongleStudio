@@ -2342,7 +2342,7 @@ float DiagSpsController::renderTab(Gdiplus::Graphics &g,
   {
     const bool isEnh = (m_gunkSpsMode == gunk_vtis::GunkSpsCalMode::GUNK_ENHANCED);
     Gdiplus::RectF body = drawCardHdr(
-        L"Offline GunkSPS (Live $1A Gather + Cross-Flash Shield + Autonomous 4 MB C6 blkx_stage Flash)",
+        L"GunkSPS (Gunk Standalone Programming System) \u2022 Cross-Flash Shield \u2022 4 MB blkx_stage",
         isEnh ? L"MODE: [2] GUNK ENHANCED" : L"MODE: [1] FACTORY STOCK",
         COL_EMERALD, m_collapseGunkSps, 128.0f * scale);
     if (!m_collapseGunkSps) {

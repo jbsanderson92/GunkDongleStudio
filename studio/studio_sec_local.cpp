@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  */
 #include "studio_sec_local.h"
+#include "gunk_virtual_tis.h"
 
 #include <commdlg.h>
 
@@ -1136,6 +1137,11 @@ void scanDirectoryTreePassive(const std::wstring &dir, int depth, int maxDepth, 
 }
 
 std::wstring getLocalAppDataStudioRoot(bool createDirs) {
+  std::wstring portableDir;
+  if (gunk_vtis::isWindowsPortableModeActive(&portableDir)) {
+    if (createDirs) CreateDirectoryW(portableDir.c_str(), nullptr);
+    return portableDir;
+  }
   wchar_t buf[MAX_PATH] = {};
   if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, buf)) || buf[0] == L'\0') {
     if (GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH) == 0) {
@@ -1310,6 +1316,9 @@ bool findContiguousStepTables9984(const uint8_t *buf, size_t len, size_t &outOff
 }
 
 std::wstring getLocalVaultFilePath(bool createDirs) {
+  if (gunk_vtis::isWindowsPortableModeActive(nullptr)) {
+    return gunk_vtis::getWindowsGunkSuiteVaultDir(createDirs) + L"\\sec_vault.bin";
+  }
   std::wstring root = getLocalAppDataStudioRoot(createDirs);
   if (root.empty()) return L"";
   std::wstring vdir = root + L"\\Vault";
@@ -1320,6 +1329,9 @@ std::wstring getLocalVaultFilePath(bool createDirs) {
 }
 
 std::wstring getLocalBackupsDir(bool createDirs) {
+  if (gunk_vtis::isWindowsPortableModeActive(nullptr)) {
+    return gunk_vtis::getWindowsGunkSuiteBackupsDir(createDirs);
+  }
   std::wstring root = getLocalAppDataStudioRoot(createDirs);
   if (root.empty()) return L"";
   std::wstring bdir = root + L"\\Backups";

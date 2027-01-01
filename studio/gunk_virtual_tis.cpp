@@ -2314,7 +2314,32 @@ static void createDirRecursiveW(const std::wstring &dir) {
   CreateDirectoryW(dir.c_str(), nullptr);
 }
 
+std::wstring getWindowsExeDirW() {
+  wchar_t modPath[MAX_PATH]{};
+  const DWORD n = GetModuleFileNameW(nullptr, modPath, MAX_PATH);
+  if (n == 0U || n >= MAX_PATH) return L".";
+  std::wstring dir(modPath, n);
+  const size_t sl = dir.find_last_of(L"\\/");
+  if (sl != std::wstring::npos) dir.resize(sl);
+  return dir;
+}
+
+bool isWindowsPortableModeActive(std::wstring *outPortableDir) {
+  const std::wstring pdir = getWindowsExeDirW() + L"\\portable_data";
+  const DWORD attr = GetFileAttributesW(pdir.c_str());
+  if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0U) {
+    if (outPortableDir) *outPortableDir = pdir;
+    return true;
+  }
+  return false;
+}
+
 std::wstring getWindowsGunkSuiteRootDir(bool createDirs) {
+  std::wstring portableDir;
+  if (isWindowsPortableModeActive(&portableDir)) {
+    if (createDirs) createDirRecursiveW(portableDir);
+    return portableDir;
+  }
   wchar_t localApp[MAX_PATH]{};
   if (!SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, localApp)) ||
       localApp[0] == L'\0') {
@@ -2349,6 +2374,277 @@ std::wstring getWindowsGunkSuiteSpsCacheDir(bool createDirs) {
   std::wstring d = getWindowsGunkSuiteRootDir(createDirs) + L"\\sps_cache";
   if (createDirs) createDirRecursiveW(d);
   return d;
+}
+
+std::wstring getWindowsGunkSuiteBackupsDir(bool createDirs) {
+  std::wstring d = getWindowsGunkSuiteRootDir(createDirs) + L"\\backups";
+  if (createDirs) createDirRecursiveW(d);
+  return d;
+}
+
+std::wstring getWindowsGunkSuiteFirmwareDir(bool createDirs) {
+  std::wstring d = getWindowsGunkSuiteRootDir(createDirs) + L"\\firmware";
+  if (createDirs) createDirRecursiveW(d);
+  return d;
+}
+
+namespace {
+
+struct ZipEntryMeta {
+  std::string arcName;
+  uint32_t    crc32       = 0U;
+  uint32_t    size        = 0U;
+  uint32_t    localOffset = 0U;
+  bool        isDir       = false;
+};
+
+static inline void zipWriteLe16(FILE *fp, uint16_t v) {
+  const uint8_t b[2] = { static_cast<uint8_t>(v & 0xFFU), static_cast<uint8_t>((v >> 8U) & 0xFFU) };
+  std::fwrite(b, 1U, 2U, fp);
+}
+
+static inline void zipWriteLe32(FILE *fp, uint32_t v) {
+  const uint8_t b[4] = {
+    static_cast<uint8_t>(v & 0xFFU),
+    static_cast<uint8_t>((v >> 8U) & 0xFFU),
+    static_cast<uint8_t>((v >> 16U) & 0xFFU),
+    static_cast<uint8_t>((v >> 24U) & 0xFFU)
+  };
+  std::fwrite(b, 1U, 4U, fp);
+}
+
+static bool zipAddBufferEntry(FILE *fp, std::vector<ZipEntryMeta> &entries,
+                              const std::string &arcName, const uint8_t *data, uint32_t len, bool isDir) {
+  const long off = std::ftell(fp);
+  if (off < 0L) return false;
+  const uint32_t crc = (data && len > 0U) ? crc32Ieee(data, len) : 0U;
+
+  // Local file header (0x04034B50, store method 0)
+  zipWriteLe32(fp, 0x04034B50UL);
+  zipWriteLe16(fp, 20U);
+  zipWriteLe16(fp, 0x0800U); // UTF-8 filename bit
+  zipWriteLe16(fp, 0U);      // STORE
+  zipWriteLe16(fp, 0x0000U);
+  zipWriteLe16(fp, 0x599FU); // 2026-12-31
+  zipWriteLe32(fp, crc);
+  zipWriteLe32(fp, len);
+  zipWriteLe32(fp, len);
+  zipWriteLe16(fp, static_cast<uint16_t>(arcName.size()));
+  zipWriteLe16(fp, 0U);
+  std::fwrite(arcName.data(), 1U, arcName.size(), fp);
+  if (data && len > 0U) {
+    if (std::fwrite(data, 1U, len, fp) != len) return false;
+  }
+
+  ZipEntryMeta m{};
+  m.arcName     = arcName;
+  m.crc32       = crc;
+  m.size        = len;
+  m.localOffset = static_cast<uint32_t>(off);
+  m.isDir       = isDir;
+  entries.push_back(std::move(m));
+  return true;
+}
+
+static bool zipAddDiskFileEntry(FILE *fp, std::vector<ZipEntryMeta> &entries,
+                                const std::wstring &diskPath, const std::string &arcName) {
+  FILE *in = _wfopen(diskPath.c_str(), L"rb");
+  if (!in) return false;
+  if (std::fseek(in, 0, SEEK_END) != 0) { std::fclose(in); return false; }
+  const long sz = std::ftell(in);
+  if (sz < 0L || sz > 64L * 1024L * 1024L) { std::fclose(in); return false; }
+  std::fseek(in, 0, SEEK_SET);
+  std::vector<uint8_t> buf(static_cast<size_t>(sz));
+  if (sz > 0L && std::fread(buf.data(), 1U, buf.size(), in) != buf.size()) {
+    std::fclose(in);
+    return false;
+  }
+  std::fclose(in);
+  return zipAddBufferEntry(fp, entries, arcName, buf.empty() ? nullptr : buf.data(),
+                           static_cast<uint32_t>(buf.size()), false);
+}
+
+static bool zipFinalizeArchive(FILE *fp, const std::vector<ZipEntryMeta> &entries) {
+  const long cdStart = std::ftell(fp);
+  if (cdStart < 0L) return false;
+  for (const auto &e : entries) {
+    zipWriteLe32(fp, 0x02014B50UL);
+    zipWriteLe16(fp, 20U);
+    zipWriteLe16(fp, 20U);
+    zipWriteLe16(fp, 0x0800U);
+    zipWriteLe16(fp, 0U);
+    zipWriteLe16(fp, 0x0000U);
+    zipWriteLe16(fp, 0x599FU);
+    zipWriteLe32(fp, e.crc32);
+    zipWriteLe32(fp, e.size);
+    zipWriteLe32(fp, e.size);
+    zipWriteLe16(fp, static_cast<uint16_t>(e.arcName.size()));
+    zipWriteLe16(fp, 0U);
+    zipWriteLe16(fp, 0U);
+    zipWriteLe16(fp, 0U);
+    zipWriteLe16(fp, 0U);
+    zipWriteLe32(fp, e.isDir ? 0x10UL : 0x20UL);
+    zipWriteLe32(fp, e.localOffset);
+    std::fwrite(e.arcName.data(), 1U, e.arcName.size(), fp);
+  }
+  const long cdEnd = std::ftell(fp);
+  if (cdEnd < cdStart) return false;
+  zipWriteLe32(fp, 0x06054B50UL);
+  zipWriteLe16(fp, 0U);
+  zipWriteLe16(fp, 0U);
+  zipWriteLe16(fp, static_cast<uint16_t>(entries.size()));
+  zipWriteLe16(fp, static_cast<uint16_t>(entries.size()));
+  zipWriteLe32(fp, static_cast<uint32_t>(cdEnd - cdStart));
+  zipWriteLe32(fp, static_cast<uint32_t>(cdStart));
+  zipWriteLe16(fp, 0U);
+  return true;
+}
+
+static bool fileExistsW(const std::wstring &p) {
+  const DWORD a = GetFileAttributesW(p.c_str());
+  return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) == 0U;
+}
+
+static bool isForbiddenCleanShareableAsset(const std::wstring &fnLower) {
+  if (fnLower.find(L".gbf") != std::wstring::npos ||
+      fnLower.find(L".cow") != std::wstring::npos ||
+      fnLower.find(L"tech2") != std::wstring::npos ||
+      fnLower.find(L"93lc66a") != std::wstring::npos ||
+      fnLower.find(L"sec_vault") != std::wstring::npos ||
+      fnLower.find(L"sec_tables") != std::wstring::npos ||
+      fnLower.find(L"known_isks") != std::wstring::npos) {
+    return true;
+  }
+  return false;
+}
+
+} // namespace
+
+bool buildPortableSuiteZip(const std::wstring &outZipPath, bool cleanShareable, std::wstring &outSummary) {
+  if (outZipPath.empty()) {
+    outSummary = L"Missing target .zip output path.";
+    return false;
+  }
+  const size_t sl = outZipPath.find_last_of(L"\\/");
+  if (sl != std::wstring::npos) createDirRecursiveW(outZipPath.substr(0, sl));
+
+  FILE *fp = _wfopen(outZipPath.c_str(), L"wb");
+  if (!fp) {
+    outSummary = L"Could not open output .zip file for writing: " + outZipPath;
+    return false;
+  }
+
+  std::vector<ZipEntryMeta> entries;
+  const std::wstring exeDir = getWindowsExeDirW();
+
+  auto findCompanion = [&](const wchar_t *primaryName, const wchar_t *fallbackName) -> std::wstring {
+    const std::wstring cands[] = {
+      exeDir + L"\\" + primaryName,
+      exeDir + L"\\..\\build\\" + primaryName,
+      exeDir + L"\\..\\dist\\" + primaryName,
+      fallbackName ? (exeDir + L"\\" + fallbackName) : L"",
+      fallbackName ? (exeDir + L"\\..\\build\\" + fallbackName) : L"",
+    };
+    for (const auto &c : cands) {
+      if (!c.empty() && fileExistsW(c)) return c;
+    }
+    return {};
+  };
+
+  const std::wstring suiteExe = findCompanion(L"DongleSuite93BLS.exe", L"GunkDongleStudio.exe");
+  if (suiteExe.empty() || !zipAddDiskFileEntry(fp, entries, suiteExe, "DongleSuite93BLS.exe")) {
+    std::fclose(fp);
+    outSummary = L"DongleSuite93BLS.exe not found alongside build/dist folder.";
+    return false;
+  }
+
+  const std::wstring g68Exe = findCompanion(L"Gunk68K.exe", nullptr);
+  if (!g68Exe.empty()) {
+    (void)zipAddDiskFileEntry(fp, entries, g68Exe, "Gunk68K.exe");
+  }
+  const std::wstring j2534Dll = findCompanion(L"GunkDongleJ2534.dll", nullptr);
+  if (!j2534Dll.empty()) {
+    (void)zipAddDiskFileEntry(fp, entries, j2534Dll, "GunkDongleJ2534.dll");
+  }
+  const std::wstring dpduDll = findCompanion(L"GunkDongleDPDU.dll", nullptr);
+  if (!dpduDll.empty()) {
+    (void)zipAddDiskFileEntry(fp, entries, dpduDll, "GunkDongleDPDU.dll");
+  }
+
+  // Always create portable_data/ directory skeleton so unzipping enables Portable Mode automatically!
+  static const char *const kDirs[] = {
+    "portable_data/",
+    "portable_data/sps_cache/",
+    "portable_data/tech2/",
+    "portable_data/vault/",
+    "portable_data/backups/",
+    "portable_data/firmware/",
+  };
+  for (const char *d : kDirs) {
+    (void)zipAddBufferEntry(fp, entries, d, nullptr, 0U, true);
+  }
+
+  static constexpr char kPortableNote[] =
+      "Gunk Dongle 9-3NG & BLS Suite — Portable Mode Active\r\n"
+      "Because 'portable_data/' sits beside DongleSuite93BLS.exe and Gunk68K.exe,\r\n"
+      "all GunkSPS calibration caches, working Tech 2 .cow overlays, offline $27\r\n"
+      "security vaults, and 512 B 93LC66A EEPROM backups stay inside this folder.\r\n";
+  (void)zipAddBufferEntry(fp, entries, "portable_data/PORTABLE_README.txt",
+                          reinterpret_cast<const uint8_t *>(kPortableNote),
+                          static_cast<uint32_t>(sizeof(kPortableNote) - 1U), false);
+
+  // Bundle clean-room ESP32-C6 / ESP32-P4 .bin firmware images if available locally
+  const std::wstring fwDirs[] = {
+    getWindowsGunkSuiteFirmwareDir(false),
+    exeDir + L"\\firmware",
+    exeDir + L"\\..\\..\\GunkDong\\binaries",
+    exeDir + L"\\..\\..\\GunkDiag\\binaries",
+  };
+  std::vector<std::string> addedArcNames;
+  auto addDirMatching = [&](const std::wstring &dirW, const std::string &arcPrefix, bool filterClean) {
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW((dirW + L"\\*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+      if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0U) continue;
+      std::wstring fn(fd.cFileName);
+      std::wstring fnLo = fn;
+      std::transform(fnLo.begin(), fnLo.end(), fnLo.begin(), ::towlower);
+      if (filterClean && isForbiddenCleanShareableAsset(fnLo)) continue;
+      const std::string arc = arcPrefix + wideToUtf8Str(fn);
+      if (std::find(addedArcNames.begin(), addedArcNames.end(), arc) != addedArcNames.end()) continue;
+      if (zipAddDiskFileEntry(fp, entries, dirW + L"\\" + fn, arc)) {
+        addedArcNames.push_back(arc);
+      }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+  };
+
+  for (const auto &fd : fwDirs) {
+    addDirMatching(fd, "portable_data/firmware/", true);
+  }
+
+  // Personal Full Portable USB mode: optionally bundle user's local imported GBFs, working tech2, and vault
+  if (!cleanShareable) {
+    addDirMatching(getWindowsGunkSuiteSpsCacheDir(false), "portable_data/sps_cache/", false);
+    addDirMatching(getWindowsWorkingTech2Dir(false),      "portable_data/tech2/",     false);
+    addDirMatching(getWindowsGunkSuiteVaultDir(false),    "portable_data/vault/",     false);
+    addDirMatching(getWindowsGunkSuiteBackupsDir(false),  "portable_data/backups/",   false);
+  }
+
+  const bool ok = zipFinalizeArchive(fp, entries);
+  std::fclose(fp);
+  if (!ok) {
+    outSummary = L"Failed finalizing PKZIP central directory.";
+    return false;
+  }
+
+  wchar_t sbuf[256];
+  swprintf(sbuf, 256, L"Created %ls portable bundle (%zu entries) -> %ls",
+           cleanShareable ? L"Clean Shareable" : L"Personal Full USB",
+           entries.size(), outZipPath.c_str());
+  outSummary = sbuf;
+  return true;
 }
 #endif
 
