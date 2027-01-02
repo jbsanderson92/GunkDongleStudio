@@ -69,7 +69,7 @@ static constexpr uint8_t kCimOptP2RsHoldShift       = 5U;
 
 enum GunkCimRsTriggerMode : uint8_t {
   CIM_RS_TRIG_OFF      = 0U, // Disabled [Default]
-  CIM_RS_TRIG_5X_LOCK  = 1U, // 5x Fob LOCK Press within 5.0 s
+  CIM_RS_TRIG_5X_LOCK  = 1U, // 5x Fob LOCK Press within 6.0 s
   CIM_RS_TRIG_4TH_HOLD = 2U, // Long 4th-Button Continuous Hold (5 s / 8 s / 10 s)
   CIM_RS_TRIG_BOTH     = 3U, // Both Fob Triggers Active [Default when Experimental R5 Enabled]
 };
@@ -1541,7 +1541,7 @@ struct GunkRemoteStartDiagStatus {
   uint8_t  flags;           // kCimRsFlag* or kUecR5Flag*
   uint8_t  abortCode;       // GunkRsAbortCode
   uint8_t  cyclesOrWdog;    // CIM: (consecCycles & 0x0F) | (trigSrc << 4); UEC: wdog/test ticks
-  uint16_t remOrActive16Le; // CIM: idleRemTicks5Hz (0..9000); UEC: activeDecisec (0..18000)
+  uint16_t remOrActive16Le; // CIM: idleRemTicks5Hz (0..9000); UEC: activeDecisec (0..19200)
   uint8_t  vbatDecivolt;    // 0.1 V units (e.g. 124 = 12.4 V)
   uint8_t  crc8;            // (sum(bytes[0..6]) + 0x5A) & 0xFF
 };
@@ -1751,6 +1751,7 @@ struct UecR5WatchdogRuntime {
   uint8_t        lowVbatTicks10ms   = 0U; // 0..25 -> 250 ms <9.0 V crank-sag debounce (M-5, 0xFE1E)
   bool           ceiling30mLockout  = false;
   bool           relayR5Closed      = false; // 0xFEC6.2
+  bool           fec6Bit2Driven     = false; // R-1: last state driven onto 0xFEC6.2 (clears port on next tick if cmd omitted ioFec6RelayByte)
   uint8_t        lastAbortCode      = GUNK_RS_ABORT_NONE;
 };
 
@@ -1763,10 +1764,16 @@ inline void evalUecR5OnWireFrame(const GunkModOptionBlock &uecOpt,
                                  uint8_t speedKmh = 0U,
                                  uint8_t *ioFec6RelayByte = nullptr) {
   auto clearFec6Bit2 = [&]() {
-    if (ioFec6RelayByte) *ioFec6RelayByte &= static_cast<uint8_t>(~0x04U);
+    if (ioFec6RelayByte) {
+      *ioFec6RelayByte &= static_cast<uint8_t>(~0x04U);
+      rt.fec6Bit2Driven = false;
+    }
   };
   auto setFec6Bit2 = [&]() {
-    if (ioFec6RelayByte) *ioFec6RelayByte |= 0x04U;
+    if (ioFec6RelayByte) {
+      *ioFec6RelayByte |= 0x04U;
+      rt.fec6Bit2Driven = true;
+    }
   };
 
   GunkCimUecRsFrame f{};
@@ -1878,7 +1885,8 @@ inline bool evalUecR5OnDiagCmd3bFc(const GunkModOptionBlock &uecOpt,
                                    uint8_t vbat01V,
                                    uint16_t rpm,
                                    uint8_t speedKmh,
-                                   UecR5WatchdogRuntime &rt) {
+                                   UecR5WatchdogRuntime &rt,
+                                   uint8_t *ioFec6RelayByte = nullptr) {
   GunkRemoteStartDiagCmd cmd{};
   if (!validateRemoteStartDiagCmd(rawCmd8, 8U, &cmd)) return false;
   if (cmd.op == GUNK_RS_OP_REMOTE_STOP) {
@@ -1891,6 +1899,10 @@ inline bool evalUecR5OnDiagCmd3bFc(const GunkModOptionBlock &uecOpt,
     rt.ceiling30mLockout = false;
     rt.state             = GUNK_UEC_R5_IDLE_OPEN;
     rt.lastAbortCode     = GUNK_RS_ABORT_USER_STOP;
+    if (ioFec6RelayByte) {
+      *ioFec6RelayByte &= static_cast<uint8_t>(~0x04U);
+      rt.fec6Bit2Driven = false;
+    }
     return true;
   }
   if (cmd.op == GUNK_RS_OP_UEC_R5_TEST_2S) {
@@ -1910,6 +1922,10 @@ inline bool evalUecR5OnDiagCmd3bFc(const GunkModOptionBlock &uecOpt,
     rt.state             = GUNK_UEC_R5_TEST_2S_CLOSED;
     rt.relayR5Closed     = true;
     rt.lastAbortCode     = GUNK_RS_ABORT_NONE;
+    if (ioFec6RelayByte) {
+      *ioFec6RelayByte |= 0x04U;
+      rt.fec6Bit2Driven = true;
+    }
     return true;
   }
   return cmd.op == GUNK_RS_OP_STATUS_NOP;
@@ -1924,9 +1940,10 @@ inline void evalUecR5Tick10ms(const GunkModOptionBlock &uecOpt,
                               uint8_t &ioFd57CpidMask,
                               UecR5WatchdogRuntime &rt) {
   const bool optEn = isUecR5RemoteStartEnabled(uecOpt);
-  // C-1: Track whether R5 was closed/driving entering this tick so EVERY expiry/abort/disable
-  // transition out of TEST_2S_CLOSED or ACTIVE_RS_CLOSED explicitly clears 0xFEC6.2 even when optEn == false!
-  const bool wasDriving = rt.relayR5Closed ||
+  // C-1 + R-1: Track whether R5 was closed/driving entering this tick (including fec6Bit2Driven when a stop cmd
+  // cleared runtime state without a port pointer) so EVERY off-transition clears 0xFEC6.2 even when optEn == false!
+  const bool wasDriving = rt.fec6Bit2Driven ||
+                          rt.relayR5Closed ||
                           rt.state == GUNK_UEC_R5_TEST_2S_CLOSED ||
                           rt.state == GUNK_UEC_R5_ACTIVE_RS_CLOSED;
 
@@ -2018,6 +2035,7 @@ inline void evalUecR5Tick10ms(const GunkModOptionBlock &uecOpt,
     ioFd57CpidMask &= static_cast<uint8_t>(~0x04U);
     if (rt.relayR5Closed) ioFec6RelayByte |= 0x04U;
     else                  ioFec6RelayByte &= static_cast<uint8_t>(~0x04U);
+    rt.fec6Bit2Driven = rt.relayR5Closed;
   }
 }
 
