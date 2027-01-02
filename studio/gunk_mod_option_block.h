@@ -21,6 +21,7 @@ static constexpr uint8_t kGunkCarRegDid    = 0xF8U; // 24 B GunkCarRegistry @ CI
 static constexpr uint8_t kGunk5IskDidLo    = 0xF9U; // 20 B Cim5IskSlot[0..1] (Slots #2..#3) @ CIM SRAM 0x1750..0x1763
 static constexpr uint8_t kGunk5IskDidHi    = 0xFAU; // 20 B Cim5IskSlot[2..3] (Slots #4..#5) @ CIM SRAM 0x1764..0x1777
 static constexpr uint8_t kGunkCimCtrlDid   = 0xFBU; //  8 B GunkCimControlCmd / Status @ CIM SRAM 0x1790..0x1797
+static constexpr uint8_t kGunkRemoteStartDid = 0xFCU; // 8 B [EXPERIMENTAL] UEC R5 + CIM Parked Remote Start Status / Cmd
 
 static constexpr uint8_t kGunkModIdCim = 0x03U; // 03_CIM 2003-2011 9440 & 9460 (M16C/6N4)
 static constexpr uint8_t kGunkModIdUec = 0x04U; // 04_UEC 12783250BE (NEC 78K0)
@@ -42,12 +43,51 @@ static constexpr uint8_t kCimOptFlagHazardCancel = 0x04U;
 static constexpr uint8_t kCimOptFlagMauto        = 0x08U;
 static constexpr uint8_t kCimOptFlagTcmDrive     = 0x10U;
 static constexpr uint8_t kCimOptFlagUnpluggedScl = 0x20U; // Default ON (1) when 03_CIM is Gunked!
+static constexpr uint8_t kCimOptFlagR5RemoteStartEn = 0x40U; // [EXPERIMENTAL] UEC R5 Parked Remote Start — MUST DEFAULT OFF (0)!
+
+// UEC GunkModOptionBlock.flags bitmask (@ Flash 0xD924 / SRAM 0xFBA4):
+static constexpr uint8_t kUecOptFlagCornerFog        = 0x01U;
+static constexpr uint8_t kUecOptFlagAccomp           = 0x02U;
+static constexpr uint8_t kUecOptFlagDeconflictFogTap = 0x04U;
+static constexpr uint8_t kUecOptFlagR5RemoteStartEn  = 0x08U; // [EXPERIMENTAL] Relay R5 750ms Watchdog — MUST DEFAULT OFF (0)!
+static constexpr uint8_t kUecOptP7R5ArmMagic         = 0xA5U; // Double-keyed UEC param7 safety guard when R5 is enabled
 
 // CIM GunkModOptionBlock.param3 bitmask (@ Flash 0x0F0098 / SRAM 0x1728):
 static constexpr uint8_t kCimOptP3NoIcm             = 0x01U;
 static constexpr uint8_t kCimOptP3Telem5Hz          = 0x02U;
 static constexpr uint8_t kCimOptP3DriveChime        = 0x04U;
 static constexpr uint8_t kCimOptP3HasUnpluggedSclBit = 0x08U;
+static constexpr uint8_t kCimOptP3RsTrigMask        = 0x30U; // bits 5..4: GunkCimRsTriggerMode (0=Off, 1=5xLock, 2=4thHold, 3=Both)
+static constexpr uint8_t kCimOptP3RsTrigShift       = 4U;
+static constexpr uint8_t kCimOptP3RsHwConfirmed     = 0x40U; // bit 6: User confirmed Auto + Fuse 24 + Relay R5 + 15A Schottky Diode
+
+// CIM GunkModOptionBlock.param2 high bits (@ Flash 0x0F0097 / SRAM 0x1727; bits 1..0 = tapMode 0..2):
+static constexpr uint8_t kCimOptP2RsIdleMask        = 0x1CU; // bits 4..2: 0=Default(15m), 1=5m, 2=10m, 3=15m, 4=20m, 5=30m
+static constexpr uint8_t kCimOptP2RsIdleShift       = 2U;
+static constexpr uint8_t kCimOptP2RsHoldMask        = 0x60U; // bits 6..5: 0=5s, 1=8s, 2=10s (clamped to 9.5s PCF7946 RF margin)
+static constexpr uint8_t kCimOptP2RsHoldShift       = 5U;
+
+enum GunkCimRsTriggerMode : uint8_t {
+  CIM_RS_TRIG_OFF      = 0U, // Disabled [Default]
+  CIM_RS_TRIG_5X_LOCK  = 1U, // 5x Fob LOCK Press within 5.0 s
+  CIM_RS_TRIG_4TH_HOLD = 2U, // Long 4th-Button Continuous Hold (5 s / 8 s / 10 s)
+  CIM_RS_TRIG_BOTH     = 3U, // Both Fob Triggers Active [Default when Experimental R5 Enabled]
+};
+
+enum GunkCimRsHoldSecMode : uint8_t {
+  CIM_RS_HOLD_5S  = 0U, // 5.0 s (500 x 10 ms ticks) [Default]
+  CIM_RS_HOLD_8S  = 1U, // 8.0 s (800 x 10 ms ticks)
+  CIM_RS_HOLD_10S = 2U, // 10 s setting -> 9.5 s (950 x 10 ms ticks) margin inside PCF7946AT ~10.5 s RF cutoff
+};
+
+enum GunkCimRsIdleMinMode : uint8_t {
+  CIM_RS_IDLE_DEFAULT_15M = 0U, // Unset/legacy -> 15 Minutes (4,500 ticks @ 5 Hz)
+  CIM_RS_IDLE_5M          = 1U, //  5 Minutes (1,500 ticks @ 5 Hz / 200 ms)
+  CIM_RS_IDLE_10M         = 2U, // 10 Minutes (3,000 ticks @ 5 Hz / 200 ms)
+  CIM_RS_IDLE_15M         = 3U, // 15 Minutes (4,500 ticks @ 5 Hz / 200 ms) [Default]
+  CIM_RS_IDLE_20M         = 4U, // 20 Minutes (6,000 ticks @ 5 Hz / 200 ms)
+  CIM_RS_IDLE_30M         = 5U, // 30 Minutes (9,000 ticks @ 5 Hz / 200 ms) [Hard Max]
+};
 
 // Unified 2003-2006 Saab 9-3 (9440) Steering-Wheel Button IDs for CIM MAUTO Sentronic Remap:
 //   - 0x01..0x13: Left/Wheel Audio & Phone buttons (I-Bus 0x290 byte 3 @ CIM 0x0822 / 0x0D50)
@@ -1383,6 +1423,1109 @@ inline void evalCimNativeCrankStep(const GunkModOptionBlock &cimOpt,
     rt.pbusCrankStActive = true;
     rt.pbusLoadShed54    = true;
     rt.state             = GUNK_CRANK_ACTIVE_ST;
+  }
+}
+
+// =============================================================================
+// Phase 2 + Addendum: [EXPERIMENTAL] Cooperative 04_UEC (Relay R5 + 750ms Watchdog
+// + Independent 32-Min Hard Ceiling) & 03_CIM Stock-Fob Parked Remote Start
+// (5x LOCK + Long 4th-Btn Hold, 5/10/15/20/30-Min 5 Hz Idle Timer, 2-Cycle Pocket Guard,
+//  100% Untouched Stock ISM & Cabin Harness, 2003-2006 9440 Automatic Only)
+// =============================================================================
+static constexpr uint8_t  kGunkUecRsWirePciTag             = 0xFCU;   // SW-CAN 0x24F byte 0 non-ISOTP tag
+static constexpr uint16_t kGunkUecR5WatchdogTicks10ms      = 75U;     // 750 ms @ 100 Hz (< 50 ms open on expiry)
+static constexpr uint16_t kGunkUecR5TestPulseTicks10ms     = 200U;    // 2.00 s @ 100 Hz engine-off test pulse
+static constexpr uint16_t kGunkUecR5HardCeilingDecisec     = 19200U;  // 32.0 min = 1,920.0 s = 19,200 x 100 ms (L-1: 2m above CIM 30m max!)
+static constexpr uint8_t  kGunkUecR5MinStartVbat01V        = 112U;    // 11.2 V (0x70 in !0xFB1D)
+static constexpr uint8_t  kGunkUecR5MinHoldVbat01V         = 90U;     //  9.0 V crank-sag floor while active
+static constexpr uint8_t  kGunkUecR5HoldVbatDebounceTicks  = 25U;     // 250 ms (25 x 10 ms) <9.0 V crank-sag debounce (M-5)
+static constexpr uint8_t  kGunkCimRsMinStartVbat01V        = 108U;    // 10.8 V (0x6C in 0x0CFC)
+static constexpr uint8_t  kGunkCimRsMaxCoolantRaw          = 152U;    // 112 C + 40 = 152 (0x98 in 0x06C8)
+static constexpr uint8_t  kGunkCimRsMaxConsecCycles        = 2U;      // 2-Cycle Pocket Guard cap
+static constexpr uint16_t kGunkCimRsHeartbeatTicks10ms     = 20U;     // 200 ms (5 Hz) heartbeat & idle tick
+static constexpr uint16_t kGunkCimRsWakeSettleMaxTicks     = 250U;    // 2.50 s max R5 -> R11 +15 TCM/ECM wake
+static constexpr uint16_t kGunkCimRsMaxCrankTicks10ms      = 350U;    // 3.50 s single-attempt crank cap (0 retries)
+static constexpr uint16_t kGunkCimRsLock5xWindowTicks      = 600U;    // 6.00 s window for 5x LOCK press (M-8)
+static constexpr uint8_t  kGunkCimRsLockDebounceTicks10ms  = 12U;     // 120 ms inter-click debounce across 0x1241 tail (M-8)
+static constexpr uint8_t  kGunkCimRsKeyInGraceMaxTicks10ms = 200U;    // 2.00 s Hitag2 transponder grace window on physical key takeover (H-1)
+
+enum GunkUecRsWireCmd : uint8_t {
+  GUNK_UEC_RS_WIRE_NOP           = 0x00U,
+  GUNK_UEC_RS_WIRE_START         = 0x01U, // Close R5 + load 750 ms watchdog (resets 30m counter from IDLE)
+  GUNK_UEC_RS_WIRE_HEARTBEAT     = 0x02U, // Keep R5 closed + reload 750 ms watchdog (every 200 ms)
+  GUNK_UEC_RS_WIRE_STOP          = 0x03U, // Open R5 immediately (< 50 ms) & reset to IDLE
+  GUNK_UEC_RS_WIRE_TAKEOVER_DONE = 0x04U, // Physical key ON takeover -> Open R5 immediately & reset to IDLE
+};
+
+enum GunkRemoteStartDiagOp : uint8_t {
+  GUNK_RS_OP_STATUS_NOP     = 0x00U,
+  GUNK_RS_OP_REMOTE_START   = 0x01U, // $27-gated $3B 0xFC on 03_CIM: start parked remote start
+  GUNK_RS_OP_REMOTE_STOP    = 0x02U, // $27-gated $3B 0xFC on 03_CIM / 04_UEC: immediate stop
+  GUNK_RS_OP_UEC_R5_TEST_2S = 0x03U, // $27-gated $3B 0xFC on 04_UEC: 2.0 s Engine-Off R5 relay test
+};
+
+enum GunkCimParkedRsState : uint8_t {
+  GUNK_CIM_RS_IDLE               = 0U,
+  GUNK_CIM_RS_WAKE_WAIT_BUS      = 1U, // SW-CAN HVWU + R5 energized; waiting for +15 & TCM == PARK
+  GUNK_CIM_RS_CRANKING           = 2U, // Single crank attempt (650 RPM x 250ms cutoff, 3.5s cap, 0 retries)
+  GUNK_CIM_RS_RUNNING_GUARDED    = 3U, // Guarded idle (5..30 min @ 5 Hz) awaiting fob UNLOCK + key takeover
+  GUNK_CIM_RS_KEY_TAKEOVER_DONE  = 4U, // Seamless physical key ON takeover completed (R5 opened)
+  GUNK_CIM_RS_ABORTED_OR_REJECT  = 5U, // Cleanly shut off / precondition rejected (see abortCode)
+};
+
+enum GunkUecR5State : uint8_t {
+  GUNK_UEC_R5_IDLE_OPEN          = 0U,
+  GUNK_UEC_R5_ACTIVE_RS_CLOSED   = 1U,
+  GUNK_UEC_R5_TEST_2S_CLOSED     = 2U,
+  GUNK_UEC_R5_CEILING_OR_ABORT   = 3U,
+};
+
+enum GunkRsAbortCode : uint8_t {
+  GUNK_RS_ABORT_NONE             = 0U,
+  GUNK_RS_ABORT_DISABLED_OPT     = 1U,  // DID 0xF7 Experimental R5 Remote Start is OFF
+  GUNK_RS_ABORT_KEY_IN_ISM       = 2U,  // Key in untouched stock ISM or car not locked
+  GUNK_RS_ABORT_NOT_AUTO_PARK    = 3U,  // Manual transmission or TCM gear != PARK
+  GUNK_RS_ABORT_BRAKE_PRESSED    = 4U,  // Brake pedal pressed / brake switch fault
+  GUNK_RS_ABORT_HOOD_OPEN        = 5U,  // Underhood ajar switch open
+  GUNK_RS_ABORT_DOOR_INTRUSION   = 6U,  // Door opened without prior married-fob UNLOCK
+  GUNK_RS_ABORT_SPEED_NONZERO    = 7U,  // Vehicle speed > 0
+  GUNK_RS_ABORT_RPM_OR_STALL     = 8U,  // Engine already running, 3.5s no-start, stall, or stale CAN RPM
+  GUNK_RS_ABORT_LOW_VBAT         = 9U,  // Battery below 10.8 V (CIM) / 11.2 V (UEC)
+  GUNK_RS_ABORT_COOLANT_HOT      = 10U, // Coolant > 112 C (0x06C8 > 0x98)
+  GUNK_RS_ABORT_IDLE_TIMEOUT     = 11U, // 5/10/15/20/30-minute idle countdown expired
+  GUNK_RS_ABORT_POCKET_2CYCLE    = 12U, // 2-Cycle Pocket Guard: 3rd start blocked until physical key ON
+  GUNK_RS_ABORT_USER_STOP        = 13U, // User shutoff (5x LOCK / 4th-Btn Hold / $3B 0xFC STOP)
+  GUNK_RS_ABORT_UEC_WDOG_750MS   = 14U, // 04_UEC 750 ms heartbeat watchdog expired
+  GUNK_RS_ABORT_UEC_30MIN_CAP    = 15U, // 04_UEC independent 30-minute hard hardware ceiling reached
+};
+
+static constexpr uint8_t kCimRsFlagOptEnabled      = (1U << 0);
+static constexpr uint8_t kCimRsFlagAutoParkOk      = (1U << 1);
+static constexpr uint8_t kCimRsFlagHoodClosed      = (1U << 2);
+static constexpr uint8_t kCimRsFlagBrakeClear      = (1U << 3);
+static constexpr uint8_t kCimRsFlagDoorUnlockAuth  = (1U << 4);
+static constexpr uint8_t kCimRsFlagHeartbeatActive = (1U << 5);
+static constexpr uint8_t kCimRsFlagTakeoverReady   = (1U << 6);
+static constexpr uint8_t kCimRsFlagPocketLocked2   = (1U << 7);
+
+static constexpr uint8_t kUecR5FlagOptEnabled      = (1U << 0);
+static constexpr uint8_t kUecR5FlagRelayClosed     = (1U << 1);
+static constexpr uint8_t kUecR5FlagHoodClosed      = (1U << 2);
+static constexpr uint8_t kUecR5FlagVbatOk          = (1U << 3);
+static constexpr uint8_t kUecR5FlagEngineOffOk     = (1U << 4);
+static constexpr uint8_t kUecR5FlagWatchdogAlive   = (1U << 5);
+static constexpr uint8_t kUecR5FlagTestPulseActive = (1U << 6);
+static constexpr uint8_t kUecR5FlagCeiling30mLock  = (1U << 7);
+
+#pragma pack(push, 1)
+struct GunkCimUecRsFrame {
+  uint8_t  pciTag;          // 0xFC (SW-CAN 0x24F non-ISOTP cooperative frame)
+  uint8_t  cmd;             // GunkUecRsWireCmd
+  uint8_t  seq8;            // Rolling sequence 1..255 (0 invalid; rejects duplicate HEARTBEAT replay)
+  uint8_t  cimState;        // GunkCimParkedRsState
+  uint16_t remTicks5HzLe;   // Remaining 200 ms (5 Hz) idle ticks (0..9000)
+  uint16_t crc16Le;         // CRC-16/CCITT-FALSE over bytes [0..5]
+};
+
+struct GunkRemoteStartDiagCmd {
+  uint8_t  magic0;          // 'G' (0x47)
+  uint8_t  magic1;          // 'R' (0x52)
+  uint8_t  op;              // GunkRemoteStartDiagOp
+  uint8_t  param;           // Reserved / optional
+  uint16_t token16Le;       // Anti-replay session nonce
+  uint16_t crc16Le;         // CRC-16/CCITT-FALSE over bytes [0..5]
+};
+
+struct GunkRemoteStartDiagStatus {
+  uint8_t  state;           // GunkCimParkedRsState (on CIM) or GunkUecR5State (on UEC)
+  uint8_t  flags;           // kCimRsFlag* or kUecR5Flag*
+  uint8_t  abortCode;       // GunkRsAbortCode
+  uint8_t  cyclesOrWdog;    // CIM: (consecCycles & 0x0F) | (trigSrc << 4); UEC: wdog/test ticks
+  uint16_t remOrActive16Le; // CIM: idleRemTicks5Hz (0..9000); UEC: activeDecisec (0..18000)
+  uint8_t  vbatDecivolt;    // 0.1 V units (e.g. 124 = 12.4 V)
+  uint8_t  crc8;            // (sum(bytes[0..6]) + 0x5A) & 0xFF
+};
+#pragma pack(pop)
+
+static_assert(sizeof(GunkCimUecRsFrame) == 8, "GunkCimUecRsFrame must be 8 bytes");
+static_assert(sizeof(GunkRemoteStartDiagCmd) == 8, "GunkRemoteStartDiagCmd (DID 0xFC) must be 8 bytes");
+static_assert(sizeof(GunkRemoteStartDiagStatus) == 8, "GunkRemoteStartDiagStatus (DID 0xFC) must be 8 bytes");
+
+struct CimR5RemoteStartConfig {
+  bool    enabled              = false;                // MUST default OFF!
+  bool    hwChecklistConfirmed = false;                // Auto + Fuse 24 + Relay R5 + 15A Schottky Diode
+  uint8_t triggerMode          = CIM_RS_TRIG_5X_LOCK;  // M-7: Default 5x LOCK (keeps stock Panic active unless 4thHold/Both chosen!)
+  uint8_t holdSecMode          = CIM_RS_HOLD_5S;       // 0=5s, 1=8s, 2=10s (9.5s PCF7946 margin)
+  uint8_t idleMinMode          = CIM_RS_IDLE_15M;      // 1=5m, 2=10m, 3=15m [Default], 4=20m, 5=30m
+};
+
+inline uint8_t cimRsIdleModeToMinutes(uint8_t mode) {
+  switch (mode) {
+    case CIM_RS_IDLE_5M:  return 5U;
+    case CIM_RS_IDLE_10M: return 10U;
+    case CIM_RS_IDLE_20M: return 20U;
+    case CIM_RS_IDLE_30M: return 30U;
+    case CIM_RS_IDLE_15M:
+    case CIM_RS_IDLE_DEFAULT_15M:
+    default:              return 15U;
+  }
+}
+
+inline uint8_t cimRsMinutesToIdleMode(uint8_t minutes) {
+  if (minutes <= 5U)  return CIM_RS_IDLE_5M;
+  if (minutes <= 10U) return CIM_RS_IDLE_10M;
+  if (minutes <= 15U) return CIM_RS_IDLE_15M;
+  if (minutes <= 20U) return CIM_RS_IDLE_20M;
+  return CIM_RS_IDLE_30M;
+}
+
+inline uint16_t cimRsIdleModeToTicks5Hz(uint8_t mode) {
+  // 5 Hz = 200 ms ticks -> 300 ticks/minute (5m=1500, 10m=3000, 15m=4500, 20m=6000, 30m=9000)
+  return static_cast<uint16_t>(static_cast<uint16_t>(cimRsIdleModeToMinutes(mode)) * 300U);
+}
+
+inline uint16_t cimRsHoldModeToTicks100Hz(uint8_t holdMode) {
+  if (holdMode == CIM_RS_HOLD_8S)  return 800U; // 8.0 s
+  if (holdMode >= CIM_RS_HOLD_10S) return 950U; // 9.5 s margin inside ~10.5 s PCF7946AT RF cutoff
+  return 500U;                                  // 5.0 s default
+}
+
+inline uint8_t cimRsHoldModeToDisplaySeconds(uint8_t holdMode) {
+  if (holdMode == CIM_RS_HOLD_8S)  return 8U;
+  if (holdMode >= CIM_RS_HOLD_10S) return 10U;
+  return 5U;
+}
+
+inline bool isUecR5RemoteStartEnabled(const GunkModOptionBlock &uecOpt) {
+  return ((uecOpt.flags & kUecOptFlagR5RemoteStartEn) != 0U) &&
+         (uecOpt.param7 == kUecOptP7R5ArmMagic);
+}
+
+inline uint8_t extractUecNightVoltageIdx(const GunkModOptionBlock &uecOpt) {
+  if ((uecOpt.param8 & 0x80U) != 0U) {
+    return static_cast<uint8_t>((uecOpt.param8 >> 5U) & 0x03U);
+  }
+  if (isUecR5RemoteStartEnabled(uecOpt) || uecOpt.param7 == kUecOptP7R5ArmMagic) {
+    return 1U;
+  }
+  return static_cast<uint8_t>(uecOpt.param7 & 0x03U);
+}
+
+inline void setUecR5RemoteStartEnabled(GunkModOptionBlock &uecOpt, bool en) {
+  // L-13: Shared night-voltage (param7 0..3 <-> param8[6:5] with bit7 marker) preservation across Suite & Handheld!
+  const uint8_t nvIdx = extractUecNightVoltageIdx(uecOpt);
+  if (en) {
+    uecOpt.param8    = static_cast<uint8_t>((uecOpt.param8 & ~0x60U) | 0x80U | ((nvIdx & 0x03U) << 5U));
+    uecOpt.flags    |= kUecOptFlagR5RemoteStartEn;
+    uecOpt.param7    = kUecOptP7R5ArmMagic;
+    uecOpt.mod_id_en |= 0x80U;
+  } else {
+    uecOpt.flags &= static_cast<uint8_t>(~kUecOptFlagR5RemoteStartEn);
+    uecOpt.param7 = nvIdx;
+  }
+  uecOpt.crc8 = computeGunkOptCrc8(reinterpret_cast<const uint8_t *>(&uecOpt));
+}
+
+inline CimR5RemoteStartConfig decodeCimR5RemoteStartConfig(const GunkModOptionBlock &cimOpt) {
+  CimR5RemoteStartConfig c{};
+  c.hwChecklistConfirmed = (cimOpt.param3 & kCimOptP3RsHwConfirmed) != 0U;
+  const uint8_t rawTrig  = static_cast<uint8_t>((cimOpt.param3 & kCimOptP3RsTrigMask) >> kCimOptP3RsTrigShift);
+  c.enabled              = ((cimOpt.flags & kCimOptFlagR5RemoteStartEn) != 0U) &&
+                           c.hwChecklistConfirmed && (rawTrig != CIM_RS_TRIG_OFF);
+  c.triggerMode          = (rawTrig == CIM_RS_TRIG_OFF) ? CIM_RS_TRIG_5X_LOCK : rawTrig;
+  const uint8_t rawHold  = static_cast<uint8_t>((cimOpt.param2 & kCimOptP2RsHoldMask) >> kCimOptP2RsHoldShift);
+  c.holdSecMode          = (rawHold <= CIM_RS_HOLD_10S) ? rawHold : CIM_RS_HOLD_5S;
+  const uint8_t rawIdle  = static_cast<uint8_t>((cimOpt.param2 & kCimOptP2RsIdleMask) >> kCimOptP2RsIdleShift);
+  c.idleMinMode          = (rawIdle >= CIM_RS_IDLE_5M && rawIdle <= CIM_RS_IDLE_30M) ? rawIdle : CIM_RS_IDLE_15M;
+  return c;
+}
+
+inline void encodeCimR5RemoteStartConfig(GunkModOptionBlock &cimOpt, const CimR5RemoteStartConfig &cfg) {
+  const uint8_t tapLo = static_cast<uint8_t>(cimOpt.param2 & 0x03U);
+  const uint8_t idleM = (cfg.idleMinMode >= CIM_RS_IDLE_5M && cfg.idleMinMode <= CIM_RS_IDLE_30M)
+                          ? cfg.idleMinMode : CIM_RS_IDLE_15M;
+  const uint8_t holdM = (cfg.holdSecMode <= CIM_RS_HOLD_10S) ? cfg.holdSecMode : CIM_RS_HOLD_5S;
+  cimOpt.param2 = static_cast<uint8_t>(tapLo |
+                                       ((idleM << kCimOptP2RsIdleShift) & kCimOptP2RsIdleMask) |
+                                       ((holdM << kCimOptP2RsHoldShift) & kCimOptP2RsHoldMask));
+
+  cimOpt.param3 &= static_cast<uint8_t>(~(kCimOptP3RsTrigMask | kCimOptP3RsHwConfirmed));
+  if (cfg.enabled && cfg.hwChecklistConfirmed) {
+    const uint8_t trig = (cfg.triggerMode >= CIM_RS_TRIG_5X_LOCK && cfg.triggerMode <= CIM_RS_TRIG_BOTH)
+                           ? cfg.triggerMode : CIM_RS_TRIG_5X_LOCK;
+    cimOpt.flags  |= kCimOptFlagR5RemoteStartEn;
+    cimOpt.param3 |= static_cast<uint8_t>(((trig << kCimOptP3RsTrigShift) & kCimOptP3RsTrigMask) |
+                                          kCimOptP3RsHwConfirmed);
+  } else {
+    cimOpt.flags &= static_cast<uint8_t>(~kCimOptFlagR5RemoteStartEn);
+  }
+  cimOpt.crc8 = computeGunkOptCrc8(reinterpret_cast<const uint8_t *>(&cimOpt));
+}
+
+inline GunkCimUecRsFrame makeCimUecRsFrame(GunkUecRsWireCmd cmd,
+                                           uint8_t seq8,
+                                           GunkCimParkedRsState cimSt,
+                                           uint16_t remTicks5Hz) {
+  GunkCimUecRsFrame f{};
+  f.pciTag        = kGunkUecRsWirePciTag;
+  f.cmd           = static_cast<uint8_t>(cmd);
+  f.seq8          = (seq8 == 0U) ? 1U : seq8;
+  f.cimState      = static_cast<uint8_t>(cimSt);
+  f.remTicks5HzLe = remTicks5Hz;
+  f.crc16Le       = computeRegCrc16Ccitt(reinterpret_cast<const uint8_t *>(&f), 6U);
+  return f;
+}
+
+inline bool validateCimUecRsFrame(const uint8_t *raw8, size_t len, GunkCimUecRsFrame *outFrame = nullptr) {
+  if (!raw8 || len < sizeof(GunkCimUecRsFrame) || raw8[0] != kGunkUecRsWirePciTag) return false;
+  GunkCimUecRsFrame tmp{};
+  std::memcpy(&tmp, raw8, sizeof(tmp));
+  if (tmp.seq8 == 0U) return false;
+  if (tmp.crc16Le != computeRegCrc16Ccitt(raw8, 6U)) return false;
+  if (outFrame) *outFrame = tmp;
+  return true;
+}
+
+inline GunkRemoteStartDiagCmd makeRemoteStartDiagCmd(GunkRemoteStartDiagOp op,
+                                                     uint8_t param = 0U,
+                                                     uint16_t token = 0x5235U) {
+  GunkRemoteStartDiagCmd c{};
+  c.magic0    = 'G';
+  c.magic1    = 'R';
+  c.op        = static_cast<uint8_t>(op);
+  c.param     = param;
+  c.token16Le = token;
+  c.crc16Le   = computeRegCrc16Ccitt(reinterpret_cast<const uint8_t *>(&c), 6U);
+  return c;
+}
+
+inline bool validateRemoteStartDiagCmd(const uint8_t *raw8, size_t len, GunkRemoteStartDiagCmd *outCmd = nullptr) {
+  if (!raw8 || len < sizeof(GunkRemoteStartDiagCmd)) return false;
+  if (raw8[0] != 'G' || raw8[1] != 'R') return false;
+  GunkRemoteStartDiagCmd tmp{};
+  std::memcpy(&tmp, raw8, sizeof(tmp));
+  if (tmp.crc16Le != computeRegCrc16Ccitt(raw8, 6U)) return false;
+  if (outCmd) *outCmd = tmp;
+  return true;
+}
+
+inline void finalizeRemoteStartDiagStatus(GunkRemoteStartDiagStatus &st) {
+  uint32_t s = 0x5AU;
+  const uint8_t *p = reinterpret_cast<const uint8_t *>(&st);
+  for (size_t i = 0; i < 7U; ++i) s += p[i];
+  st.crc8 = static_cast<uint8_t>(s & 0xFFU);
+}
+
+inline const char *gunkRsAbortCodeLabelA(uint8_t code) {
+  switch (code) {
+    case GUNK_RS_ABORT_NONE:           return "Ready";
+    case GUNK_RS_ABORT_DISABLED_OPT:   return "Experimental UEC R5 Remote Start is OFF";
+    case GUNK_RS_ABORT_KEY_IN_ISM:     return "Key Inside Ignition or Doors Unlocked";
+    case GUNK_RS_ABORT_NOT_AUTO_PARK:  return "Transmission Not in PARK (Automatic Required)";
+    case GUNK_RS_ABORT_BRAKE_PRESSED:  return "Brake Pedal Pressed";
+    case GUNK_RS_ABORT_HOOD_OPEN:      return "Hood Open (Safety Lockout)";
+    case GUNK_RS_ABORT_DOOR_INTRUSION: return "Door Opened Without Fob Unlock";
+    case GUNK_RS_ABORT_SPEED_NONZERO:  return "Vehicle Speed Non-Zero";
+    case GUNK_RS_ABORT_RPM_OR_STALL:   return "Engine Stall / Crank Cutoff";
+    case GUNK_RS_ABORT_LOW_VBAT:       return "Battery Voltage Too Low";
+    case GUNK_RS_ABORT_COOLANT_HOT:    return "Coolant Over-Temp (>112 C)";
+    case GUNK_RS_ABORT_IDLE_TIMEOUT:   return "Timed Idle Auto-Shutoff Reached";
+    case GUNK_RS_ABORT_POCKET_2CYCLE:  return "2-Cycle Pocket Guard — Turn Physical Key ON to Reset";
+    case GUNK_RS_ABORT_USER_STOP:      return "Stopped by User Command / Fob";
+    case GUNK_RS_ABORT_UEC_WDOG_750MS: return "UEC 750 ms Heartbeat Watchdog Cutoff";
+    case GUNK_RS_ABORT_UEC_30MIN_CAP:  return "UEC Independent 32-Minute Hard Ceiling Cutoff";
+    default:                           return "Safety Cutoff";
+  }
+}
+
+// -----------------------------------------------------------------------------
+// 1:1 Reference Evaluator for 04_UEC CaveUecR5 (NEC 78K0 @ 0xDC00, RAM 0xFE14..0xFE1F)
+// -----------------------------------------------------------------------------
+struct UecR5WatchdogRuntime {
+  GunkUecR5State state              = GUNK_UEC_R5_IDLE_OPEN;
+  uint8_t        lastSeq8           = 0U;
+  uint8_t        wdogTicks10ms      = 0U; // 75 = 750 ms
+  uint8_t        testTicks10ms      = 0U; // 200 = 2.00 s
+  uint8_t        decisecPresc10ms   = 0U; // 0..9 -> 100 ms
+  uint16_t       activeDecisec16    = 0U; // 0..19200 (1,920.0 s = 32.0 min independent ceiling!)
+  uint8_t        lowVbatTicks10ms   = 0U; // 0..25 -> 250 ms <9.0 V crank-sag debounce (M-5, 0xFE1E)
+  bool           ceiling30mLockout  = false;
+  bool           relayR5Closed      = false; // 0xFEC6.2
+  uint8_t        lastAbortCode      = GUNK_RS_ABORT_NONE;
+};
+
+inline void evalUecR5OnWireFrame(const GunkModOptionBlock &uecOpt,
+                                 const uint8_t raw24F[8],
+                                 bool hoodClosedFec0Bit6,
+                                 uint8_t vbat01V,
+                                 UecR5WatchdogRuntime &rt,
+                                 uint16_t rpm = 0U,
+                                 uint8_t speedKmh = 0U,
+                                 uint8_t *ioFec6RelayByte = nullptr) {
+  auto clearFec6Bit2 = [&]() {
+    if (ioFec6RelayByte) *ioFec6RelayByte &= static_cast<uint8_t>(~0x04U);
+  };
+  auto setFec6Bit2 = [&]() {
+    if (ioFec6RelayByte) *ioFec6RelayByte |= 0x04U;
+  };
+
+  GunkCimUecRsFrame f{};
+  if (!validateCimUecRsFrame(raw24F, 8U, &f)) return;
+
+  if (f.cmd == GUNK_UEC_RS_WIRE_STOP || f.cmd == GUNK_UEC_RS_WIRE_TAKEOVER_DONE) {
+    rt.relayR5Closed     = false;
+    rt.wdogTicks10ms     = 0U;
+    rt.testTicks10ms     = 0U;
+    rt.decisecPresc10ms  = 0U;
+    rt.activeDecisec16   = 0U;
+    rt.lowVbatTicks10ms  = 0U;
+    rt.ceiling30mLockout = false;
+    rt.lastSeq8          = f.seq8;
+    rt.state             = GUNK_UEC_R5_IDLE_OPEN;
+    rt.lastAbortCode     = (f.cmd == GUNK_UEC_RS_WIRE_STOP) ? GUNK_RS_ABORT_USER_STOP : GUNK_RS_ABORT_NONE;
+    clearFec6Bit2();
+    return;
+  }
+
+  if (!isUecR5RemoteStartEnabled(uecOpt)) {
+    rt.relayR5Closed     = false;
+    rt.wdogTicks10ms     = 0U;
+    rt.testTicks10ms     = 0U;
+    rt.decisecPresc10ms  = 0U;
+    rt.activeDecisec16   = 0U;
+    rt.lowVbatTicks10ms  = 0U;
+    rt.ceiling30mLockout = false;
+    rt.state             = GUNK_UEC_R5_IDLE_OPEN;
+    rt.lastAbortCode     = GUNK_RS_ABORT_DISABLED_OPT;
+    clearFec6Bit2();
+    return;
+  }
+  if (rt.ceiling30mLockout) {
+    rt.relayR5Closed    = false;
+    rt.wdogTicks10ms    = 0U;
+    rt.testTicks10ms    = 0U;
+    rt.activeDecisec16  = 0U;
+    rt.lowVbatTicks10ms = 0U;
+    rt.state            = GUNK_UEC_R5_CEILING_OR_ABORT;
+    rt.lastAbortCode    = GUNK_RS_ABORT_UEC_30MIN_CAP;
+    clearFec6Bit2();
+    return;
+  }
+  if (!hoodClosedFec0Bit6) {
+    rt.relayR5Closed    = false;
+    rt.wdogTicks10ms    = 0U;
+    rt.testTicks10ms    = 0U;
+    rt.activeDecisec16  = 0U;
+    rt.lowVbatTicks10ms = 0U;
+    rt.state            = GUNK_UEC_R5_CEILING_OR_ABORT;
+    rt.lastAbortCode    = GUNK_RS_ABORT_HOOD_OPEN;
+    clearFec6Bit2();
+    return;
+  }
+
+  if (f.cmd == GUNK_UEC_RS_WIRE_START) {
+    // M-4: Require Engine Off (Speed == 0 && RPM == 0) on 0x24F START!
+    if (speedKmh != 0U || rpm != 0U) {
+      rt.relayR5Closed    = false;
+      rt.wdogTicks10ms    = 0U;
+      rt.testTicks10ms    = 0U;
+      rt.activeDecisec16  = 0U;
+      rt.lowVbatTicks10ms = 0U;
+      rt.state            = GUNK_UEC_R5_CEILING_OR_ABORT;
+      rt.lastAbortCode    = (speedKmh != 0U) ? GUNK_RS_ABORT_SPEED_NONZERO : GUNK_RS_ABORT_RPM_OR_STALL;
+      clearFec6Bit2();
+      return;
+    }
+    if (vbat01V < kGunkUecR5MinStartVbat01V) {
+      rt.relayR5Closed    = false;
+      rt.wdogTicks10ms    = 0U;
+      rt.testTicks10ms    = 0U;
+      rt.activeDecisec16  = 0U;
+      rt.lowVbatTicks10ms = 0U;
+      rt.state            = GUNK_UEC_R5_CEILING_OR_ABORT;
+      rt.lastAbortCode    = GUNK_RS_ABORT_LOW_VBAT;
+      clearFec6Bit2();
+      return;
+    }
+    if (rt.state != GUNK_UEC_R5_ACTIVE_RS_CLOSED) {
+      rt.decisecPresc10ms = 0U;
+      rt.activeDecisec16  = 0U;
+    }
+    rt.lastSeq8         = f.seq8;
+    rt.testTicks10ms    = 0U;
+    rt.lowVbatTicks10ms = 0U;
+    rt.wdogTicks10ms    = static_cast<uint8_t>(kGunkUecR5WatchdogTicks10ms);
+    rt.state            = GUNK_UEC_R5_ACTIVE_RS_CLOSED;
+    rt.relayR5Closed    = true;
+    rt.lastAbortCode    = GUNK_RS_ABORT_NONE;
+    setFec6Bit2();
+  } else if (f.cmd == GUNK_UEC_RS_WIRE_HEARTBEAT) {
+    // M-4: Require forward monotonic seq8: uint8_t(seq - lastSeq - 1) < 8 (handles 255 -> 1 wrap!)
+    if (rt.state != GUNK_UEC_R5_ACTIVE_RS_CLOSED) return;
+    const uint8_t delta = static_cast<uint8_t>(static_cast<uint8_t>(f.seq8 - rt.lastSeq8) - 1U);
+    if (delta >= 8U) return;
+    // M-5: Hold-VBAT <9.0 V is debounced across 25 consecutive 10 ms ticks (250 ms) in evalUecR5Tick10ms!
+    rt.lastSeq8      = f.seq8;
+    rt.wdogTicks10ms = static_cast<uint8_t>(kGunkUecR5WatchdogTicks10ms);
+    rt.relayR5Closed = true;
+    setFec6Bit2();
+  }
+}
+
+inline bool evalUecR5OnDiagCmd3bFc(const GunkModOptionBlock &uecOpt,
+                                   const uint8_t rawCmd8[8],
+                                   bool hoodClosedFec0Bit6,
+                                   uint8_t vbat01V,
+                                   uint16_t rpm,
+                                   uint8_t speedKmh,
+                                   UecR5WatchdogRuntime &rt) {
+  GunkRemoteStartDiagCmd cmd{};
+  if (!validateRemoteStartDiagCmd(rawCmd8, 8U, &cmd)) return false;
+  if (cmd.op == GUNK_RS_OP_REMOTE_STOP) {
+    rt.relayR5Closed     = false;
+    rt.wdogTicks10ms     = 0U;
+    rt.testTicks10ms     = 0U;
+    rt.decisecPresc10ms  = 0U;
+    rt.activeDecisec16   = 0U;
+    rt.lowVbatTicks10ms  = 0U;
+    rt.ceiling30mLockout = false;
+    rt.state             = GUNK_UEC_R5_IDLE_OPEN;
+    rt.lastAbortCode     = GUNK_RS_ABORT_USER_STOP;
+    return true;
+  }
+  if (cmd.op == GUNK_RS_OP_UEC_R5_TEST_2S) {
+    // L-2: Reject 2s test with NRC $22 if not IDLE_OPEN or if ceiling lockout is latched ((0xFE14 & 0x83) != 0)!
+    if (rt.state != GUNK_UEC_R5_IDLE_OPEN || rt.ceiling30mLockout) return false;
+    if (!hoodClosedFec0Bit6) { rt.lastAbortCode = GUNK_RS_ABORT_HOOD_OPEN; return false; }
+    if (speedKmh != 0U)      { rt.lastAbortCode = GUNK_RS_ABORT_SPEED_NONZERO; return false; }
+    if (rpm != 0U)           { rt.lastAbortCode = GUNK_RS_ABORT_RPM_OR_STALL; return false; }
+    if (vbat01V < kGunkUecR5MinStartVbat01V) { rt.lastAbortCode = GUNK_RS_ABORT_LOW_VBAT; return false; }
+    (void)uecOpt;
+    rt.wdogTicks10ms     = 0U;
+    rt.testTicks10ms     = static_cast<uint8_t>(kGunkUecR5TestPulseTicks10ms); // 200 x 10ms = 2.00 s
+    rt.decisecPresc10ms  = 0U;
+    rt.activeDecisec16   = 0U;
+    rt.lowVbatTicks10ms  = 0U;
+    rt.ceiling30mLockout = false;
+    rt.state             = GUNK_UEC_R5_TEST_2S_CLOSED;
+    rt.relayR5Closed     = true;
+    rt.lastAbortCode     = GUNK_RS_ABORT_NONE;
+    return true;
+  }
+  return cmd.op == GUNK_RS_OP_STATUS_NOP;
+}
+
+inline void evalUecR5Tick10ms(const GunkModOptionBlock &uecOpt,
+                              bool hoodClosedFec0Bit6,
+                              uint8_t vbat01V,
+                              uint16_t rpm,
+                              uint8_t speedKmh,
+                              uint8_t &ioFec6RelayByte,
+                              uint8_t &ioFd57CpidMask,
+                              UecR5WatchdogRuntime &rt) {
+  const bool optEn = isUecR5RemoteStartEnabled(uecOpt);
+  // C-1: Track whether R5 was closed/driving entering this tick so EVERY expiry/abort/disable
+  // transition out of TEST_2S_CLOSED or ACTIVE_RS_CLOSED explicitly clears 0xFEC6.2 even when optEn == false!
+  const bool wasDriving = rt.relayR5Closed ||
+                          rt.state == GUNK_UEC_R5_TEST_2S_CLOSED ||
+                          rt.state == GUNK_UEC_R5_ACTIVE_RS_CLOSED;
+
+  if (rt.state == GUNK_UEC_R5_TEST_2S_CLOSED) {
+    bool lowVbatTrip = false;
+    if (vbat01V < kGunkUecR5MinHoldVbat01V) {
+      rt.lowVbatTicks10ms++;
+      if (rt.lowVbatTicks10ms >= kGunkUecR5HoldVbatDebounceTicks) lowVbatTrip = true;
+    } else {
+      rt.lowVbatTicks10ms = 0U;
+    }
+    if (!hoodClosedFec0Bit6 || speedKmh != 0U || rpm != 0U || lowVbatTrip) {
+      rt.testTicks10ms    = 0U;
+      rt.lowVbatTicks10ms = 0U;
+      rt.relayR5Closed    = false;
+      rt.state            = GUNK_UEC_R5_IDLE_OPEN;
+      rt.lastAbortCode    = !hoodClosedFec0Bit6 ? GUNK_RS_ABORT_HOOD_OPEN
+                            : (speedKmh != 0U   ? GUNK_RS_ABORT_SPEED_NONZERO
+                            : (rpm != 0U        ? GUNK_RS_ABORT_RPM_OR_STALL
+                                                : GUNK_RS_ABORT_LOW_VBAT));
+    } else if (rt.testTicks10ms > 1U) {
+      rt.testTicks10ms--;
+      rt.relayR5Closed = true;
+    } else {
+      rt.testTicks10ms    = 0U;
+      rt.lowVbatTicks10ms = 0U;
+      rt.relayR5Closed    = false;
+      rt.state            = GUNK_UEC_R5_IDLE_OPEN;
+    }
+  } else if (rt.state == GUNK_UEC_R5_ACTIVE_RS_CLOSED) {
+    bool lowVbatTrip = false;
+    if (vbat01V < kGunkUecR5MinHoldVbat01V) {
+      rt.lowVbatTicks10ms++;
+      if (rt.lowVbatTicks10ms >= kGunkUecR5HoldVbatDebounceTicks) lowVbatTrip = true;
+    } else {
+      rt.lowVbatTicks10ms = 0U;
+    }
+    if (!optEn) {
+      rt.wdogTicks10ms     = 0U;
+      rt.testTicks10ms     = 0U;
+      rt.decisecPresc10ms  = 0U;
+      rt.activeDecisec16   = 0U;
+      rt.lowVbatTicks10ms  = 0U;
+      rt.ceiling30mLockout = false;
+      rt.relayR5Closed     = false;
+      rt.state             = GUNK_UEC_R5_IDLE_OPEN;
+      rt.lastAbortCode     = GUNK_RS_ABORT_DISABLED_OPT;
+    } else if (!hoodClosedFec0Bit6 || lowVbatTrip) {
+      rt.wdogTicks10ms    = 0U;
+      rt.lowVbatTicks10ms = 0U;
+      rt.relayR5Closed    = false;
+      rt.activeDecisec16  = 0U;
+      rt.state            = GUNK_UEC_R5_CEILING_OR_ABORT;
+      rt.lastAbortCode    = !hoodClosedFec0Bit6 ? GUNK_RS_ABORT_HOOD_OPEN : GUNK_RS_ABORT_LOW_VBAT;
+    } else if (rt.wdogTicks10ms <= 1U) {
+      // 750 ms elapsed without fresh heartbeat -> open R5 immediately (< 50 ms)!
+      rt.wdogTicks10ms    = 0U;
+      rt.lowVbatTicks10ms = 0U;
+      rt.relayR5Closed    = false;
+      rt.activeDecisec16  = 0U;
+      rt.state            = GUNK_UEC_R5_CEILING_OR_ABORT;
+      rt.lastAbortCode    = GUNK_RS_ABORT_UEC_WDOG_750MS;
+    } else {
+      rt.wdogTicks10ms--;
+      // L-1: Independent 32.0-Minute (19,200 x 100 ms = 1,920.0 s) Hardware Ceiling inside 04_UEC!
+      rt.decisecPresc10ms++;
+      if (rt.decisecPresc10ms >= 10U) {
+        rt.decisecPresc10ms = 0U;
+        if (rt.activeDecisec16 < 0xFFFFU) rt.activeDecisec16++;
+      }
+      if (rt.activeDecisec16 >= kGunkUecR5HardCeilingDecisec) {
+        rt.ceiling30mLockout = true;
+        rt.wdogTicks10ms     = 0U;
+        rt.lowVbatTicks10ms  = 0U;
+        rt.activeDecisec16   = 0U;
+        rt.relayR5Closed     = false;
+        rt.state             = GUNK_UEC_R5_CEILING_OR_ABORT;
+        rt.lastAbortCode     = GUNK_RS_ABORT_UEC_30MIN_CAP;
+      } else {
+        rt.relayR5Closed = true;
+      }
+    }
+  } else {
+    rt.relayR5Closed = false;
+  }
+
+  // Exclusive 0xFEC6.2 ownership whenever Experimental R5 is enabled, active, testing, OR transitioning off (wasDriving):
+  if (optEn || wasDriving || rt.state == GUNK_UEC_R5_TEST_2S_CLOSED || rt.relayR5Closed) {
+    ioFd57CpidMask &= static_cast<uint8_t>(~0x04U);
+    if (rt.relayR5Closed) ioFec6RelayByte |= 0x04U;
+    else                  ioFec6RelayByte &= static_cast<uint8_t>(~0x04U);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// 1:1 Reference Evaluator for 03_CIM kCaveCimParkedRemoteStart (M16C @ 0x0F2380, SRAM 0x16E0..0x171F)
+// -----------------------------------------------------------------------------
+struct CimParkedRsInputs {
+  bool     ismKeyOutLock     = true;  // (0x0E44 & 0x78) == 0 (untouched stock ISM barrel in LOCK / key out)
+  bool     ismPhysicalKeyOn  = false; // (0x0E44 & 0x20) != 0 (physical barrel rotated to ON)
+  bool     ismKeyMarried     = false; // 0x0D55 == 1 && 0x0D56 == 0 (Hitag2 transponder authenticated)
+  bool     ismKeyAuthFailed  = false; // 0x0D56 != 0 (explicit Hitag2 transponder rejection -> immediate abort, H-1)
+  bool     doorsLocked       = true;  // ((0x08D0 >> 3) & 0x0F) in {1=Locked, 2=TSL Deadlocked} (M-7 + M-12)
+  bool     anyDoorAjar       = false; // (0x089C & 0x01) != 0 (0x310 / 0x340 door ajar)
+  bool     hoodOpen          = false; // (0x0893 & 0x01) != 0 (0x370 UEC hood ajar)
+  bool     autoTransConfig   = true;  // (0x1328 & 0x01) != 0
+  bool     tcmFresh          = true;  // (0x08FB & 0x80) == 0 && (0x06E7 & 0x01) == 0
+  uint8_t  tcmGearNib        = 1U;    // (0x06E8 & 0x0F): 1 = PARK (2=R, 3=N, 4=D, 6=M)
+  bool     tcmParkNeutralBit = true;  // (0x08F3 & 0x80) != 0
+  bool     brakePressed      = false; // (0x06C4 & 0xC0) != 0
+  uint16_t speedRaw          = 0U;    // 0x0D9F == 0 && (0x0DC2 & 0x03) == 0
+  bool     ecmRpmFresh       = true;  // (0x1199 & 0x40) && !(0x0730 & 0x08) && (0x0721 & 0x08)
+  uint16_t rpm               = 0U;    // rawRpm / 4
+  uint8_t  coolantRawPlus40  = 90U;   // 0x06C8 (Coolant_C + 40; > 152 = 112 C aborts)
+  uint8_t  vbat01V           = 124U;  // 0x0CFC (0.1 V units; >= 108 = 10.8 V required)
+  uint8_t  marriedFobSlot    = 0U;    // 0x1236 (1..5 when valid rolling-code married fob packet active)
+  bool     fobLockBtn        = false; // 0x1238 (stays high 500 ms via 0x1241 release counter!)
+  bool     fobUnlockBtn      = false; // 0x1239
+  bool     fob4thBtn         = false; // 0x123B
+  uint8_t  fobRfHoldTimer1241= 0U;    // 0x1241 (reloads to 0x32=50 on each RF packet, decrements @ 100 Hz, M-8)
+  bool     can0Slot0Busy     = false; // 0x05AE != 0xFF || 0x05AD != 0 (models CAN0 Slot 0 contention for M-6)
+};
+
+struct CimParkedRsRuntime {
+  GunkCimParkedRsState state                 = GUNK_CIM_RS_IDLE;
+  uint8_t              abortCode             = GUNK_RS_ABORT_NONE;
+  uint8_t              txSeq8                = 0U;
+  uint8_t              hbPresc10ms           = 0U;    // 0..19 -> 200 ms (5 Hz)
+  uint16_t             phaseTicks10ms        = 0U;    // Wake settle (<=250) or Crank elapsed (<=350)
+  uint8_t              rpm650Ticks10ms       = 0U;    // 25 = 250 ms crank cutoff
+  uint8_t              stallTicks10ms        = 0U;    // 50 = 500 ms <300 RPM stall detection
+  uint16_t             idleRemTicks5Hz16     = 0U;    // 1500..9000 ticks @ 5 Hz (200 ms) = 5..30 min!
+  uint8_t              consecCycles8         = 0U;    // 2-Cycle Pocket Guard counter (resets on physical key ON)
+  uint8_t              keyInGraceTicks10ms   = 0U;    // 0..200 (2.00 s Hitag2 transponder grace window, H-1, 0x16F2)
+  bool                 doorUnlockAuthorized  = false; // Set when married fob UNLOCK arrives while remote-running
+  bool                 doorsRemainLocked     = true;
+
+  // Fob edge & hold trackers
+  bool                 prevFobLock           = false;
+  bool                 prevFobUnlock         = false;
+  uint8_t              prevFobRfTimer1241    = 0U;    // 0x16F3 (M-8)
+  uint8_t              lockDebounceTicks10ms = 0U;    // 0x16F4 (12 = 120 ms inter-click debounce, M-8)
+  uint8_t              lock5xCount           = 0U;
+  uint16_t             lock5xWinTicks10ms    = 0U;
+  uint16_t             fob4thHoldTicks10ms   = 0U;
+  bool                 fob4thLatchedThisHold = false;
+  uint8_t              lastTriggerSrc        = 0U;    // 1=5xLock, 2=4thHold, 3=Diag3bFc
+
+  // Virtual CIM outputs while keyless remote-started (all false when IDLE!)
+  bool                 virtualIgnOn15        = false;
+  bool                 virtualCrankSt50      = false;
+  bool                 keylessT8ImmoAuth     = false;
+  bool                 suppressKeylessDtcs   = false;
+  bool                 keepRfFobActivePlus15 = false;
+  bool                 suppressPanicSiren    = false;
+  bool                 swcanHvwuTriggered    = false;
+
+  // M-6: Queued 0x24F TX buffer (0x1708..0x170F) + urgent STOP/TAKEOVER priority bit (0x16EB.7)
+  bool                 txPending             = false;
+  bool                 txPendingUrgent       = false;
+  GunkCimUecRsFrame    pendingTx24F{};
+
+  // Outgoing 0x24F frame transmitted on this 10ms tick (hasTx24F == true when flushed onto CAN0)
+  bool                 hasTx24F              = false;
+  GunkCimUecRsFrame    lastTx24F{};
+};
+
+inline void tryFlushCimRsTx24FSim(CimParkedRsRuntime &rt, bool can0Slot0Busy) {
+  if (!rt.txPending) return;
+  rt.swcanHvwuTriggered = true;
+  if (can0Slot0Busy) return;
+  rt.lastTx24F       = rt.pendingTx24F;
+  rt.hasTx24F        = true;
+  rt.txPending       = false;
+  rt.txPendingUrgent = false;
+}
+
+inline void emitCimRsWireFrameSim(CimParkedRsRuntime &rt, GunkUecRsWireCmd cmd, bool can0Slot0Busy = false) {
+  // M-6: Never let a HEARTBEAT overwrite an unsent STOP or TAKEOVER_DONE pending in 0x1708..0x170F!
+  if (cmd == GUNK_UEC_RS_WIRE_HEARTBEAT && rt.txPending && rt.txPendingUrgent) {
+    tryFlushCimRsTx24FSim(rt, can0Slot0Busy);
+    return;
+  }
+  rt.txSeq8++;
+  if (rt.txSeq8 == 0U) rt.txSeq8 = 1U;
+  rt.pendingTx24F    = makeCimUecRsFrame(cmd, rt.txSeq8, rt.state, rt.idleRemTicks5Hz16);
+  rt.txPending       = true;
+  rt.txPendingUrgent = (cmd == GUNK_UEC_RS_WIRE_STOP || cmd == GUNK_UEC_RS_WIRE_TAKEOVER_DONE);
+  tryFlushCimRsTx24FSim(rt, can0Slot0Busy);
+}
+
+inline void abortCimParkedRsSim(CimParkedRsRuntime &rt, GunkRsAbortCode reason, bool can0Slot0Busy = false) {
+  rt.state                 = GUNK_CIM_RS_ABORTED_OR_REJECT;
+  rt.abortCode             = static_cast<uint8_t>(reason);
+  rt.virtualIgnOn15        = false;
+  rt.virtualCrankSt50      = false;
+  rt.keylessT8ImmoAuth     = false;
+  rt.suppressKeylessDtcs   = false;
+  rt.keepRfFobActivePlus15 = false;
+  rt.keyInGraceTicks10ms   = 0U;
+  rt.idleRemTicks5Hz16     = 0U;
+  rt.phaseTicks10ms        = 0U;
+  rt.rpm650Ticks10ms       = 0U;
+  rt.stallTicks10ms        = 0U;
+  emitCimRsWireFrameSim(rt, GUNK_UEC_RS_WIRE_STOP, can0Slot0Busy);
+}
+
+inline bool tryBeginCimParkedRsSim(const GunkModOptionBlock &cimOpt,
+                                   const CimParkedRsInputs &in,
+                                   uint8_t triggerSrc,
+                                   CimParkedRsRuntime &rt) {
+  const CimR5RemoteStartConfig cfg = decodeCimR5RemoteStartConfig(cimOpt);
+  if (!cfg.enabled) {
+    rt.abortCode = GUNK_RS_ABORT_DISABLED_OPT;
+    rt.state     = GUNK_CIM_RS_ABORTED_OR_REJECT;
+    return false;
+  }
+  if (!in.ismKeyOutLock || in.ismPhysicalKeyOn || !in.doorsLocked) {
+    rt.abortCode = GUNK_RS_ABORT_KEY_IN_ISM;
+    rt.state     = GUNK_CIM_RS_ABORTED_OR_REJECT;
+    return false;
+  }
+  if (in.anyDoorAjar) {
+    rt.abortCode = GUNK_RS_ABORT_DOOR_INTRUSION;
+    rt.state     = GUNK_CIM_RS_ABORTED_OR_REJECT;
+    return false;
+  }
+  if (in.hoodOpen) {
+    rt.abortCode = GUNK_RS_ABORT_HOOD_OPEN;
+    rt.state     = GUNK_CIM_RS_ABORTED_OR_REJECT;
+    return false;
+  }
+  if (!in.autoTransConfig) {
+    rt.abortCode = GUNK_RS_ABORT_NOT_AUTO_PARK;
+    rt.state     = GUNK_CIM_RS_ABORTED_OR_REJECT;
+    return false;
+  }
+  // If TCM is already awake on bus, enforce PARK immediately; if sleeping, WAKE_WAIT_BUS enforces PARK before crank!
+  if (in.tcmFresh && (in.tcmGearNib != 1U || !in.tcmParkNeutralBit)) {
+    rt.abortCode = GUNK_RS_ABORT_NOT_AUTO_PARK;
+    rt.state     = GUNK_CIM_RS_ABORTED_OR_REJECT;
+    return false;
+  }
+  if (in.brakePressed) {
+    rt.abortCode = GUNK_RS_ABORT_BRAKE_PRESSED;
+    rt.state     = GUNK_CIM_RS_ABORTED_OR_REJECT;
+    return false;
+  }
+  if (in.speedRaw != 0U) {
+    rt.abortCode = GUNK_RS_ABORT_SPEED_NONZERO;
+    rt.state     = GUNK_CIM_RS_ABORTED_OR_REJECT;
+    return false;
+  }
+  if (in.rpm != 0U) {
+    rt.abortCode = GUNK_RS_ABORT_RPM_OR_STALL;
+    rt.state     = GUNK_CIM_RS_ABORTED_OR_REJECT;
+    return false;
+  }
+  if (in.vbat01V < kGunkCimRsMinStartVbat01V) {
+    rt.abortCode = GUNK_RS_ABORT_LOW_VBAT;
+    rt.state     = GUNK_CIM_RS_ABORTED_OR_REJECT;
+    return false;
+  }
+  // Addendum: 2-Cycle Pocket Guard — reject 3rd consecutive start until physical married key turns ON!
+  if (rt.consecCycles8 >= kGunkCimRsMaxConsecCycles) {
+    rt.abortCode = GUNK_RS_ABORT_POCKET_2CYCLE;
+    rt.state     = GUNK_CIM_RS_ABORTED_OR_REJECT;
+    return false;
+  }
+
+  rt.consecCycles8++;
+  rt.lastTriggerSrc        = triggerSrc;
+  rt.state                 = GUNK_CIM_RS_WAKE_WAIT_BUS;
+  rt.abortCode             = GUNK_RS_ABORT_NONE;
+  rt.hbPresc10ms           = 0U;
+  rt.phaseTicks10ms        = 0U;
+  rt.rpm650Ticks10ms       = 0U;
+  rt.stallTicks10ms        = 0U;
+  rt.keyInGraceTicks10ms   = 0U;
+  rt.idleRemTicks5Hz16     = cimRsIdleModeToTicks5Hz(cfg.idleMinMode); // 1500..9000 ticks @ 5 Hz!
+  rt.doorUnlockAuthorized  = false;
+  rt.doorsRemainLocked     = true;
+  rt.swcanHvwuTriggered    = true;
+  rt.virtualIgnOn15        = true;
+  rt.virtualCrankSt50      = false;
+  rt.keylessT8ImmoAuth     = true;
+  rt.suppressKeylessDtcs   = true;
+  rt.keepRfFobActivePlus15 = true;
+  emitCimRsWireFrameSim(rt, GUNK_UEC_RS_WIRE_START, in.can0Slot0Busy);
+  return true;
+}
+
+inline bool evalCimParkedRsDiagCmd3bFc(const GunkModOptionBlock &cimOpt,
+                                       const uint8_t rawCmd8[8],
+                                       const CimParkedRsInputs &in,
+                                       CimParkedRsRuntime &rt) {
+  GunkRemoteStartDiagCmd cmd{};
+  if (!validateRemoteStartDiagCmd(rawCmd8, 8U, &cmd)) return false;
+  rt.hasTx24F = false;
+  if (cmd.op == GUNK_RS_OP_REMOTE_STOP) {
+    if (rt.state == GUNK_CIM_RS_WAKE_WAIT_BUS ||
+        rt.state == GUNK_CIM_RS_CRANKING ||
+        rt.state == GUNK_CIM_RS_RUNNING_GUARDED) {
+      abortCimParkedRsSim(rt, GUNK_RS_ABORT_USER_STOP, in.can0Slot0Busy);
+    } else {
+      emitCimRsWireFrameSim(rt, GUNK_UEC_RS_WIRE_STOP, in.can0Slot0Busy);
+    }
+    return true;
+  }
+  if (cmd.op == GUNK_RS_OP_REMOTE_START) {
+    if (rt.state == GUNK_CIM_RS_WAKE_WAIT_BUS ||
+        rt.state == GUNK_CIM_RS_CRANKING ||
+        rt.state == GUNK_CIM_RS_RUNNING_GUARDED) {
+      return true;
+    }
+    return tryBeginCimParkedRsSim(cimOpt, in, 3U, rt);
+  }
+  return cmd.op == GUNK_RS_OP_STATUS_NOP;
+}
+
+inline void evalCimParkedRsTick10ms(const GunkModOptionBlock &cimOpt,
+                                    const CimParkedRsInputs &in,
+                                    CimParkedRsRuntime &rt) {
+  rt.hasTx24F = false;
+  // M-6: Unconditional top-of-tick flush across ALL states (including IDLE / ABORTED / TAKEOVER_DONE)!
+  tryFlushCimRsTx24FSim(rt, in.can0Slot0Busy);
+
+  const CimR5RemoteStartConfig cfg = decodeCimR5RemoteStartConfig(cimOpt);
+  const bool isActive = (rt.state == GUNK_CIM_RS_WAKE_WAIT_BUS ||
+                         rt.state == GUNK_CIM_RS_CRANKING ||
+                         rt.state == GUNK_CIM_RS_RUNNING_GUARDED);
+
+  // 1. Physical Married-Key ON Reset / Seamless Untouched Stock-ISM Takeover:
+  if (in.ismPhysicalKeyOn && in.ismKeyMarried && !in.ismKeyAuthFailed) {
+    rt.consecCycles8 = 0U; // Addendum: physical married key ON always resets 2-Cycle Pocket Guard to 0!
+    if (isActive) {
+      // Seamless zero-stall takeover: physical ISM Pin 12 (+15) is now holding UEC R11 directly!
+      // M-9: Clear keyless immo overrides, virtual state & idle timer immediately, and command 04_UEC to open Relay R5.
+      rt.state                 = GUNK_CIM_RS_KEY_TAKEOVER_DONE;
+      rt.abortCode             = GUNK_RS_ABORT_NONE;
+      rt.virtualIgnOn15        = false;
+      rt.virtualCrankSt50      = false;
+      rt.keylessT8ImmoAuth     = false;
+      rt.suppressKeylessDtcs   = false;
+      rt.keepRfFobActivePlus15 = false;
+      rt.doorUnlockAuthorized  = false;
+      rt.keyInGraceTicks10ms   = 0U;
+      rt.phaseTicks10ms        = 0U;
+      rt.rpm650Ticks10ms       = 0U;
+      rt.stallTicks10ms        = 0U;
+      rt.idleRemTicks5Hz16     = 0U;
+      emitCimRsWireFrameSim(rt, GUNK_UEC_RS_WIRE_TAKEOVER_DONE, in.can0Slot0Busy);
+      return;
+    }
+  }
+
+  // 2. Married RF Fob Decoding (UNLOCK authorization, M-8 5x LOCK across 0x1241 500ms tail, M-7 Long 4th-Btn Hold):
+  if (rt.lockDebounceTicks10ms > 0U) {
+    rt.lockDebounceTicks10ms--;
+  }
+  const bool validFob    = (in.marriedFobSlot >= 1U && in.marriedFobSlot <= 5U);
+  const bool lockNow     = validFob && in.fobLockBtn;
+  const bool unlockNow   = validFob && in.fobUnlockBtn;
+  const bool btn4Now     = validFob && in.fob4thBtn;
+  const uint8_t cur1241  = in.fobRfHoldTimer1241;
+  const uint8_t prev1241 = rt.prevFobRfTimer1241;
+  rt.prevFobRfTimer1241  = cur1241;
+
+  const bool newRfLockPacket = (cur1241 > prev1241);
+  const bool lockPress = lockNow && (!rt.prevFobLock || (newRfLockPacket && rt.lockDebounceTicks10ms == 0U));
+  if (lockNow && (!rt.prevFobLock || newRfLockPacket)) {
+    rt.lockDebounceTicks10ms = kGunkCimRsLockDebounceTicks10ms;
+  }
+  const bool unlockRise  = unlockNow && !rt.prevFobUnlock;
+  rt.prevFobLock         = lockNow;
+  rt.prevFobUnlock       = unlockNow;
+
+  if (isActive && unlockRise) {
+    rt.doorUnlockAuthorized = true;
+    rt.doorsRemainLocked    = false;
+  }
+  if (lockPress) {
+    // L-8: Re-locking clears prior door-unlock authorization!
+    rt.doorUnlockAuthorized = false;
+    if (isActive) rt.doorsRemainLocked = true;
+  }
+
+  const bool allow5xLock  = cfg.enabled && (cfg.triggerMode == CIM_RS_TRIG_5X_LOCK || cfg.triggerMode == CIM_RS_TRIG_BOTH);
+  const bool allow4thHold = cfg.enabled && (cfg.triggerMode == CIM_RS_TRIG_4TH_HOLD || cfg.triggerMode == CIM_RS_TRIG_BOTH);
+
+  // 5x LOCK Press within 6.0 s (600 x 10ms ticks, M-8)
+  if (rt.lock5xWinTicks10ms > 0U) {
+    rt.lock5xWinTicks10ms--;
+    if (rt.lock5xWinTicks10ms == 0U) rt.lock5xCount = 0U;
+  }
+  bool trig5xPulse = false;
+  if (allow5xLock && lockPress) {
+    if (rt.lock5xCount == 0U) rt.lock5xWinTicks10ms = kGunkCimRsLock5xWindowTicks;
+    rt.lock5xCount++;
+    if (rt.lock5xCount >= 5U) {
+      rt.lock5xCount        = 0U;
+      rt.lock5xWinTicks10ms = 0U;
+      trig5xPulse           = true;
+    }
+  }
+
+  // Long 4th-Button Continuous Hold (5s / 8s / 10s -> 500 / 800 / 950 ticks; M-7: Panic muted ONLY while active or (keyOut && doorsLocked)!)
+  bool trig4thPulse = false;
+  if (allow4thHold && (isActive || (in.ismKeyOutLock && in.doorsLocked))) {
+    if (btn4Now) {
+      rt.suppressPanicSiren = true;
+      if (!rt.fob4thLatchedThisHold) {
+        rt.fob4thHoldTicks10ms++;
+        if (rt.fob4thHoldTicks10ms >= cimRsHoldModeToTicks100Hz(cfg.holdSecMode)) {
+          rt.fob4thLatchedThisHold = true;
+          trig4thPulse             = true;
+        }
+      }
+    } else {
+      rt.suppressPanicSiren    = false;
+      rt.fob4thHoldTicks10ms   = 0U;
+      rt.fob4thLatchedThisHold = false;
+    }
+  } else {
+    rt.suppressPanicSiren  = false;
+    rt.fob4thHoldTicks10ms = 0U;
+    if (!btn4Now) rt.fob4thLatchedThisHold = false;
+  }
+
+  // Toggle behavior: if already remote-active, 5x LOCK or second Long 4th-Btn Hold shuts engine off cleanly!
+  if (isActive && (trig5xPulse || trig4thPulse)) {
+    abortCimParkedRsSim(rt, GUNK_RS_ABORT_USER_STOP, in.can0Slot0Busy);
+    return;
+  }
+  if (!isActive) {
+    rt.virtualIgnOn15        = false;
+    rt.virtualCrankSt50      = false;
+    if (in.ismKeyOutLock) {
+      rt.keylessT8ImmoAuth   = false; // M-9: post-takeover key-out guarantee!
+    }
+    rt.suppressKeylessDtcs   = false;
+    rt.keepRfFobActivePlus15 = false;
+    rt.keyInGraceTicks10ms   = 0U;
+    if (trig5xPulse) {
+      (void)tryBeginCimParkedRsSim(cimOpt, in, 1U, rt);
+    } else if (trig4thPulse) {
+      (void)tryBeginCimParkedRsSim(cimOpt, in, 2U, rt);
+    }
+    return;
+  }
+
+  // 3. Active Remote-Start State Machine (runs every 10 ms -> < 50 ms STOP guarantee!):
+  if (!cfg.enabled) {
+    abortCimParkedRsSim(rt, GUNK_RS_ABORT_DISABLED_OPT, in.can0Slot0Busy);
+    return;
+  }
+  if (in.hoodOpen) {
+    abortCimParkedRsSim(rt, GUNK_RS_ABORT_HOOD_OPEN, in.can0Slot0Busy);
+    return;
+  }
+  if (in.brakePressed) {
+    abortCimParkedRsSim(rt, GUNK_RS_ABORT_BRAKE_PRESSED, in.can0Slot0Busy);
+    return;
+  }
+  if (in.speedRaw != 0U) {
+    abortCimParkedRsSim(rt, GUNK_RS_ABORT_SPEED_NONZERO, in.can0Slot0Busy);
+    return;
+  }
+  if (!in.autoTransConfig) {
+    abortCimParkedRsSim(rt, GUNK_RS_ABORT_NOT_AUTO_PARK, in.can0Slot0Busy);
+    return;
+  }
+  if (in.anyDoorAjar && !rt.doorUnlockAuthorized) {
+    abortCimParkedRsSim(rt, GUNK_RS_ABORT_DOOR_INTRUSION, in.can0Slot0Busy);
+    return;
+  }
+  if (in.coolantRawPlus40 != 0xFFU && in.coolantRawPlus40 > kGunkCimRsMaxCoolantRaw) {
+    abortCimParkedRsSim(rt, GUNK_RS_ABORT_COOLANT_HOT, in.can0Slot0Busy);
+    return;
+  }
+
+  // H-1 + M-9: Hitag2 Transponder Grace Window (200 ticks = 2.00 s in RUNNING_GUARDED) & Keyless Immo Cleanup:
+  if (in.ismKeyAuthFailed) {
+    abortCimParkedRsSim(rt, GUNK_RS_ABORT_KEY_IN_ISM, in.can0Slot0Busy);
+    return;
+  }
+  if (!in.ismKeyOutLock) {
+    if (in.ismKeyMarried) {
+      rt.keyInGraceTicks10ms   = 0U;
+      rt.keylessT8ImmoAuth     = false; // M-9: clear keyless immo overrides as soon as 0x0D55 == 1!
+      rt.keepRfFobActivePlus15 = false;
+    } else {
+      if (rt.state != GUNK_CIM_RS_RUNNING_GUARDED) {
+        abortCimParkedRsSim(rt, GUNK_RS_ABORT_KEY_IN_ISM, in.can0Slot0Busy);
+        return;
+      }
+      rt.keyInGraceTicks10ms++;
+      if (rt.keyInGraceTicks10ms >= kGunkCimRsKeyInGraceMaxTicks10ms) {
+        abortCimParkedRsSim(rt, GUNK_RS_ABORT_KEY_IN_ISM, in.can0Slot0Busy);
+        return;
+      }
+    }
+  } else {
+    rt.keyInGraceTicks10ms   = 0U;
+    rt.keylessT8ImmoAuth     = true;
+    rt.keepRfFobActivePlus15 = true;
+  }
+
+  // Evaluate substate BEFORE 200 ms Heartbeat TX so same-tick aborts NEVER emit HEARTBEAT before STOP (M-6)!
+  if (rt.state == GUNK_CIM_RS_WAKE_WAIT_BUS) {
+    rt.virtualIgnOn15      = true;
+    rt.virtualCrankSt50    = false;
+    rt.suppressKeylessDtcs = true;
+    rt.phaseTicks10ms++;
+    if (in.tcmFresh && in.ecmRpmFresh) {
+      if (in.tcmGearNib != 1U || !in.tcmParkNeutralBit) {
+        abortCimParkedRsSim(rt, GUNK_RS_ABORT_NOT_AUTO_PARK, in.can0Slot0Busy);
+        return;
+      }
+      if (in.rpm != 0U) {
+        abortCimParkedRsSim(rt, GUNK_RS_ABORT_RPM_OR_STALL, in.can0Slot0Busy);
+        return;
+      }
+      if (in.vbat01V < kGunkCimRsMinStartVbat01V) {
+        abortCimParkedRsSim(rt, GUNK_RS_ABORT_LOW_VBAT, in.can0Slot0Busy);
+        return;
+      }
+      if (rt.phaseTicks10ms >= 30U) {
+        rt.state            = GUNK_CIM_RS_CRANKING;
+        rt.phaseTicks10ms   = 0U;
+        rt.rpm650Ticks10ms  = 0U;
+        rt.virtualCrankSt50 = true;
+      }
+    } else if (rt.phaseTicks10ms >= kGunkCimRsWakeSettleMaxTicks) {
+      abortCimParkedRsSim(rt, !in.tcmFresh ? GUNK_RS_ABORT_NOT_AUTO_PARK : GUNK_RS_ABORT_RPM_OR_STALL, in.can0Slot0Busy);
+      return;
+    }
+  } else if (rt.state == GUNK_CIM_RS_CRANKING) {
+    if (!in.tcmFresh || in.tcmGearNib != 1U || !in.tcmParkNeutralBit) {
+      abortCimParkedRsSim(rt, GUNK_RS_ABORT_NOT_AUTO_PARK, in.can0Slot0Busy);
+      return;
+    }
+    if (!in.ecmRpmFresh) {
+      abortCimParkedRsSim(rt, GUNK_RS_ABORT_RPM_OR_STALL, in.can0Slot0Busy);
+      return;
+    }
+    rt.virtualIgnOn15      = true;
+    rt.virtualCrankSt50    = true;
+    rt.suppressKeylessDtcs = true;
+    rt.phaseTicks10ms++;
+    if (in.rpm >= 650U) {
+      rt.rpm650Ticks10ms++;
+      if (rt.rpm650Ticks10ms >= 25U) { // 250 ms >= 650 RPM -> release starter!
+        rt.virtualCrankSt50 = false;
+        rt.phaseTicks10ms   = 0U;
+        rt.stallTicks10ms   = 0U;
+        rt.state            = GUNK_CIM_RS_RUNNING_GUARDED;
+      }
+    } else {
+      rt.rpm650Ticks10ms = 0U;
+    }
+    if (rt.state == GUNK_CIM_RS_CRANKING && rt.phaseTicks10ms >= kGunkCimRsMaxCrankTicks10ms) {
+      abortCimParkedRsSim(rt, GUNK_RS_ABORT_RPM_OR_STALL, in.can0Slot0Busy);
+      return;
+    }
+  } else if (rt.state == GUNK_CIM_RS_RUNNING_GUARDED) {
+    rt.virtualIgnOn15      = true;
+    rt.virtualCrankSt50    = false;
+    rt.suppressKeylessDtcs = true;
+
+    if (!in.tcmFresh || in.tcmGearNib != 1U || !in.tcmParkNeutralBit) {
+      abortCimParkedRsSim(rt, GUNK_RS_ABORT_NOT_AUTO_PARK, in.can0Slot0Busy);
+      return;
+    }
+    if (!in.ecmRpmFresh || in.rpm < 300U) {
+      rt.stallTicks10ms++;
+      if (!in.ecmRpmFresh || rt.stallTicks10ms >= 50U) {
+        abortCimParkedRsSim(rt, GUNK_RS_ABORT_RPM_OR_STALL, in.can0Slot0Busy);
+        return;
+      }
+    } else {
+      rt.stallTicks10ms = 0U;
+    }
+  }
+
+  // 200 ms (5 Hz) Heartbeat TX to 04_UEC + 16-bit 5 Hz Idle Countdown Decrement:
+  rt.hbPresc10ms++;
+  if (rt.hbPresc10ms >= kGunkCimRsHeartbeatTicks10ms) {
+    rt.hbPresc10ms = 0U;
+    if (rt.state == GUNK_CIM_RS_RUNNING_GUARDED) {
+      if (rt.idleRemTicks5Hz16 > 1U) {
+        rt.idleRemTicks5Hz16--;
+      } else {
+        rt.idleRemTicks5Hz16 = 0U;
+        abortCimParkedRsSim(rt, GUNK_RS_ABORT_IDLE_TIMEOUT, in.can0Slot0Busy);
+        return;
+      }
+    }
+    emitCimRsWireFrameSim(rt, GUNK_UEC_RS_WIRE_HEARTBEAT, in.can0Slot0Busy);
   }
 }
 

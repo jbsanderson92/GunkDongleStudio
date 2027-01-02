@@ -508,7 +508,7 @@ bool ManualGuideController::exportAndOpenPrintableHtml(bool openInBrowser, std::
     html += "</section>\n";
   }
 
-  html += "<footer>Copyright &copy; 2026 John Benjamin Sanderson / Sanderson Tech LLC &bull; 100% Offline Reference Manual &bull; Zero OEM Data Embedded</footer>\n"
+  html += "<footer>Copyright &copy; 2026 John Benjamin Sanderson / Sanderson Tech LLC &bull; 100% Offline Reference Manual &bull; Zero OEM Data Embedded &bull; Independent aftermarket tool not affiliated with, endorsed by, or sponsored by any vehicle manufacturer (brand/platform designations used strictly for nominative compatibility).</footer>\n"
           "</div>\n</body>\n</html>\n";
 
   HANDLE hf = CreateFileW(htmlPath.c_str(), GENERIC_WRITE, 0, nullptr,

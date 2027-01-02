@@ -2381,11 +2381,21 @@ float LocalVaultUiController::renderTab(Gdiplus::Graphics &g,
   auto layoutIndieShopCard = [&](bool drawPass) -> float {
     float cy = y;
     drawAccordionHdr(y, cy,
-                     L"ABOUT GUNKDIAG 3.5\" HANDHELD & GARAGE / INDIE SHOP EDITION",
-                     L"DIY + INDIE SHOP",
+                     L"ABOUT GUNK DONGLE SUITE, GUNKDIAG 3.5\" HANDHELD & NOTICES",
+                     L"ABOUT + NOTICES",
                      COL_CYAN_BG, COL_CYAN, COL_EMERALD,
                      m_collapseIndieShowcase, drawPass);
     if (m_collapseIndieShowcase) return cy - y;
+
+    if (drawPass) {
+      Gdiplus::RectF rcNotice(cx, cy, cw, S(64));
+      fillCardRect(g, rcNotice, S(8), COL_BG_CTRL, COL_BORDER_CARD, S(1.0f));
+      drawTxt(g, L"Independent Aftermarket Compatibility & Non-Affiliation Notice (Gunk Dongle Suite v3.0.0 \u2022 Sanderson Tech LLC)",
+              fonts.fSubBold, Gdiplus::RectF(cx + S(12), cy + S(6), cw - S(24), S(20)), COL_AMBER);
+      drawTxt(g, L"Gunk Dongle Suite, Gunk68K, GunkDiag, and GunkDong are independent clean-room aftermarket diagnostic/calibration tools by Sanderson Tech LLC and are not affiliated with, endorsed by, or sponsored by any vehicle or tool manufacturer (all marks/chassis codes used strictly for nominative compatibility).",
+              fonts.fSub, Gdiplus::RectF(cx + S(12), cy + S(27), cw - S(24), S(34)), COL_TEXT_SECONDARY);
+    }
+    cy += S(72.0f);
 
     if (drawPass) {
       Gdiplus::RectF rcDiy(cx, cy, cw, S(78));

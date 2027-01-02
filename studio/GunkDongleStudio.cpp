@@ -3147,10 +3147,31 @@ void renderStudioCanvas(Gdiplus::Graphics &g, int clientW, int clientH) {
     g.DrawLine(&fPen, 0.0f, fy, (float)clientW, fy);
 
     drawText(g, g_app.statusMsg, fSub.get(),
-             Gdiplus::RectF(marginX, fy, hdrW - S(275), footerH), g_app.statusColor);
+             Gdiplus::RectF(marginX, fy, hdrW - S(365), footerH), g_app.statusColor);
     drawText(g, std::wstring(L"Theme: ") + theme_v246::activeStudioThemeName(), fSub.get(),
-             Gdiplus::RectF(marginX + hdrW - S(270), fy, S(270), footerH),
+             Gdiplus::RectF(marginX + hdrW - S(358), fy, S(266), footerH),
              COL_TEXT_MUTED, Gdiplus::StringAlignmentFar);
+    Gdiplus::RectF rcAbout(marginX + hdrW - S(84), fy + S(4), S(84), footerH - S(8));
+    drawButton(g, fSubBold.get(), rcAbout, L"ABOUT", COL_BG_CTRL, COL_BORDER_CARD, COL_TEXT_SECONDARY,
+               true, headerActionsEnabled, []() {
+                 if (g_app.inModalDialog || !g_app.hwnd) return;
+                 g_app.inModalDialog = true;
+                 (void)ownerdraw_ui::showThemedModalDialog(
+                     g_app.hwnd,
+                     L"About Gunk Dongle Suite v3.0.0",
+                     L"Gunk Dongle Suite (9440 & 9460 Platform Edition) & Gunk68K \u2014 v3.0.0\n"
+                     L"Copyright (c) 2026 John Benjamin Sanderson / Sanderson Tech LLC.\n\n"
+                     L"Independent Aftermarket Compatibility & Non-Affiliation Notice:\n"
+                     L"Gunk Dongle Suite, Gunk68K, GunkDiag, and GunkDong are independent clean-room "
+                     L"aftermarket diagnostic and hardware research tools by Sanderson Tech LLC and are "
+                     L"not affiliated with, sponsored by, or endorsed by any vehicle or diagnostic tool "
+                     L"manufacturer. Platform codes (9440, 9460, 9600, 9400) and brand or protocol names "
+                     L"are referenced strictly for factual nominative compatibility identification.\n\n"
+                     L"Open-Source Notices: THIRD_PARTY_NOTICES.md (Musashi MIT, NimBLE / ESP-IDF Apache-2.0).",
+                     {{IDOK, L"OK", ownerdraw_ui::OBTN_EMERALD}},
+                     g_app.scale);
+                 g_app.inModalDialog = false;
+               });
   }
 }
 

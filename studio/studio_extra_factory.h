@@ -83,6 +83,9 @@ private:
   void actionReadLiveGunkOption(int modIdx0To3);
   void actionApplyLiveGunkOption(int modIdx0To3);
   void actionTestMiuSportWinterIndicators();
+  bool confirmExperimentalR5HardwareModal();
+  void actionTestUecR5Relay2s();
+  void actionToggleRemoteStartStop();
 
   void actionRead93BcmAndDoors();
   void actionApply93BcmAndDoors();
@@ -122,6 +125,13 @@ private:
   bool                             m_cimFob4Start    = true;
   uint8_t                          m_cimTcmBtnMode   = CIM_TCM_BTN_OFF;
   bool                             m_cimDriveChime   = true;
+
+  // [EXPERIMENTAL] Cooperative 04_UEC Relay R5 + 03_CIM Parked Remote Start (Default OFF!)
+  CimR5RemoteStartConfig           m_r5Cfg{};
+  bool                             m_r5HwAuto0306      = false;
+  bool                             m_r5HwFuseRelay     = false;
+  bool                             m_r5HwSchottkyDiode = false;
+  std::wstring                     m_r5LiveStatus      = L"Default OFF \u2014 Requires 2003\u20132006 Auto + UEC Fuse 24 + Relay R5 + 15 A, >= 45 V Schottky (e.g. 15SQ045 / MBR1545)";
 
   // Module 1: REC (<1s $3B F7 + OEM DID $05)
   bool                             m_recStrobeEn     = true;

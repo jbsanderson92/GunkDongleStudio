@@ -398,7 +398,7 @@ void ExtraFactoryController::actionReadLiveGunkOption(int modIdx0To3) {
       if (modIdx0To3 == 0) {
         m_cimComfortEn    = en;
         if (blk.param0 >= 3U && blk.param0 <= 7U) m_cimFlashes = blk.param0;
-        if (blk.param2 <= 2U) m_cimTapMode = blk.param2;
+        m_cimTapMode      = static_cast<uint8_t>(blk.param2 & 0x03U);
         m_cimOppCancel    = (blk.flags & kCimOptFlagOppCancel) != 0U;
         m_cimUnpluggedScl = isCimUnpluggedSclEnabled(blk);
         m_cimPushStart    = (blk.param8 == 0U) || ((blk.param8 & kCimOptP8PushStartEn) != 0U);
@@ -409,6 +409,14 @@ void ExtraFactoryController::actionReadLiveGunkOption(int modIdx0To3) {
         if (blk.param5 == 0U || blk.param5 != m_cimMautoUpBtn) m_cimMautoDnBtn = blk.param5;
         m_cimMautoMute    = (blk.param6 != 0U) ? CIM_MAUTO_MUTE_ALWAYS : CIM_MAUTO_MUTE_MGATE_AUTO;
         if (blk.param7 <= 3U) m_cimTcmBtnMode = blk.param7;
+        m_r5Cfg = decodeCimR5RemoteStartConfig(blk);
+        if (m_r5Cfg.hwChecklistConfirmed) {
+          m_r5HwAuto0306 = m_r5HwFuseRelay = m_r5HwSchottkyDiode = true;
+        }
+        m_r5LiveStatus = m_r5Cfg.enabled
+            ? (L"[EXPERIMENTAL] UEC R5 Remote Start ARMED (" +
+               std::to_wstring(cimRsIdleModeToMinutes(m_r5Cfg.idleMinMode)) + L" Min Max, 2-Cycle Pocket Guard)")
+            : L"Default OFF \u2014 Requires 2003\u20132006 Auto + UEC Fuse 24 + Relay R5 + 15 A, >= 45 V Schottky (e.g. 15SQ045 / MBR1545)";
       } else if (modIdx0To3 == 1) {
         m_recStrobeEn   = en;
         if (blk.param0 >= 2U && blk.param0 <= 5U) m_recPulses = blk.param0;
@@ -424,6 +432,15 @@ void ExtraFactoryController::actionReadLiveGunkOption(int modIdx0To3) {
         if (blk.param2 >= 10U && blk.param2 <= 45U) m_uecMaxMph  = blk.param2;
         if (blk.param4 <= 2U) m_uecBulbMode = blk.param4;
         if (blk.param6 <= 2U) m_uecVoltMode = blk.param6;
+        const bool uecR5On = isUecR5RemoteStartEnabled(blk);
+        m_r5Cfg.enabled = uecR5On;
+        if (uecR5On) {
+          m_r5Cfg.hwChecklistConfirmed = true;
+          m_r5HwAuto0306 = m_r5HwFuseRelay = m_r5HwSchottkyDiode = true;
+          m_r5LiveStatus = L"[EXPERIMENTAL] Front Fusebox Relay R5 Watchdog ARMED (750 ms Watchdog + 32-Min Hard Ceiling)";
+        } else {
+          m_r5LiveStatus = L"Default OFF \u2014 Relay R5 Watchdog Standby";
+        }
       } else if (modIdx0To3 == 3) {
         m_accBase = decodeAcc2StageOptionBlock(blk);
         m_accCfg  = m_accBase;
@@ -454,6 +471,11 @@ void ExtraFactoryController::actionApplyLiveGunkOption(int modIdx0To3) {
   if (!m_session || !m_session->requireLiveVehicleReady(targetBus, targetTxId, targetTxId + 0x400U, true, false, preGateErr)) {
     notify(preGateErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & TURN KEY ON" : preGateErr, COL_DANGER);
     return;
+  }
+  if ((modIdx0To3 == 0 || modIdx0To3 == 2) && m_r5Cfg.enabled) {
+    if (!confirmExperimentalR5HardwareModal()) {
+      return;
+    }
   }
   if (modIdx0To3 == 3 && m_hwnd && IsWindow(m_hwnd)) {
     Acc2StageConfig snap{};
@@ -518,16 +540,20 @@ void ExtraFactoryController::actionApplyLiveGunkOption(int modIdx0To3) {
                                         m_cimMautoUpBtn, m_cimMautoDnBtn, m_cimMautoMute,
                                         m_cimNoIcm, false, m_cimTcmBtnMode, m_cimDriveChime,
                                         m_cimUnpluggedScl);
+        // L-15: Unify param8 (always write default 5s hold nibble 5<<4 matching Handheld & makeDefaultCimOptionBlock)
         blk.param8 = static_cast<uint8_t>((m_cimPushStart ? kCimOptP8PushStartEn : 0U) |
-                                          (m_cimFob4Start ? (kCimOptP8Fob4thStartEn | 0x50U) : 0U));
-        blk.crc8 = computeGunkOptCrc8(reinterpret_cast<const uint8_t *>(&blk));
+                                          (m_cimFob4Start ? kCimOptP8Fob4thStartEn : 0U) |
+                                          (5U << 4U));
+        encodeCimR5RemoteStartConfig(blk, m_r5Cfg);
+        finalizeGunkOptionBlock(blk, kGunkModIdCim, m_cimComfortEn);
       } else if (modIdx0To3 == 1) {
         blk = gunk_fw::makeRecOptionBlock(m_recStrobeEn, m_recPulses, m_recSpeedMode,
                                           m_recCooldownS, m_recBulbMode, m_recBulbMode, m_recVoltMode);
       } else if (modIdx0To3 == 2) {
         blk = gunk_fw::makeUecOptionBlock(m_uecCornerEn, m_uecMaxMph, m_uecAccompEn,
                                           m_uecAccompS, m_uecDeconflict,
-                                          m_uecBulbMode, m_uecBulbMode, m_uecBulbMode, m_uecVoltMode);
+                                          m_uecBulbMode, m_uecBulbMode, m_uecBulbMode, m_uecVoltMode,
+                                          m_r5Cfg.enabled && m_r5Cfg.hwChecklistConfirmed);
       } else {
         blk = gunk_fw::makeAccOptionBlock(m_accCfg);
       }
@@ -572,6 +598,94 @@ void ExtraFactoryController::actionApplyLiveGunkOption(int modIdx0To3) {
                  : L"Module settings not active yet \u2014 run Install Custom Upgrade on this module first!",
              COL_AMBER);
       return;
+    }
+
+    // Cooperative Dual-Module R5 Sync: keep Steering (CIM) and Front Fusebox (UEC) R5 Option Blocks synchronized!
+    if (modIdx0To3 == 0 || modIdx0To3 == 2) {
+      CimR5RemoteStartConfig r5Snap{};
+      {
+        std::lock_guard<std::mutex> lk(m_mtx);
+        r5Snap = m_r5Cfg;
+      }
+      const bool wantR5 = r5Snap.enabled && r5Snap.hwChecklistConfirmed;
+      const uint8_t partnerBus   = (modIdx0To3 == 0) ? GD_BUS_IBUS_33K3 : GD_BUS_PBUS_500K;
+      const uint16_t partnerTxId = (modIdx0To3 == 0) ? 0x24FU : 0x245U;
+      const uint16_t partnerRxId = partnerTxId + 0x400U;
+      if (partnerBus == GD_BUS_IBUS_33K3) wakeIbusHvwu(*m_session);
+      else (void)m_session->configureCanBus(GD_BUS_PBUS_500K, 500000UL, true, false, true);
+
+      const uint8_t reqPartnerF7[2] = {0x1AU, kGunkOptDid};
+      std::vector<uint8_t> prx;
+      GunkModOptionBlock pBlk{};
+      bool partnerSynced = false;
+      if (m_session->transceiveHwIsotp(partnerBus, partnerTxId, partnerRxId, reqPartnerF7, 2U, prx, 850U) &&
+          prx.size() >= 18U && prx[0] == 0x5AU && prx[1] == kGunkOptDid &&
+          validateGunkOptionBlock(&prx[2], 16U, &pBlk)) {
+        if (modIdx0To3 == 0) {
+          setUecR5RemoteStartEnabled(pBlk, wantR5);
+          finalizeGunkOptionBlock(pBlk, kGunkModIdUec, ((pBlk.mod_id_en & 0x80U) != 0U) || wantR5);
+        } else {
+          r5Snap.enabled = wantR5;
+          encodeCimR5RemoteStartConfig(pBlk, r5Snap);
+          finalizeGunkOptionBlock(pBlk, kGunkModIdCim, (pBlk.mod_id_en & 0x80U) != 0U);
+        }
+        std::wstring pSecErr;
+        bool pUnl = (modIdx0To3 == 0)
+            ? (sec_local::unlockModule27(*m_session, partnerBus, partnerTxId, partnerRxId, 0xFF00U, 0x01U, 2U, nullptr, nullptr, pSecErr) ||
+               sec_local::unlockModule27(*m_session, partnerBus, partnerTxId, partnerRxId, 0x034FU, 0x01U, 2U, nullptr, nullptr, pSecErr))
+            : sec_local::unlockModule27(*m_session, partnerBus, partnerTxId, partnerRxId, sec_local::kAlgoCim, 0x01U, 2U, nullptr, nullptr, pSecErr);
+        if (pUnl) {
+          uint8_t pReq3B[18]{0x3BU, kGunkOptDid};
+          memcpy(&pReq3B[2], &pBlk, 16U);
+          if (m_session->transceiveHwIsotp(partnerBus, partnerTxId, partnerRxId, pReq3B, 18U, prx, 1000U) &&
+              prx.size() >= 2U && prx[0] == 0x7BU) {
+            partnerSynced = true;
+            const uint16_t pBit = (modIdx0To3 == 0) ? kGunkRegBitUec : kGunkRegBitCim;
+            const int pFmod     = (modIdx0To3 == 0) ? GD_FMOD_UEC : GD_FMOD_CIM;
+            (void)m_session->syncPostWriteRegistryF8(
+                pBit, 0U, pFmod, encodeModuleRevAndOpts(3U, &pBlk),
+                [](uint16_t a, uint16_t s, uint16_t &k) {
+                  (void)sec_local::ensureLocalVaultReady(true, nullptr);
+                  return sec_local::computeSeedKey16Internal(s, a, k, nullptr) && (s == 0U || k != 0U);
+                });
+          }
+        }
+      }
+      if (wantR5 && !partnerSynced) {
+        // Fail-safe rollback: never leave one module armed if its cooperative partner isn't upgraded!
+        if (bus == GD_BUS_IBUS_33K3) wakeIbusHvwu(*m_session);
+        else (void)m_session->configureCanBus(GD_BUS_PBUS_500K, 500000UL, true, false, true);
+        GunkModOptionBlock rbBlk = blk;
+        if (modIdx0To3 == 0) {
+          CimR5RemoteStartConfig offCfg = r5Snap;
+          offCfg.enabled = false;
+          encodeCimR5RemoteStartConfig(rbBlk, offCfg);
+        } else {
+          setUecR5RemoteStartEnabled(rbBlk, false);
+        }
+        uint8_t rb3B[18]{0x3BU, kGunkOptDid};
+        memcpy(&rb3B[2], &rbBlk, 16U);
+        (void)m_session->transceiveHwIsotp(bus, txId, rxId, rb3B, 18U, rx, 900U);
+        {
+          std::lock_guard<std::mutex> lk(m_mtx);
+          m_r5Cfg.enabled = false;
+          m_r5LiveStatus  = L"Blocked: Install Custom Upgrade on BOTH Steering (CIM) and Front Fusebox (UEC) first!";
+        }
+        notify(L"Install Custom Upgrade on BOTH Steering (CIM) and Front Fusebox (UEC) before enabling [EXPERIMENTAL] UEC R5 Remote Start!",
+               COL_AMBER);
+        return;
+      }
+      {
+        std::lock_guard<std::mutex> lk(m_mtx);
+        if (wantR5) {
+          m_r5LiveStatus = L"[EXPERIMENTAL] Synced & Armed on Steering (CIM) + Front Fusebox (UEC) \u2022 " +
+                           std::to_wstring(cimRsIdleModeToMinutes(r5Snap.idleMinMode)) + L" Min Auto-Shutoff (2-Cycle Guard)";
+        } else if (partnerSynced) {
+          m_r5LiveStatus = L"Synced OFF on Steering (CIM) + Front Fusebox (UEC)";
+        } else {
+          m_r5LiveStatus = L"Saved OFF on active module (partner module offline \u2014 sync partner when connected)";
+        }
+      }
     }
 
     // Also sync standard factory UEC / REC options if on REC/UEC
@@ -742,6 +856,198 @@ void ExtraFactoryController::actionTestMiuSportWinterIndicators() {
     const uint8_t f380Clr[8] = {0x01U, 0x00U, 0, 0, 0, 0x01U, 0, 0};
     (void)m_session->sendRawCan(GD_BUS_PBUS_500K, 0x380U, f380Clr, 8U, false);
     notify(L"MIU Cluster SPORT & WINTER Indicator Test Complete (0x2F0 untouched, zero DTCs)!", COL_EMERALD);
+  });
+}
+
+bool ExtraFactoryController::confirmExperimentalR5HardwareModal() {
+  bool okAuto = false, okRelay = false, okDiode = false;
+  CimR5RemoteStartConfig snap{};
+  {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    okAuto  = m_r5HwAuto0306;
+    okRelay = m_r5HwFuseRelay;
+    okDiode = m_r5HwSchottkyDiode;
+    snap    = m_r5Cfg;
+  }
+  if (!okAuto || !okRelay || !okDiode) {
+    notify(L"Check all 3 Underhood Hardware Confirmation boxes (2003\u20132006 Auto + UEC Fuse 24 + Relay R5 + 15 A, >= 45 V Schottky, e.g. 15SQ045 / MBR1545 [->R11:86]) before enabling [EXPERIMENTAL] Remote Start.",
+           COL_AMBER);
+    return false;
+  }
+  if (!m_hwnd || !IsWindow(m_hwnd)) {
+    // L-14: Never bypass hardware checklist confirmation when headless!
+    return false;
+  }
+  static const wchar_t *kTrigLbl[4] = {
+    L"OFF (Default)",
+    L"5x Fob LOCK Press (within 6s \u2014 Stock Panic Preserved)",
+    L"Long 4th-Button Hold (Mutes Panic While Locked)",
+    L"Both Fob Triggers (5x LOCK + Long 4th-Btn Hold \u2014 Mutes Panic While Locked)"
+  };
+  wchar_t msg[832]{};
+  swprintf(msg, 832,
+           L"Enable [EXPERIMENTAL] UEC R5 Parked Remote Start on Steering (CIM) & Front Fusebox (UEC)?\n\n"
+           L"\u2022 Vehicle: 2003\u20132006 Automatic Transmission ONLY (PARK & Doors-Locked Gate Enforced, Zero Cabin/ISM Mods)\n"
+           L"\u2022 Underhood UEC (342): Fuse 24 (10\u201315A) + Micro-Relay in Socket R5 (675)\n"
+           L"\u2022 Blocking Diode: 15 A, >= 45 V Schottky, e.g. 15SQ045 / MBR1545 from Contact F Pin 35 (BU/VT) -> R11 Coil Pin 86 (VT/YE) [Stripe Toward R11]\n"
+           L"\u2022 Trigger: %ls (%us Hold)  |  Auto-Shutoff: %u Minutes (Max 2 Cycles Until Physical Key ON)\n"
+           L"\u2022 Fail-Safes: 750 ms UEC Watchdog + Independent 32-Min UEC Hard Ceiling + Hood/Brake/Park/Door Cutoff\n\n"
+           L"WARNING: Operate ONLY outdoors in a well-ventilated area.",
+           kTrigLbl[snap.triggerMode % 4U],
+           (unsigned)cimRsHoldModeToDisplaySeconds(snap.holdSecMode),
+           (unsigned)cimRsIdleModeToMinutes(snap.idleMinMode));
+  if (m_modalGuard) m_modalGuard(true);
+  const int ans = ownerdraw_ui::showThemedModalDialog(
+      m_hwnd,
+      L"[EXPERIMENTAL] Confirm UEC R5 Parked Remote Start Hardware",
+      msg,
+      {
+        {IDOK,     L"CONFIRM & ENABLE REMOTE START", ownerdraw_ui::OBTN_AMBER},
+        {IDCANCEL, L"KEEP DISABLED (OFF)",           ownerdraw_ui::OBTN_NEUTRAL},
+      });
+  if (m_modalGuard) m_modalGuard(false);
+  if (ans != IDOK) {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    m_r5Cfg.enabled = false;
+    return false;
+  }
+  {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    m_r5Cfg.hwChecklistConfirmed = true;
+  }
+  return true;
+}
+
+void ExtraFactoryController::actionTestUecR5Relay2s() {
+  std::wstring preErr;
+  if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_IBUS_33K3, 0x24FU, 0x64FU, false, false, preErr)) {
+    notify(preErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & RUN READ CAR FIRST" : preErr, COL_DANGER);
+    return;
+  }
+  launchTask([this]() {
+    ScopedStudioExclusiveWriteLock exLock(m_session, false);
+    std::wstring commitErr;
+    if (!m_session->requireLiveVehicleReady(GD_BUS_IBUS_33K3, 0x24FU, 0x64FU, false, false, commitErr)) {
+      notify(commitErr, COL_DANGER);
+      return;
+    }
+    GunkHelloInfoRsp hi{};
+    GunkDongTelemetryRsp tl{};
+    if (m_session->pollTelemetry(&hi, &tl) && (tl.rpm > 0U || tl.speed_kph10 > 0U)) {
+      notify(L"Blocked: Engine must be OFF (0 RPM, 0 mph) for the 2.0-second Relay R5 jumper test!", COL_DANGER);
+      return;
+    }
+    wakeIbusHvwu(*m_session);
+    std::wstring secErr;
+    if (!sec_local::unlockModule27(*m_session, GD_BUS_IBUS_33K3, 0x24FU, 0x64FU, 0xFF00U, 0x01U, 2U, nullptr, nullptr, secErr) &&
+        !sec_local::unlockModule27(*m_session, GD_BUS_IBUS_33K3, 0x24FU, 0x64FU, 0x034FU, 0x01U, 2U, nullptr, nullptr, secErr)) {
+      notify(L"Front Fusebox (UEC) security unlock failed: " + secErr, COL_DANGER);
+      return;
+    }
+    const GunkRemoteStartDiagCmd cmd = makeRemoteStartDiagCmd(GUNK_RS_OP_UEC_R5_TEST_2S);
+    uint8_t req3B[10]{0x3BU, kGunkRemoteStartDid};
+    memcpy(&req3B[2], &cmd, sizeof(cmd));
+    std::vector<uint8_t> rx;
+    const bool okWrite = m_session->transceiveHwIsotp(GD_BUS_IBUS_33K3, 0x24FU, 0x64FU, req3B, sizeof(req3B), rx, 950U) &&
+                         rx.size() >= 2U && rx[0] == 0x7BU;
+    const uint8_t req1A[2] = {0x1AU, kGunkRemoteStartDid};
+    std::vector<uint8_t> srx;
+    uint8_t abortReason = GUNK_RS_ABORT_NONE;
+    if (m_session->transceiveHwIsotp(GD_BUS_IBUS_33K3, 0x24FU, 0x64FU, req1A, 2U, srx, 700U) &&
+        srx.size() >= 10U && srx[0] == 0x5AU) {
+      GunkRemoteStartDiagStatus st{};
+      memcpy(&st, &srx[2], sizeof(st));
+      abortReason = st.abortCode;
+    }
+    if (!okWrite) {
+      const std::wstring reason = (abortReason != GUNK_RS_ABORT_NONE)
+          ? utf8ToW(gunkRsAbortCodeLabelA(abortReason))
+          : L"Verify Front Fusebox Custom Upgrade is installed, Engine is OFF, and Hood is CLOSED";
+      {
+        std::lock_guard<std::mutex> lk(m_mtx);
+        m_r5LiveStatus = L"2s Relay R5 Test Blocked: " + reason;
+      }
+      notify(L"Relay R5 2-Second Test Blocked: " + reason, COL_AMBER);
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> lk(m_mtx);
+      m_r5LiveStatus = L"Relay R5 Energized for 2.00 Seconds (Hardware Auto-Expires to OPEN at 2.0s)!";
+    }
+    notify(L"Relay R5 2.0-Second Engine-Off Jumper Test Active \u2014 verify +15 ignition wakes cleanly & shuts off at 2.0s!",
+           COL_EMERALD);
+  });
+}
+
+void ExtraFactoryController::actionToggleRemoteStartStop() {
+  std::wstring preErr;
+  if (!m_session || !m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, false, false, preErr)) {
+    notify(preErr.empty() ? L"CONNECT TO VEHICLE OBD PORT & RUN READ CAR FIRST" : preErr, COL_DANGER);
+    return;
+  }
+  launchTask([this]() {
+    ScopedStudioExclusiveWriteLock exLock(m_session, false);
+    std::wstring commitErr;
+    if (!m_session->requireLiveVehicleReady(GD_BUS_PBUS_500K, 0x245U, 0x645U, false, false, commitErr)) {
+      notify(commitErr, COL_DANGER);
+      return;
+    }
+    (void)m_session->configureCanBus(GD_BUS_PBUS_500K, 500000UL, true, false, true);
+    const uint8_t req1A[2] = {0x1AU, kGunkRemoteStartDid};
+    std::vector<uint8_t> rx;
+    bool statusKnown = false;
+    bool currentlyActive = false;
+    if (m_session->transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U, req1A, 2U, rx, 700U) &&
+        rx.size() >= 10U && rx[0] == 0x5AU) {
+      GunkRemoteStartDiagStatus st{};
+      memcpy(&st, &rx[2], sizeof(st));
+      statusKnown = true;
+      currentlyActive = (st.state >= GUNK_CIM_RS_WAKE_WAIT_BUS && st.state <= GUNK_CIM_RS_RUNNING_GUARDED);
+    }
+    std::wstring secErr;
+    if (!sec_local::unlockModule27(*m_session, GD_BUS_PBUS_500K, 0x245U, 0x645U, sec_local::kAlgoCim, 0x01U, 2U, nullptr, nullptr, secErr)) {
+      notify(L"Steering (CIM) security unlock failed: " + secErr, COL_DANGER);
+      return;
+    }
+    // M-13: Tri-state safety — if $1A 0xFC status read failed/timed out (!statusKnown), ALWAYS send REMOTE_STOP (never blind START)!
+    const bool wantStop = (!statusKnown) || currentlyActive;
+    const GunkRemoteStartDiagOp op = wantStop ? GUNK_RS_OP_REMOTE_STOP : GUNK_RS_OP_REMOTE_START;
+    const GunkRemoteStartDiagCmd cmd = makeRemoteStartDiagCmd(op);
+    uint8_t req3B[10]{0x3BU, kGunkRemoteStartDid};
+    memcpy(&req3B[2], &cmd, sizeof(cmd));
+    if (!m_session->transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U, req3B, sizeof(req3B), rx, 950U) ||
+        rx.size() < 2U || rx[0] != 0x7BU) {
+      notify(L"Steering (CIM) does not support Parked Remote Start (requires 2003\u20132006 Automatic Custom Upgrade).",
+             COL_AMBER);
+      return;
+    }
+    Sleep(80);
+    if (m_session->transceiveHwIsotp(GD_BUS_PBUS_500K, 0x245U, 0x645U, req1A, 2U, rx, 700U) &&
+        rx.size() >= 10U && rx[0] == 0x5AU) {
+      GunkRemoteStartDiagStatus st{};
+      memcpy(&st, &rx[2], sizeof(st));
+      if (wantStop || st.abortCode == GUNK_RS_ABORT_USER_STOP) {
+        std::lock_guard<std::mutex> lk(m_mtx);
+        m_r5LiveStatus = L"Remote Start Stopped \u2014 Relay R5 Open";
+        notify(L"Parked Remote Start Stopped \u2014 Relay R5 Open!", COL_EMERALD);
+        return;
+      }
+      if (st.state >= GUNK_CIM_RS_WAKE_WAIT_BUS && st.state <= GUNK_CIM_RS_RUNNING_GUARDED) {
+        const unsigned mins = (unsigned)((st.remOrActive16Le + 299U) / 300U);
+        std::lock_guard<std::mutex> lk(m_mtx);
+        m_r5LiveStatus = L"Parked Remote Start ACTIVE (" + std::to_wstring(mins) + L" Min Remaining \u2022 Fob UNLOCK + Key ON to Drive)";
+        notify(m_r5LiveStatus, COL_EMERALD);
+        return;
+      }
+      const std::wstring why = utf8ToW(gunkRsAbortCodeLabelA(st.abortCode));
+      {
+        std::lock_guard<std::mutex> lk(m_mtx);
+        m_r5LiveStatus = L"Remote Start Precondition Blocked: " + why;
+      }
+      notify(L"Remote Start Precondition Blocked: " + why, COL_AMBER);
+      return;
+    }
+    notify(wantStop ? L"Remote Start Stop Sent!" : L"Remote Start Command Sent!", COL_EMERALD);
   });
 }
 
@@ -1032,6 +1338,129 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
 
   const bool ctrlEn = modUnlocked && !busy;
 
+  auto renderExperimentalR5Card = [&](int hostModIdx0Or2) {
+    Gdiplus::RectF rcRs(contentX, y, contentW, S(296.0f));
+    fillCard(g, rcRs, S(10.0f), COL_BG_CARD, COL_AMBER, S(1.5f));
+    const float cx = contentX + S(16.0f), cw = contentW - S(32.0f);
+    float cy = y + S(10.0f);
+
+    fillCard(g, Gdiplus::RectF(cx, cy + S(2), S(128), S(22)), S(5), COL_AMBER_BG, COL_AMBER, S(1.1f));
+    drawTxt(g, L"[EXPERIMENTAL]", fonts.fSubBold, Gdiplus::RectF(cx, cy + S(2), S(128), S(22)),
+            COL_AMBER, Gdiplus::StringAlignmentCenter);
+    drawTxt(g, L"UEC R5 PARKED REMOTE START  \u2022  2003\u20132006 AUTOMATIC (ZERO CABIN / ISM MODS)",
+            fonts.fHdr, Gdiplus::RectF(cx + S(138), cy, cw - S(138), S(26)), COL_TEXT_PRIMARY);
+    cy += S(28.0f);
+    drawTxt(g, L"Default OFF \u2022 Underhood UEC Fuse 24 + Relay R5 (675) + 15 A, >= 45 V Schottky, e.g. 15SQ045 / MBR1545 (Contact F Pin 35 -> R11 Pin 86 [Stripe -> R11]) \u2022 750 ms Watchdog + 32-Min Hard Cap",
+            fonts.fSub, Gdiplus::RectF(cx, cy, cw, S(20)), COL_TEXT_SECONDARY);
+    cy += S(26.0f);
+
+    // Row 1: Fob Trigger Selector (OFF [Default] | 5x Fob LOCK | Long 4th-Btn Hold | Both Triggers)
+    drawTxt(g, L"Stock Fob Trigger:", fonts.fSubBold, Gdiplus::RectF(cx, cy, S(148), S(30)), COL_AMBER);
+    static const wchar_t *kTrigPills[4] = {
+      L"OFF (Default)",
+      L"5x Fob LOCK Press",
+      L"Long 4th-Btn Hold",
+      L"Both Fob Triggers"
+    };
+    const float tGap = S(6.0f);
+    const float tW   = (cw - S(154) - tGap * 3.0f) / 4.0f;
+    const uint8_t curSel = m_r5Cfg.enabled ? (m_r5Cfg.triggerMode % 4U) : 0U;
+    for (uint8_t tm = 0; tm < 4; ++tm) {
+      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx + S(154) + tm * (tW + tGap), cy, tW, S(30)),
+              kTrigPills[tm],
+              curSel == tm ? (tm == 0 ? COL_BG_CTRL_HOVER : COL_AMBER_BG) : COL_BG_CTRL,
+              curSel == tm ? (tm == 0 ? COL_CYAN : COL_AMBER) : COL_BORDER_CARD,
+              COL_TEXT_PRIMARY, scale, ctrlEn, regHit, [this, tm]() {
+                if (tm == 0U) {
+                  m_r5Cfg.enabled = false;
+                } else {
+                  if (!m_r5HwAuto0306 || !m_r5HwFuseRelay || !m_r5HwSchottkyDiode) {
+                    notify(L"Confirm all 3 Underhood Hardware Checklist boxes below before enabling [EXPERIMENTAL] Remote Start.",
+                           COL_AMBER);
+                    return;
+                  }
+                  m_r5Cfg.enabled              = true;
+                  m_r5Cfg.hwChecklistConfirmed = true;
+                  m_r5Cfg.triggerMode          = tm;
+                }
+              });
+    }
+    cy += S(36.0f);
+
+    // Row 2: 4th-Btn Hold Duration (5s / 8s / 10s) + Idle Auto-Shutoff (5 / 10 / 15 / 20 / 30 Min)
+    drawTxt(g, L"4th-Btn Hold:", fonts.fSubBold, Gdiplus::RectF(cx, cy, S(104), S(28)), COL_TEXT_SECONDARY);
+    static const wchar_t *kHoldPills[3] = {L"5s (Def)", L"8s", L"10s"};
+    for (uint8_t hm = 0; hm < 3; ++hm) {
+      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx + S(108) + hm * S(68), cy, S(64), S(28)),
+              kHoldPills[hm],
+              m_r5Cfg.holdSecMode == hm ? COL_CYAN_BG : COL_BG_CTRL,
+              m_r5Cfg.holdSecMode == hm ? COL_CYAN : COL_BORDER_CARD,
+              COL_TEXT_PRIMARY, scale, ctrlEn, regHit, [this, hm]() { m_r5Cfg.holdSecMode = hm; });
+    }
+    const float idX = cx + S(322.0f);
+    drawTxt(g, L"Auto-Shutoff:", fonts.fSubBold, Gdiplus::RectF(idX, cy, S(104), S(28)), COL_TEXT_SECONDARY);
+    static const uint8_t  kIdleModes[5] = {CIM_RS_IDLE_5M, CIM_RS_IDLE_10M, CIM_RS_IDLE_15M, CIM_RS_IDLE_20M, CIM_RS_IDLE_30M};
+    static const wchar_t *kIdlePills[5] = {L"5m", L"10m", L"15m (Def)", L"20m", L"30m (2-Cyc)"};
+    const float idBtnX = idX + S(106.0f);
+    const float idBtnW = (cx + cw - idBtnX - S(4.0f) * 4.0f) / 5.0f;
+    for (int im = 0; im < 5; ++im) {
+      const uint8_t modeVal = kIdleModes[im];
+      drawBtn(g, fonts.fSubBold, Gdiplus::RectF(idBtnX + im * (idBtnW + S(4)), cy, idBtnW, S(28)),
+              kIdlePills[im],
+              m_r5Cfg.idleMinMode == modeVal ? COL_EMERALD_DARK : COL_BG_CTRL,
+              m_r5Cfg.idleMinMode == modeVal ? COL_EMERALD : COL_BORDER_CARD,
+              COL_TEXT_PRIMARY, scale, ctrlEn, regHit, [this, modeVal]() { m_r5Cfg.idleMinMode = modeVal; });
+    }
+    cy += S(36.0f);
+
+    // Rows 3 & 4: Mandatory 3-Point Hardware Checklist
+    drawChk(g, fonts.fSubBold, Gdiplus::RectF(cx, cy, cw * 0.48f, S(24)),
+            L"1) 2003\u20132006 Automatic Transmission (PARK Gate Required)",
+            m_r5HwAuto0306, scale, ctrlEn, regHit, [this]() {
+              m_r5HwAuto0306 = !m_r5HwAuto0306;
+              if (!m_r5HwAuto0306) { m_r5Cfg.enabled = false; m_r5Cfg.hwChecklistConfirmed = false; }
+            });
+    drawChk(g, fonts.fSubBold, Gdiplus::RectF(cx + cw * 0.49f, cy, cw * 0.51f, S(24)),
+            L"2) UEC Fuse 24 (10\u201315A) + Micro-Relay Installed in Socket R5 (675)",
+            m_r5HwFuseRelay, scale, ctrlEn, regHit, [this]() {
+              m_r5HwFuseRelay = !m_r5HwFuseRelay;
+              if (!m_r5HwFuseRelay) { m_r5Cfg.enabled = false; m_r5Cfg.hwChecklistConfirmed = false; }
+            });
+    cy += S(26.0f);
+    drawChk(g, fonts.fSubBold, Gdiplus::RectF(cx, cy, cw, S(24)),
+            L"3) 15 A, >= 45 V Schottky, e.g. 15SQ045 / MBR1545: UEC Contact F Pin 35 (BU/VT) -> R11 Coil Pin 86 (VT/YE) [Cathode Stripe Toward R11]",
+            m_r5HwSchottkyDiode, scale, ctrlEn, regHit, [this]() {
+              m_r5HwSchottkyDiode = !m_r5HwSchottkyDiode;
+              if (!m_r5HwSchottkyDiode) { m_r5Cfg.enabled = false; m_r5Cfg.hwChecklistConfirmed = false; }
+            });
+    cy += S(28.0f);
+
+    std::wstring rsStatusSnap;
+    {
+      std::lock_guard<std::mutex> lk(m_mtx);
+      rsStatusSnap = m_r5LiveStatus;
+    }
+    drawTxt(g, rsStatusSnap, fonts.fSub, Gdiplus::RectF(cx, cy, cw, S(20)), COL_CYAN);
+    cy += S(24.0f);
+
+    // Row 5: Live Hardware Test + Remote Start/Stop + Dual-Module Sync Save
+    const float b3Gap = S(8.0f);
+    const float b3W   = (cw - b3Gap * 2.0f) / 3.0f;
+    drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx, cy, b3W, S(36)),
+            L"TEST R5 RELAY (2s ENGINE-OFF CHECK)",
+            COL_CYAN_BG, COL_CYAN, COL_TEXT_PRIMARY, scale, dongleConnected && !busy, regHit,
+            [this]() { actionTestUecR5Relay2s(); });
+    drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx + b3W + b3Gap, cy, b3W, S(36)),
+            L"REMOTE START / STOP",
+            COL_AMBER_BG, COL_AMBER, COL_TEXT_PRIMARY, scale, dongleConnected && !busy, regHit,
+            [this]() { actionToggleRemoteStartStop(); });
+    drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(cx + (b3W + b3Gap) * 2.0f, cy, b3W, S(36)),
+            L"SAVE SYNCED CIM + UEC R5 SETTINGS",
+            COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY, scale, dongleConnected && ctrlEn, regHit,
+            [this, hostModIdx0Or2]() { actionApplyLiveGunkOption(hostModIdx0Or2); });
+    y += S(308.0f);
+  };
+
   // ===========================================================================
   // MODULE 0: CIM — Steering-Wheel MAUTO Shifter Remap + Comfort Blinks + No-ICM
   // ===========================================================================
@@ -1172,6 +1601,8 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
             L"SAVE CIM SETTINGS (<1 SEC)", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
             scale, dongleConnected && ctrlEn, regHit, [this]() { actionApplyLiveGunkOption(0); });
     y += S(324.0f);
+
+    renderExperimentalR5Card(0);
   }
 
   // ===========================================================================
@@ -1183,7 +1614,9 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
     const float cx = contentX + S(16.0f), cw = contentW - S(32.0f);
     float cy = y + S(12.0f);
 
-    drawTxt(g, L"05_REC (12772126AE)  \u2022  3x CHMSL STROBE, SMART LED WARM CHECK & WIPER (<1s $3B F7)",
+    drawTxt(g, isStudioTechHexView()
+                   ? L"05_REC (12772126AE)  \u2022  3x CHMSL STROBE, SMART LED WARM CHECK & WIPER (<1s $3B F7)"
+                   : L"REAR FUSEBOX & LIGHTS (REC)  \u2022  3x BRAKE PULSE, SMART LED & WIPER",
             fonts.fHdr, Gdiplus::RectF(cx, cy, cw, S(26)), COL_TEXT_PRIMARY);
     cy += S(34.0f);
 
@@ -1235,10 +1668,12 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
 
     const float halfW = (cw - S(12)) * 0.5f;
     drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx, cy, halfW, S(38)),
-            L"READ LIVE REC OPTIONS ($1A F7)", COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY,
+            isStudioTechHexView() ? L"READ LIVE REC OPTIONS ($1A F7)" : L"READ LIVE REAR LIGHT SETTINGS",
+            COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY,
             scale, dongleConnected && !busy, regHit, [this]() { actionReadLiveGunkOption(1); });
     drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(cx + halfW + S(12), cy, halfW, S(38)),
-            L"APPLY REC OPTIONS (<1 SEC \u2014 $3B F7)", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
+            isStudioTechHexView() ? L"APPLY REC OPTIONS (<1 SEC \u2014 $3B F7)" : L"SAVE REAR LIGHT SETTINGS (<1 SEC)",
+            COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
             scale, dongleConnected && ctrlEn, regHit, [this]() { actionApplyLiveGunkOption(1); });
     y += S(266.0f);
   }
@@ -1252,7 +1687,9 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
     const float cx = contentX + S(16.0f), cw = contentW - S(32.0f);
     float cy = y + S(12.0f);
 
-    drawTxt(g, L"04_UEC (12783250BE)  \u2022  <28 MPH CORNERING FOGS, SMART LED & 12.6V BULB-SAVER (<1s $3B F7)",
+    drawTxt(g, isStudioTechHexView()
+                   ? L"04_UEC (12783250BE)  \u2022  <28 MPH CORNERING FOGS, SMART LED & 12.6V BULB-SAVER (<1s $3B F7)"
+                   : L"FRONT FUSEBOX & LIGHTS (UEC)  \u2022  <28 MPH CORNERING FOGS, SMART LED & BULB-SAVER",
             fonts.fHdr, Gdiplus::RectF(cx, cy, cw, S(26)), COL_TEXT_PRIMARY);
     cy += S(34.0f);
 
@@ -1308,12 +1745,16 @@ float ExtraFactoryController::renderTab(Gdiplus::Graphics &g,
 
     const float halfW = (cw - S(12)) * 0.5f;
     drawBtn(g, fonts.fSubBold, Gdiplus::RectF(cx, cy, halfW, S(38)),
-            L"READ LIVE UEC OPTIONS ($1A F7)", COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY,
+            isStudioTechHexView() ? L"READ LIVE UEC OPTIONS ($1A F7)" : L"READ LIVE FRONT LIGHT SETTINGS",
+            COL_BG_CTRL_HOVER, COL_CYAN, COL_TEXT_PRIMARY,
             scale, dongleConnected && !busy, regHit, [this]() { actionReadLiveGunkOption(2); });
     drawBtn(g, fonts.fBodyBold, Gdiplus::RectF(cx + halfW + S(12), cy, halfW, S(38)),
-            L"APPLY UEC OPTIONS (<1 SEC \u2014 $3B F7)", COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
+            isStudioTechHexView() ? L"APPLY UEC OPTIONS (<1 SEC \u2014 $3B F7)" : L"SAVE FRONT LIGHT SETTINGS (<1 SEC)",
+            COL_EMERALD_DARK, COL_EMERALD, COL_TEXT_PRIMARY,
             scale, dongleConnected && ctrlEn, regHit, [this]() { actionApplyLiveGunkOption(2); });
     y += S(304.0f);
+
+    renderExperimentalR5Card(2);
   }
 
   // ===========================================================================

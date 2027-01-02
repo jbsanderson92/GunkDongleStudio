@@ -2275,11 +2275,14 @@ private:
   }
 
   void dispatchDecodedFrame(const GunkCobsHdr &rh, const uint8_t *pay) {
-    // 1. Async Raw CAN RX (0xE5)
-    if (rh.cmd == GD_EVT_RAW_CAN_RX) {
-      if (rh.payload_len >= sizeof(GunkRawCanFrame)) {
-        GunkRawCanFrame f = {};
-        memcpy(&f, pay, sizeof(f));
+    // 1. Async Raw CAN RX (0xE5) & Coalesced BLE Raw CAN Batch (0xEC)
+    if (rh.cmd == GD_EVT_RAW_CAN_RX || rh.cmd == GD_EVT_RAW_CAN_BATCH) {
+      RawCanRxCallback cb;
+      {
+        std::lock_guard<std::mutex> hlk(m_hookMtx);
+        cb = m_rawCanHook;
+      }
+      auto handleOneRaw = [&](const GunkRawCanFrame &f) {
         if (f.bus == 0U && (f.flags & 0x01U) == 0U) {
           const uint32_t cid = f.can_id & 0x7FFUL;
           if (cid == 0x110UL || cid == 0x7E8UL) {
@@ -2287,12 +2290,24 @@ private:
             m_lastEcmTrafficQpcMs.store(qpcNowMs());
           }
         }
-        RawCanRxCallback cb;
-        {
-          std::lock_guard<std::mutex> hlk(m_hookMtx);
-          cb = m_rawCanHook;
-        }
         if (cb) cb(f);
+      };
+      if (rh.cmd == GD_EVT_RAW_CAN_RX) {
+        if (rh.payload_len >= sizeof(GunkRawCanFrame)) {
+          GunkRawCanFrame f = {};
+          memcpy(&f, pay, sizeof(f));
+          handleOneRaw(f);
+        }
+      } else if (rh.payload_len >= sizeof(GunkRawCanBatchHdr)) {
+        GunkRawCanBatchHdr bh = {};
+        memcpy(&bh, pay, sizeof(bh));
+        const size_t maxCnt = (rh.payload_len - sizeof(bh)) / sizeof(GunkRawCanFrame);
+        const size_t cnt = (bh.count <= maxCnt) ? bh.count : maxCnt;
+        for (size_t i = 0U; i < cnt; ++i) {
+          GunkRawCanFrame f = {};
+          memcpy(&f, pay + sizeof(bh) + i * sizeof(GunkRawCanFrame), sizeof(f));
+          handleOneRaw(f);
+        }
       }
       return;
     }
